@@ -4,17 +4,14 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"hash/fnv"
-	"log/slog"
 	"sort"
 	"strings"
 	"sync"
 	"time"
 
 	"iot-platform/internal/model"
-	"iot-platform/internal/ports"
 )
 
 const (
@@ -140,74 +137,6 @@ func (t *busTracker) Count(names ...string) {
 	}
 }
 
-// busHandleOptions supplies adapter-specific callbacks for HandleMessage.
-type busHandleOptions struct {
-	Now        func() time.Time
-	RetryDelay func(attempt int) time.Duration
-	PublishDLQ func(ctx context.Context, topic, key string, payload []byte) error
-	Logger     func() *slog.Logger
-}
-
-// HandleMessage runs h until the message is settled or ctx ends:
-//   - success settles it;
-//   - model.ErrPermanent dead-letters it at once;
-//   - other errors retry with backoff; if other messages in the same group
-//     succeed meanwhile or maxBlock elapses, the message is dead-lettered.
-func (t *busTracker) HandleMessage(ctx context.Context, opts busHandleOptions, topic, group, key string, payload []byte, h ports.Handler) bool {
-	var handleErr error
-	firstFailure := time.Time{}
-	blockID := uint64(0)
-	defer func() {
-		if blockID != 0 {
-			t.Unblock(group, blockID, opts.Now())
-		}
-	}()
-	for attempt := 1; ; attempt++ {
-		handleErr = h(ctx, payload)
-		if handleErr == nil {
-			t.Succeeded(group, opts.Now())
-			return true
-		}
-		if ctx.Err() != nil {
-			return false
-		}
-		if errors.Is(handleErr, model.ErrPermanent) {
-			break
-		}
-		now := opts.Now()
-		if firstFailure.IsZero() {
-			firstFailure = now
-		}
-		if attempt >= busInitialAttempts {
-			if t.SucceededSince(group, firstFailure) || now.Sub(firstFailure) >= t.MaxBlockDuration() {
-				break
-			}
-			if blockID == 0 {
-				blockID = t.Block(group, firstFailure, now)
-				opts.Logger().Warn("message processing blocked by a transient failure; retrying until dependencies recover", "topic", topic, "group", group, "error", handleErr)
-			}
-			t.Count("consumer_retry_total")
-			t.UpdateBlockedGauge(group, now)
-		}
-		timer := time.NewTimer(opts.RetryDelay(attempt))
-		select {
-		case <-ctx.Done():
-			timer.Stop()
-			return false
-		case <-timer.C:
-		}
-	}
-	dlq := encodeDeadLetter(topic, group, handleErr, payload)
-	if busRetryUntilSuccess(ctx, 250*time.Millisecond, func() error {
-		return opts.PublishDLQ(ctx, model.DLQTopic(group), key, dlq)
-	}) != nil {
-		return false
-	}
-	t.Count("dlq_published_total", "dlq_published_"+MetricGroup(group)+"_total")
-	opts.Logger().Error("message moved to dead-letter topic", "topic", topic, "group", group, "error", handleErr)
-	return true
-}
-
 // MetricGroup turns a consumer group into a metric name segment.
 func MetricGroup(group string) string {
 	return strings.NewReplacer("iot-platform-", "", "-", "_", ".", "_").Replace(group)
@@ -314,9 +243,6 @@ func busLaneFor(key string, fallback int64, lanes int) int {
 		return 0
 	}
 	if key == "" {
-		if fallback < 0 {
-			fallback = -fallback
-		}
 		return int(fallback % int64(lanes))
 	}
 	h := fnv.New32a()
@@ -421,12 +347,6 @@ func (t *consumerTracker) ClearError(group string) {
 	t.mu.Unlock()
 }
 
-func (t *consumerTracker) Error(group string) error {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	return t.errors[group]
-}
-
 func (t *consumerTracker) Started(group string, now time.Time) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -452,16 +372,6 @@ func (t *consumerTracker) Finished(group string, now time.Time) {
 	}
 }
 
-func (t *consumerTracker) Progress(group string) (busGroupProgress, bool) {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	p := t.progress[group]
-	if p == nil {
-		return busGroupProgress{}, false
-	}
-	return *p, true
-}
-
 func (t *consumerTracker) Health(prefix string, now time.Time) error {
 	t.mu.Lock()
 	failed := make([]string, 0, len(t.errors))
@@ -479,27 +389,4 @@ func (t *consumerTracker) Health(prefix string, now time.Time) error {
 		return fmt.Errorf("%s: %s", prefix, strings.Join(failed, "; "))
 	}
 	return nil
-}
-
-// busSupervise restarts consume with exponential backoff until ctx ends or the bus
-// closes, clearing any transient group error when the subscription exits.
-func busSupervise(ctx context.Context, topic, group string, maxDelay time.Duration, logFn func() *slog.Logger, label string, isClosed func() bool, state *consumerTracker, consume func() error) {
-	defer state.ClearError(group)
-	delay := time.Second
-	for ctx.Err() == nil && !isClosed() {
-		err := consume()
-		if err == nil || ctx.Err() != nil || isClosed() {
-			return
-		}
-		state.SetError(group, err, isClosed())
-		logFn().Error(label+" consumer stopped; restarting", "topic", topic, "group", group, "retryIn", delay.String(), "error", err)
-		timer := time.NewTimer(delay)
-		select {
-		case <-ctx.Done():
-			timer.Stop()
-			return
-		case <-timer.C:
-		}
-		delay = min(delay*2, maxDelay)
-	}
 }

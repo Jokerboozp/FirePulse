@@ -1,7 +1,6 @@
 // 带进度的上传与下载：认证头、错误信息与 api 一致，进度只反映实际传输的字节。
-import { ApiError, apiResponse, saveBlob, session } from './api'
-import type { ApiErrorDetails } from './api'
-import { errorMessage } from './presentation'
+import { ApiError, apiResponse, saveBlob, session, type ApiErrorDetails } from './api.ts'
+import { errorMessage } from './presentation.js'
 
 export type ProgressHandler = (loaded: number, total: number) => void
 
@@ -56,6 +55,8 @@ export function uploadWithProgress<T = any>(
   signal?: AbortSignal
 ): Promise<T> {
   return new Promise((resolve, reject) => {
+    const cancel = () => reject(Object.assign(new Error('上传已取消'), { name: 'AbortError' }))
+    if (signal?.aborted) return cancel()
     const xhr = new XMLHttpRequest()
     xhr.open('POST', path)
     if (session.token) xhr.setRequestHeader('Authorization', `Bearer ${session.token}`)
@@ -81,9 +82,10 @@ export function uploadWithProgress<T = any>(
       reject(error)
     }
     xhr.onerror = () => reject(new ApiError('无法连接服务，请检查网络后重试', { code: 'NETWORK_ERROR', retryable: true }))
-    xhr.onabort = () => reject(Object.assign(new Error('上传已取消'), { name: 'AbortError' }))
-    if (signal?.aborted) return xhr.abort()
-    signal?.addEventListener('abort', () => xhr.abort(), { once: true })
+    xhr.onabort = cancel
+    const abort = () => xhr.abort()
+    signal?.addEventListener('abort', abort, { once: true })
+    xhr.onloadend = () => signal?.removeEventListener('abort', abort)
     xhr.send(body)
   })
 }

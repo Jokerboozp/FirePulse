@@ -11,7 +11,7 @@ function set(key, value) {
     const next = [...props.modelValue]
     next[Number(key)] = value
     emit('update:modelValue', next)
-  } else emit('update:modelValue', Object.fromEntries([...entries.value.filter(([k]) => k !== key), [key, value]]))
+  } else emit('update:modelValue', { ...(props.modelValue || {}), [key]: value })
 }
 function rename(key, next) {
   if (!next || entries.value.some(([k]) => k !== key && k === next)) return UiMessage.warning('参数名称不能为空或重复')

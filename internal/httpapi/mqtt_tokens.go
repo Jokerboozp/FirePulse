@@ -2,7 +2,9 @@ package httpapi
 
 import (
 	"fmt"
+	"net"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
@@ -95,6 +97,6 @@ func (s *Server) mqttWebSocketURL(r *http.Request) string {
 	if r.TLS != nil || strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https") {
 		scheme = "wss"
 	}
-	host := strings.Split(r.Host, ":")[0]
-	return fmt.Sprintf("%s://%s:8083/mqtt", scheme, host)
+	host := (&url.URL{Host: r.Host}).Hostname()
+	return scheme + "://" + net.JoinHostPort(host, "8083") + "/mqtt"
 }

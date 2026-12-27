@@ -34,19 +34,19 @@ func (e *Engine) FireComplianceReport(ctx context.Context, tenant string, month 
 		threeMinMs = 3 * 60 * 1000
 		fiveMinMs  = 5 * 60 * 1000
 	)
-	siteSvc, ok := e.Locator.(*sites.Service)
-	if !ok || siteSvc == nil {
+	siteSvc := e.Locator
+	if siteSvc == nil {
 		siteSvc = sites.New(e.Repo)
 	}
 	var (
-		dispErr, alarmErr, devErr, stateErr error
-		alarmsByDevice                      = map[string]int64{}
-		devices                             []model.ManagedDevice
-		states                              []model.DeviceState
-		siteState                           model.SiteState
-		latestJob                           model.HealthInspectionJob
-		latestJobErr                        error
-		wg                                  sync.WaitGroup
+		dispErr, alarmErr, devErr, stateErr, siteErr error
+		alarmsByDevice                               = map[string]int64{}
+		devices                                      []model.ManagedDevice
+		states                                       []model.DeviceState
+		siteState                                    model.SiteState
+		latestJob                                    model.HealthInspectionJob
+		latestJobErr                                 error
+		wg                                           sync.WaitGroup
 	)
 	wg.Add(6)
 	go func() {
@@ -90,14 +90,14 @@ func (e *Engine) FireComplianceReport(ctx context.Context, tenant string, month 
 	}()
 	go func() {
 		defer wg.Done()
-		siteState, _ = siteSvc.Snapshot(ctx, tenant)
+		siteState, siteErr = siteSvc.Snapshot(ctx, tenant)
 	}()
 	go func() {
 		defer wg.Done()
 		latestJob, latestJobErr = e.Repo.LatestHealthInspectionJob(ctx, tenant, "succeeded")
 	}()
 	wg.Wait()
-	for _, err := range []error{dispErr, alarmErr, devErr, stateErr} {
+	for _, err := range []error{dispErr, alarmErr, devErr, stateErr, siteErr} {
 		if err != nil {
 			return report, err
 		}
@@ -219,11 +219,15 @@ func RenderFireCompliancePDF(r model.FireComplianceReport) ([]byte, error) {
 	}
 
 	y = drawInspectionSectionTitle(c, "一、接警确认 SLA 与核实概览", y) - 8
+	ackDurationText := "— / —"
+	if r.SLA.AckedCount > 0 || r.Disposition.Acknowledge.Count > 0 || r.SLA.AvgAckMs > 0 || r.SLA.P90AckMs > 0 {
+		ackDurationText = fmt.Sprintf("%s / %s", formatDurationZh(max(r.SLA.AvgAckMs, 0)), formatDurationZh(max(r.SLA.P90AckMs, 0)))
+	}
 	metrics := [][2]string{
 		{"当月告警总数", fmt.Sprintf("%d 条（活动 %d）", r.TotalAlarms, r.ActiveAlarms)},
 		{"3 分钟接警达标率", fmt.Sprintf("%.1f%%（%d / %d）", r.SLA.Within3MinRate*100, r.SLA.Within3MinCount, r.TotalAlarms)},
 		{"5 分钟接警达标率", fmt.Sprintf("%.1f%%（%d / %d）", r.SLA.Within5MinRate*100, r.SLA.Within5MinCount, r.TotalAlarms)},
-		{"平均 / P90 确认耗时", fmt.Sprintf("%s / %s", formatReportDuration(r.SLA.AvgAckMs), formatReportDuration(r.SLA.P90AckMs))},
+		{"平均 / P90 确认耗时", ackDurationText},
 		{"真实火警 / 误报 / 测试", fmt.Sprintf("%d / %d / %d（误报率 %.1f%%）", r.Disposition.ByResult[model.DispositionRealFire], r.Disposition.ByResult[model.DispositionFalseAlarm], r.Disposition.ByResult[model.DispositionTest], r.Disposition.FalseAlarmRate*100)},
 		{"隐患整改闭环率", fmt.Sprintf("%.1f%%（已消除 %d / 共 %d 项）", r.Hazards.ClosureRate*100, r.Hazards.Resolved, r.Hazards.Total)},
 	}
@@ -278,13 +282,6 @@ func RenderFireCompliancePDF(r model.FireComplianceReport) ([]byte, error) {
 		page.footer("FirePulse | 消防合规与接警 SLA 报告", idx+1, len(pages))
 	}
 	return renderCanvasPDF(pages, "Fire Compliance SLA Report")
-}
-
-func formatReportDuration(ms int64) string {
-	if ms <= 0 {
-		return "—"
-	}
-	return formatDurationZh(ms)
 }
 
 func formatDurationZh(ms int64) string {

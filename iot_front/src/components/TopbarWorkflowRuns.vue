@@ -42,12 +42,14 @@ function schedulePoll() {
 async function loadRuns(manual = false) {
   if (disposed) return
   if (loading.value && !manual) return
+  clearTimeout(pollTimer)
   request?.abort()
+  const current = new AbortController()
+  request = current
   loading.value = true
-  request = new AbortController()
   try {
-    const result = await api('/api/v1/ai/runs', { signal: request.signal })
-    if (disposed) return
+    const result = await api('/api/v1/ai/runs', { signal: current.signal })
+    if (disposed || request !== current) return
     const clientNow = Date.now()
     if (Number.isFinite(Number(result.serverTime)) && Number(result.serverTime) > 0) {
       clockOffset.value = Number(result.serverTime) - clientNow
@@ -57,12 +59,14 @@ async function loadRuns(manual = false) {
     error.value = ''
     syncTicker()
   } catch (e) {
-    if (!disposed && e?.name !== 'AbortError') {
+    if (!disposed && request === current && e?.name !== 'AbortError') {
       error.value = e?.message || '运行列表读取失败'
     }
   } finally {
-    loading.value = false
-    schedulePoll()
+    if (request === current) {
+      loading.value = false
+      if (!disposed) schedulePoll()
+    }
   }
 }
 
@@ -110,7 +114,7 @@ function onVisibilityChange() {
 
 watch(open, isOpen => {
   if (isOpen) void loadRuns(true)
-  else schedulePoll()
+  else if (!loading.value) schedulePoll()
 })
 
 onMounted(() => {
@@ -123,6 +127,7 @@ onMounted(() => {
 onUnmounted(() => {
   disposed = true
   request?.abort()
+  request = null
   clearTimeout(pollTimer)
   clearInterval(ticker)
   if (typeof document !== 'undefined') {
@@ -156,7 +161,7 @@ onUnmounted(() => {
           <ui-button size="small" :loading="loading" @click="loadRuns(true)"><RefreshCw />刷新</ui-button>
         </div>
 
-        <ui-alert v-if="error" :title="error" type="error" :closable="false" show-icon class="workflow-popover__alert" />
+        <ui-alert v-if="error" :title="error" type="error" :closable="false" class="workflow-popover__alert" />
 
         <div v-if="items.length" class="workflow-popover__list">
           <article v-for="row in items" :key="row.runId" class="workflow-popover__item">

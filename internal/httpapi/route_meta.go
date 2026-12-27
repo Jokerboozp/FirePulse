@@ -165,11 +165,9 @@ var routeActionContains = [][2]string{
 	{"/commands", "设备控制"},
 	{"/package-releases", "上传制品"},
 	{"/protocols/packages", "上传协议包"},
-	{"/source", "下载源码"},
 	{"/package", "下载制品"},
 	{"/publish", "发布"},
 	{"/preview", "解析测试"},
-	{"/generate", "生成协议"},
 	{"/rollback", "回滚"},
 	{"/protocol-binding", "绑定协议"},
 	{"/download", "下载报文"},
@@ -305,9 +303,7 @@ func protectedRead(path string) bool {
 	if protectedReadExact[path] {
 		return true
 	}
-	return strings.HasSuffix(path, "/source") ||
-		strings.HasSuffix(path, "/package") ||
-		strings.Contains(path, "/files/") ||
+	return strings.HasSuffix(path, "/package") ||
 		strings.HasSuffix(path, "/download") ||
 		strings.HasSuffix(path, "/workflows/admin")
 }

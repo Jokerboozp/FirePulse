@@ -14,6 +14,24 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  tests:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+      - run: go test ./...
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: iot_front/package-lock.json
+      - run: npm ci && npm test
+        working-directory: iot_front
+
   startup-check:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
@@ -42,10 +60,16 @@ jobs:
       - name: 校验容器持续运行状态
         run: |
           sleep 10
-          docker compose -f compose.yaml ps
-          # 如果存在非 running 状态的容器（如 exited / restarting），则判定失败
-          if docker compose -f compose.yaml ps --format '{{.State}}' | grep -vq '^running$'; then
+          docker compose -f compose.yaml ps -a
+          # 核对所有预期默认服务均处于 running（且非 unhealthy），防止已退出或空输出漏检
+          expected_services="$(docker compose -f compose.yaml config --services | sort)"
+          running_services="$(docker compose -f compose.yaml ps -a --format '{{.Service}} {{.State}} {{.Health}}' | awk '$2 == "running" && $3 != "unhealthy" {print $1}' | sort)"
+          if [ -z "$expected_services" ] || [ "$running_services" != "$expected_services" ]; then
             echo "存在未正常运行的容器"
+            echo "预期服务："
+            printf '%s\n' "$expected_services"
+            echo "实际运行服务："
+            printf '%s\n' "$running_services"
             exit 1
           fi
 

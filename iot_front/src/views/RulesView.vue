@@ -35,23 +35,12 @@ const total = ref(0)
 const keyword = ref('')
 const statusFilter = ref('')
 const togglingRules = reactive(new Set())
-const filteredRules = computed(() => {
-  const q = keyword.value.trim().toLowerCase()
-  const st = statusFilter.value
-  if (!q && !st) return rules.value
-  return rules.value.filter(row => {
-    if (st === 'enabled' && !row.enabled) return false
-    if (st === 'disabled' && row.enabled) return false
-    if (!q) return true
-    return [row.name, row.id, row.description, alarmType(row.alarmType)].some(v =>
-      String(v || '')
-        .toLowerCase()
-        .includes(q)
-    )
-  })
-})
-// 页码与每页条数在刷新或切换菜单后恢复。
 usePageState('rules', { page, pageSize })
+watch([keyword, statusFilter], (_, __, onCleanup) => {
+  page.value = 1
+  const timer = setTimeout(load, 200)
+  onCleanup(() => clearTimeout(timer))
+})
 const blank = () => ({
   id: '',
   name: '',
@@ -115,9 +104,6 @@ const actionPages = [
   { label: '原始报文', value: 'raw' }
 ]
 const supportedVisualActionTypes = new Set(actionTypes.map(item => item.value))
-const actionHint = type => actionMetaByType[type]?.hint || ''
-const actionNeedsDevice = type => Boolean(actionMetaByType[type]?.needsDevice)
-const actionNeedsWindow = type => Boolean(actionMetaByType[type]?.needsWindow)
 const fireRulePresets = [
   {
     key: 'smoke_fire',
@@ -220,6 +206,7 @@ const fireRulePresets = [
   }
 ]
 const selectedPreset = ref('')
+const expressionMode = ref(false)
 const visualConditions = ref([])
 const visualRecovery = ref([])
 const visualActions = ref([])
@@ -300,6 +287,7 @@ function applyFirePreset(key) {
     cooldownSeconds: d.cooldownSeconds,
     enabled: false
   })
+  expressionMode.value = false
   visualConditions.value = (d.conditions || []).map(c => ({ field: c.field || '', operator: c.operator || '>', value: c.value ?? '' }))
   visualRecovery.value = (d.recovery || []).map(c => ({ field: c.field || '', operator: c.operator || '<', value: c.value ?? '' }))
   visualActions.value = (d.actions || []).map(normalizeVisualAction)
@@ -307,9 +295,16 @@ function applyFirePreset(key) {
   UiMessage.success(`已填入预设“${preset.label}”（默认草稿，可按现场阈值调整后保存）`)
 }
 
+function switchToVisualConditions() {
+  form.expression = ''
+  expressionMode.value = false
+  if (!visualConditions.value.length) visualConditions.value = [{ field: '', operator: '>', value: '' }]
+}
+
 // 编辑弹窗关闭前检查未保存的修改；只读查看不会产生修改。
 const formGuard = trackDialogForm(dialog, () => ({
   ...form,
+  expressionMode: expressionMode.value,
   visualConditions: visualConditions.value,
   visualRecovery: visualRecovery.value,
   visualActions: visualActions.value
@@ -365,8 +360,10 @@ const loader = useListLoader(loading)
 const loadError = ref('')
 async function load() {
   try {
-    // 规则表单的产品下拉按关键字远程检索，列表不预先加载全部设备模板。
-    const rulesData = await loader.run(signal => api(`/api/v1/rules?page=${page.value}&pageSize=${pageSize.value}`, { signal }))
+    const query = new URLSearchParams({ page: String(page.value), pageSize: String(pageSize.value) })
+    if (keyword.value.trim()) query.set('keyword', keyword.value.trim())
+    if (statusFilter.value) query.set('status', statusFilter.value)
+    const rulesData = await loader.run(signal => api(`/api/v1/rules?${query}`, { signal }))
     rules.value = rulesData.items || []
     total.value = Number(rulesData.total ?? rules.value.length)
     loadError.value = ''
@@ -375,10 +372,9 @@ async function load() {
   }
 }
 
-const { changePage, changePageSize } = usePagedList(() => load(), { page, pageSize })
+const { changePage, changePageSize } = usePagedList(load, { page, pageSize })
 
 function open(value) {
-  for (const key of Object.keys(form)) delete form[key]
   Object.assign(
     form,
     blank(),
@@ -400,9 +396,10 @@ function open(value) {
         }
       : {}
   )
+  expressionMode.value = Boolean(String(value?.expression || '').trim())
   const rawCond = Array.isArray(value?.conditions) && value.conditions.length
     ? value.conditions
-    : value?.expression
+    : expressionMode.value
       ? []
       : [{ field: 'temperature', operator: '>', value: 80 }]
   visualConditions.value = rawCond.map(c => ({ field: c.field || '', operator: c.operator || '>', value: c.value ?? '' }))
@@ -462,12 +459,15 @@ async function save(preview = false) {
   if (preview === true) trying.value = true
   else saving.value = true
   try {
-    const conditions = visualConditions.value.filter(c => String(c.field || '').trim()).map(c => serializeCondition(c, '>'))
+    const expression = expressionMode.value ? String(form.expression || '').trim() : ''
+    const conditions = expressionMode.value
+      ? []
+      : visualConditions.value.filter(c => String(c.field || '').trim()).map(c => serializeCondition(c, '>'))
     const recovery = visualRecovery.value.filter(c => String(c.field || '').trim()).map(c => serializeCondition(c, '<'))
     const actions = visualActions.value.map(serializeVisualAction).filter(Boolean)
     const value = {
       ...form,
-      expression: String(form.expression || '').trim(),
+      expression,
       activeStart: String(form.activeStart || '').trim(),
       activeEnd: String(form.activeEnd || '').trim(),
       conditions,
@@ -476,7 +476,8 @@ async function save(preview = false) {
       durationSeconds: Number(form.durationSeconds) || 0,
       cooldownSeconds: Number(form.cooldownSeconds) || 0
     }
-    if (!value.expression && !value.conditions.length) throw new Error('请至少填写一条触发条件')
+    if (expressionMode.value && !value.expression) throw new Error('请填写表达式条件，或切换为可视化条件')
+    if (!expressionMode.value && !value.conditions.length) throw new Error('请至少填写一条触发条件')
     if (preview === true) {
       const deviceId = trialDevice.value
       const result = await api('/api/v1/rules/preview', {
@@ -644,7 +645,7 @@ function rowActions(row) {
     @update:page="changePage"
     @update:page-size="changePageSize"
   >
-    <ui-table v-loading="loading" :data="filteredRules">
+    <ui-table v-loading="loading" :data="rules">
       <ui-table-column label="规则" min-width="190">
         <template #default="{ row }"
           ><b>{{ row.name }}</b
@@ -732,11 +733,10 @@ function rowActions(row) {
       class="top-gap"
       type="warning"
       :closable="false"
-      show-icon
       title="请补充更明确的规则描述"
       :description="draftError"
     />
-    <ui-card v-if="draft" shadow="never" class="inner-card top-gap">
+    <ui-card v-if="draft" class="inner-card top-gap">
       <ui-descriptions :column="1">
         <ui-descriptions-item label="规则名称">{{ draft.name || '未命名' }}</ui-descriptions-item>
         <ui-descriptions-item label="规则说明">{{ draft.description || '未填写，可在编辑页补充' }}</ui-descriptions-item>
@@ -758,7 +758,7 @@ function rowActions(row) {
     destroy-on-close
     @update:model-value="value => value || closeEditor()"
   >
-    <ui-form :model="form" label-position="top" class="rule-editor-form">
+    <ui-form label-position="top" class="rule-editor-form">
       <div v-if="!form.id" class="rule-preset-bar">
         <span class="rule-preset-bar__label">快速预设</span>
         <ui-select
@@ -805,7 +805,7 @@ function rowActions(row) {
       <section class="rule-editor-section">
         <div class="rule-editor-heading">
           <h3>触发条件</h3>
-          <div class="rule-heading-controls">
+          <div v-if="!expressionMode" class="rule-heading-controls">
             <span class="rule-match-label">条件关系</span>
             <ui-select v-model="form.match" size="small" class="rule-match-select" aria-label="条件关系">
               <ui-option label="全部满足" value="all" />
@@ -814,31 +814,50 @@ function rowActions(row) {
           </div>
         </div>
 
-        <ui-form-item v-if="productFields.length" label="从模板物模型快速填入">
-          <ui-select v-model="fieldPick" filterable placeholder="选择属性或事件，追加一条触发条件" @update:model-value="insertField">
-            <ui-option
-              v-for="item in productFields"
-              :key="`${item.kind}:${item.field}`"
-              :label="fieldLabel(item)"
-              :value="`${item.kind}:${item.field}`"
-            />
-          </ui-select>
-        </ui-form-item>
-
-        <div class="visual-cond-list">
-          <div v-for="(row, idx) in visualConditions" :key="idx" class="visual-cond-row">
-            <ui-input v-model="row.field" placeholder="字段名，如 temperature / smoke" />
-            <ui-select v-model="row.operator">
-              <ui-option v-for="op in conditionOperators" :key="op.value" :label="op.label" :value="op.value" />
-            </ui-select>
-            <ui-input v-if="row.operator !== 'exists'" v-model="row.value" placeholder="阈值，如 80 / true" />
-            <span v-else class="visual-cond-placeholder">无需阈值</span>
-            <ui-button size="small" plain type="danger" @click="visualConditions.splice(idx, 1)">删除</ui-button>
-          </div>
-          <div class="visual-cond-actions">
-            <ui-button size="small" @click="visualConditions.push({ field: '', operator: '>', value: '' })">+ 添加条件</ui-button>
+        <div v-if="expressionMode" class="rule-expression-box">
+          <ui-alert
+            type="info"
+            :closable="false"
+            title="当前规则使用表达式条件；表达式非空时会优先于可视化条件生效。"
+          />
+          <ui-input
+            v-model="form.expression"
+            type="textarea"
+            :rows="3"
+            placeholder="例如：temperature > 80 && smoke == true"
+          />
+          <div class="rule-expression-actions">
+            <ui-button size="small" @click="switchToVisualConditions">清空表达式并改用可视化条件</ui-button>
           </div>
         </div>
+
+        <template v-else>
+          <ui-form-item v-if="productFields.length" label="从模板物模型快速填入">
+            <ui-select v-model="fieldPick" filterable placeholder="选择属性或事件，追加一条触发条件" @update:model-value="insertField">
+              <ui-option
+                v-for="item in productFields"
+                :key="`${item.kind}:${item.field}`"
+                :label="fieldLabel(item)"
+                :value="`${item.kind}:${item.field}`"
+              />
+            </ui-select>
+          </ui-form-item>
+
+          <div class="visual-cond-list">
+            <div v-for="(row, idx) in visualConditions" :key="idx" class="visual-cond-row">
+              <ui-input v-model="row.field" placeholder="字段名，如 temperature / smoke" />
+              <ui-select v-model="row.operator">
+                <ui-option v-for="op in conditionOperators" :key="op.value" :label="op.label" :value="op.value" />
+              </ui-select>
+              <ui-input v-if="row.operator !== 'exists'" v-model="row.value" placeholder="阈值，如 80 / true" />
+              <span v-else class="visual-cond-placeholder">无需阈值</span>
+              <ui-button size="small" plain type="danger" @click="visualConditions.splice(idx, 1)">删除</ui-button>
+            </div>
+            <div class="visual-cond-actions">
+              <ui-button size="small" @click="visualConditions.push({ field: '', operator: '>', value: '' })">+ 添加条件</ui-button>
+            </div>
+          </div>
+        </template>
       </section>
 
       <section class="rule-editor-section">
@@ -861,7 +880,7 @@ function rowActions(row) {
               </ui-select>
 
               <DeviceFilterSelect
-                v-if="actionNeedsDevice(act.type)"
+                v-if="actionMetaByType[act.type]?.needsDevice"
                 v-model="act.deviceId"
                 class="visual-action-target"
                 placeholder="留空为当前触发设备，可指定设备"
@@ -877,7 +896,7 @@ function rowActions(row) {
               </ui-select>
 
               <ui-select
-                v-if="actionNeedsWindow(act.type)"
+                v-if="actionMetaByType[act.type]?.needsWindow"
                 v-model="act.windowMinutes"
                 class="visual-action-window"
                 aria-label="日志采集时段"
@@ -889,7 +908,7 @@ function rowActions(row) {
                 >删除</ui-button
               >
             </div>
-            <small class="visual-action-hint">{{ actionHint(act.type) }}</small>
+            <small class="visual-action-hint">{{ actionMetaByType[act.type]?.hint || '' }}</small>
           </div>
         </div>
       </section>
@@ -1171,6 +1190,15 @@ function rowActions(row) {
   padding-top: 10px;
   border-top: 1px solid var(--border);
 }
+.rule-expression-box {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.rule-expression-actions {
+  display: flex;
+  justify-content: flex-start;
+}
 .visual-cond-placeholder {
   color: var(--text-muted);
   font-size: 12px;
@@ -1185,8 +1213,8 @@ function rowActions(row) {
   .rule-grid-3 {
     grid-template-columns: minmax(0, 1fr);
   }
-  .visual-action-type,
-  .visual-action-window {
+  .visual-action-row :deep(.visual-action-type),
+  .visual-action-row :deep(.visual-action-window) {
     width: 100%;
     flex: 1 1 100%;
   }

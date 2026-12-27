@@ -89,13 +89,6 @@ func (r *Repository) ListManagedDevices(ctx context.Context, t string) ([]model.
 // listPage is the page size used to read a limited user's devices.
 const listPage = 500
 
-func (r *Repository) ListManagedDevicesPage(ctx context.Context, t string, l, o int) ([]model.ManagedDevice, int, error) {
-	if !Limited(ctx) {
-		return r.Repository.ListManagedDevicesPage(ctx, t, l, o)
-	}
-	return r.ListManagedDevicesFiltered(ctx, ports.DeviceFilter{TenantID: t}, l, o)
-}
-
 // grantedIDs lists the request's granted devices of tenant t in a stable order.
 func GrantedIDs(ctx context.Context, t string) []string {
 	v, _ := FromContext(ctx)
@@ -216,66 +209,72 @@ func (r *Repository) scopedDevices(ctx context.Context, tenant, device string, i
 	return ids, len(ids) > 0
 }
 
+func (r *Repository) scopeAlarmFilter(ctx context.Context, f ports.AlarmFilter) (ports.AlarmFilter, bool) {
+	if !Limited(ctx) {
+		return f, true
+	}
+	var ok bool
+	f.DeviceIDs, ok = r.scopedDevices(ctx, f.TenantID, f.DeviceID, f.DeviceIDs)
+	return f, ok
+}
+
+func (r *Repository) scopeRawFilter(ctx context.Context, f ports.RawFilter) (ports.RawFilter, bool) {
+	if !Limited(ctx) {
+		return f, true
+	}
+	var ok bool
+	f.DeviceIDs, ok = r.scopedDevices(ctx, f.TenantID, f.DeviceID, f.DeviceIDs)
+	return f, ok
+}
+
 func (r *Repository) OpenPointAlarms(ctx context.Context, tenant string, ids []string) ([]ports.PointAlarms, error) {
 	return r.Repository.OpenPointAlarms(ctx, tenant, r.scopedIDs(ctx, tenant, ids))
 }
 
 func (r *Repository) ListAlarms(ctx context.Context, f ports.AlarmFilter) ([]model.Alarm, error) {
-	if Limited(ctx) {
-		var ok bool
-		if f.DeviceIDs, ok = r.scopedDevices(ctx, f.TenantID, f.DeviceID, f.DeviceIDs); !ok {
-			return []model.Alarm{}, nil
-		}
+	var ok bool
+	if f, ok = r.scopeAlarmFilter(ctx, f); !ok {
+		return []model.Alarm{}, nil
 	}
 	return r.Repository.ListAlarms(ctx, f)
 }
 
 func (r *Repository) AlarmDispositionStats(ctx context.Context, f ports.AlarmFilter) (model.AlarmDispositionStats, error) {
-	if Limited(ctx) {
-		var ok bool
-		if f.DeviceIDs, ok = r.scopedDevices(ctx, f.TenantID, f.DeviceID, f.DeviceIDs); !ok {
-			return model.SummarizeAlarms(nil), nil
-		}
+	var ok bool
+	if f, ok = r.scopeAlarmFilter(ctx, f); !ok {
+		return model.SummarizeAlarms(nil), nil
 	}
 	return r.Repository.AlarmDispositionStats(ctx, f)
 }
 
 func (r *Repository) AlarmBreakdown(ctx context.Context, f ports.AlarmFilter) (model.AlarmBreakdown, error) {
-	if Limited(ctx) {
-		var ok bool
-		if f.DeviceIDs, ok = r.scopedDevices(ctx, f.TenantID, f.DeviceID, f.DeviceIDs); !ok {
-			return model.BreakdownAlarms(nil), nil
-		}
+	var ok bool
+	if f, ok = r.scopeAlarmFilter(ctx, f); !ok {
+		return model.BreakdownAlarms(nil), nil
 	}
 	return r.Repository.AlarmBreakdown(ctx, f)
 }
 
 func (r *Repository) EachAlarm(ctx context.Context, f ports.AlarmFilter, fn func(model.Alarm) error) error {
-	if Limited(ctx) {
-		var ok bool
-		if f.DeviceIDs, ok = r.scopedDevices(ctx, f.TenantID, f.DeviceID, f.DeviceIDs); !ok {
-			return nil
-		}
+	var ok bool
+	if f, ok = r.scopeAlarmFilter(ctx, f); !ok {
+		return nil
 	}
 	return r.Repository.EachAlarm(ctx, f, fn)
 }
 
 func (r *Repository) AlarmOverviewCounts(ctx context.Context, f ports.AlarmFilter, since int64) (model.AlarmOverview, error) {
-	if Limited(ctx) {
-		var ok bool
-		if f.DeviceIDs, ok = r.scopedDevices(ctx, f.TenantID, f.DeviceID, f.DeviceIDs); !ok {
-			return model.NewAlarmOverview(), nil
-		}
+	var ok bool
+	if f, ok = r.scopeAlarmFilter(ctx, f); !ok {
+		return model.NewAlarmOverview(), nil
 	}
 	return r.Repository.AlarmOverviewCounts(ctx, f, since)
 }
 
 func (r *Repository) AIAnalysisOutcomes(ctx context.Context, f ports.AlarmFilter, promptVersion string) ([]model.AIAnalysisOutcome, error) {
-	if Limited(ctx) {
-		var ok bool
-		if f.DeviceIDs, ok = r.scopedDevices(ctx, f.TenantID, f.DeviceID, f.DeviceIDs); !ok {
-			return []model.AIAnalysisOutcome{}, nil
-		}
+	var ok bool
+	if f, ok = r.scopeAlarmFilter(ctx, f); !ok {
+		return []model.AIAnalysisOutcome{}, nil
 	}
 	return r.Repository.AIAnalysisOutcomes(ctx, f, promptVersion)
 }
@@ -292,41 +291,33 @@ func (r *Repository) DeviceOverviewCounts(ctx context.Context, t string, restric
 }
 
 func (r *Repository) CountAlarms(ctx context.Context, f ports.AlarmFilter) (int, error) {
-	if Limited(ctx) {
-		var ok bool
-		if f.DeviceIDs, ok = r.scopedDevices(ctx, f.TenantID, f.DeviceID, f.DeviceIDs); !ok {
-			return 0, nil
-		}
+	var ok bool
+	if f, ok = r.scopeAlarmFilter(ctx, f); !ok {
+		return 0, nil
 	}
 	return r.Repository.CountAlarms(ctx, f)
 }
 
 func (r *Repository) ListRawIndexes(ctx context.Context, f ports.RawFilter) ([]model.RawArchiveIndex, error) {
-	if Limited(ctx) {
-		var ok bool
-		if f.DeviceIDs, ok = r.scopedDevices(ctx, f.TenantID, f.DeviceID, f.DeviceIDs); !ok {
-			return []model.RawArchiveIndex{}, nil
-		}
+	var ok bool
+	if f, ok = r.scopeRawFilter(ctx, f); !ok {
+		return []model.RawArchiveIndex{}, nil
 	}
 	return r.Repository.ListRawIndexes(ctx, f)
 }
 
 func (r *Repository) CountRawIndexes(ctx context.Context, f ports.RawFilter) (int, error) {
-	if Limited(ctx) {
-		var ok bool
-		if f.DeviceIDs, ok = r.scopedDevices(ctx, f.TenantID, f.DeviceID, f.DeviceIDs); !ok {
-			return 0, nil
-		}
+	var ok bool
+	if f, ok = r.scopeRawFilter(ctx, f); !ok {
+		return 0, nil
 	}
 	return r.Repository.CountRawIndexes(ctx, f)
 }
 
 func (r *Repository) ListRawIndexesAsc(ctx context.Context, f ports.RawFilter) ([]model.RawArchiveIndex, error) {
-	if Limited(ctx) {
-		var ok bool
-		if f.DeviceIDs, ok = r.scopedDevices(ctx, f.TenantID, f.DeviceID, f.DeviceIDs); !ok {
-			return []model.RawArchiveIndex{}, nil
-		}
+	var ok bool
+	if f, ok = r.scopeRawFilter(ctx, f); !ok {
+		return []model.RawArchiveIndex{}, nil
 	}
 	if lister, ok := r.Repository.(interface {
 		ListRawIndexesAsc(context.Context, ports.RawFilter) ([]model.RawArchiveIndex, error)
@@ -533,9 +524,6 @@ func (r *Repository) HasOpenAlarm(ctx context.Context, tenant, device string) (b
 	return r.Repository.HasOpenAlarm(ctx, tenant, device)
 }
 
-// Unwrap returns the repository the wrapper filters.
-func (r *Repository) Unwrap() ports.Repository { return r.Repository }
-
 // Unscoped returns repo without the scope wrapper, for reads that must see the
 // whole tenant (for example the device options offered when granting access).
 func Unscoped(repo ports.Repository) ports.Repository {
@@ -545,9 +533,14 @@ func Unscoped(repo ports.Repository) ports.Repository {
 	return repo
 }
 
+func wholeTenantAllowed(ctx context.Context, tenant string) bool {
+	scope, ok := FromContext(ctx)
+	return !ok || (scope.All && scope.Tenant == tenant)
+}
+
 // A saved inspection snapshot contains the entire tenant's device findings.
 func (r *Repository) TransitionHealthInspectionJob(ctx context.Context, job model.HealthInspectionJob, status string, observed int64) (*model.DeviceHealthReport, bool, error) {
-	if scope, ok := FromContext(ctx); ok && (!scope.All || scope.Tenant != job.TenantID) {
+	if !wholeTenantAllowed(ctx, job.TenantID) {
 		return nil, false, ErrDenied
 	}
 	return r.Repository.TransitionHealthInspectionJob(ctx, job, status, observed)
@@ -558,20 +551,20 @@ func (r *Repository) InspectionSamples(ctx context.Context, tenant string, ids [
 }
 
 func (r *Repository) InspectionHistory(ctx context.Context, tenant string, limit, offset int) ([]model.DeviceHealthReport, error) {
-	if scope, ok := FromContext(ctx); ok && (!scope.All || scope.Tenant != tenant) {
+	if !wholeTenantAllowed(ctx, tenant) {
 		return nil, ErrDenied
 	}
 	return r.Repository.InspectionHistory(ctx, tenant, limit, offset)
 }
 func (r *Repository) AppendInspectionAction(ctx context.Context, tenant, id string, position int, device string, revision int, action model.InspectionAction) (bool, error) {
-	if scope, ok := FromContext(ctx); ok && (!scope.All || scope.Tenant != tenant) {
+	if !wholeTenantAllowed(ctx, tenant) {
 		return false, ErrDenied
 	}
 	return r.Repository.AppendInspectionAction(ctx, tenant, id, position, device, revision, action)
 }
 
 func (r *Repository) DeleteHealthInspectionReport(ctx context.Context, tenant, id string) error {
-	if scope, ok := FromContext(ctx); ok && (!scope.All || scope.Tenant != tenant) {
+	if !wholeTenantAllowed(ctx, tenant) {
 		return ErrDenied
 	}
 	return r.Repository.DeleteHealthInspectionReport(ctx, tenant, id)
@@ -607,8 +600,8 @@ func (r *Repository) ListRules(ctx context.Context, tenant string) ([]model.Alar
 	return redactRuleActions(ctx, tenant, rules), nil
 }
 
-func (r *Repository) ListRulesPage(ctx context.Context, tenant string, limit, offset int) ([]model.AlarmRule, int, error) {
-	rules, total, err := r.Repository.ListRulesPage(ctx, tenant, limit, offset)
+func (r *Repository) ListRulesPage(ctx context.Context, tenant string, filter ports.RuleFilter, limit, offset int) ([]model.AlarmRule, int, error) {
+	rules, total, err := r.Repository.ListRulesPage(ctx, tenant, filter, limit, offset)
 	if err != nil {
 		return nil, 0, err
 	}

@@ -19,13 +19,6 @@ type Parser interface {
 	Parse(model.RawMessage) (*model.StandardMessage, error)
 }
 
-// ConfigurableParser is implemented by parsers whose field layout is safe to
-// describe in a protocol package's JSON config. The executable parser remains
-// built into the service; only the mapping/layout is tenant-managed data.
-type ConfigurableParser interface {
-	ParseWithConfig(model.RawMessage, map[string]any) (*model.StandardMessage, error)
-}
-
 // ContextParser is a configurable parser whose work (an external protocol
 // worker) can be cancelled with the caller's context.
 type ContextParser interface {
@@ -52,9 +45,6 @@ var ErrNoProtocolBinding = errors.New("设备模板未绑定可用的协议版�
 func ManagedParserType(name string) bool {
 	return name == GoProtocolParserName || name == StandardParserName
 }
-func (r *Registry) ParseVersionWithConfig(name, version string, config map[string]any, raw model.RawMessage) (*model.StandardMessage, error) {
-	return r.ParseVersionWithConfigContext(context.Background(), name, version, config, raw)
-}
 
 func (r *Registry) ParseVersionWithConfigContext(ctx context.Context, name, version string, config map[string]any, raw model.RawMessage) (*model.StandardMessage, error) {
 	return parseRegistered(ctx, r.parsers, name, version, config, raw)
@@ -69,8 +59,6 @@ func parseRegistered(ctx context.Context, parsers []Parser, name, version string
 		var err error
 		if contextual, ok := p.(ContextParser); ok {
 			m, err = contextual.ParseWithContext(ctx, raw, config)
-		} else if configurable, ok := p.(ConfigurableParser); ok {
-			m, err = configurable.ParseWithConfig(raw, config)
 		} else {
 			m, err = p.Parse(raw)
 		}

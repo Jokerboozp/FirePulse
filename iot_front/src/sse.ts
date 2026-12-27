@@ -11,10 +11,6 @@ class StreamError extends Error {
   }
 }
 
-function normalizeBuffer(value: string) {
-  return value.replace(/\r\n/g, '\n')
-}
-
 function eventFromBlock(block: string): StreamEvent | null {
   let eventName = ''
   let eventID = ''
@@ -55,7 +51,7 @@ export async function consumeSSE(
   try {
     while (true) {
       const { value, done } = await reader.read()
-      buffer = normalizeBuffer(buffer + decoder.decode(value || new Uint8Array(), { stream: !done }))
+      buffer = (buffer + decoder.decode(value || new Uint8Array(), { stream: !done })).replace(/\r\n/g, '\n')
       let boundary = buffer.indexOf('\n\n')
       while (boundary !== -1) {
         const block = buffer.slice(0, boundary)

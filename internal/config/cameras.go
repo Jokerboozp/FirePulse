@@ -26,11 +26,6 @@ type CameraConfig struct {
 	loadErr         error
 }
 
-// MediaConfigured reports whether the ZLMediaKit gateway URL is configured.
-func (c CameraConfig) MediaConfigured() bool {
-	return c.ZLMURL != ""
-}
-
 // GB28181Configured reports whether the GB/T 28181 SIP listener should start.
 func (c CameraConfig) GB28181Configured() bool {
 	return c.ZLMURL != "" && c.SIPPort > 0 && c.SIPID != ""

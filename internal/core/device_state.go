@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"iot-platform/internal/idgen"
 	"iot-platform/internal/logkey"
 	"iot-platform/internal/model"
 	"iot-platform/internal/ports"
@@ -65,9 +66,6 @@ func (e *Engine) MarkDeviceDisabled(ctx context.Context, tenant, productID, devi
 // lock before invoking publishStateChange so MQTT echoes cannot re-enter the
 // same bucket lock.
 func (e *Engine) markDeviceDisabledLocked(ctx context.Context, tenant, productID, deviceID, reason string) (before, after model.DeviceState, written bool, err error) {
-	if e == nil || e.Repo == nil || tenant == "" || deviceID == "" {
-		return before, after, false, nil
-	}
 	now := e.nowMilli()
 	if reason == "" {
 		reason = "设备已停用"
@@ -312,7 +310,9 @@ func (e *Engine) ScanOffline(ctx context.Context) error {
 				break
 			}
 			unlock := e.lockDeviceState(listed.TenantID, listed.DeviceID)
+			var tryOfflineAlarm bool
 			before, after, written, err := e.mutateDeviceState(ctx, listed.TenantID, listed.DeviceID, func(s *model.DeviceState, found bool) (bool, error) {
+				tryOfflineAlarm = false
 				check := s.OfflineCheckAt()
 				if !found || check == 0 || check >= now {
 					return false, nil
@@ -360,7 +360,7 @@ func (e *Engine) ScanOffline(ctx context.Context) error {
 					s.BusinessStatus = offlineStatus
 					s.StatusSource = "RAW_MESSAGE_TIMEOUT"
 				}
-				if offlineStatus == "OFFLINE" {
+				if !hasAlarm && offlineStatus == "OFFLINE" {
 					if devErr != nil && !errors.Is(devErr, model.ErrNotFound) {
 						return false, devErr
 					}
@@ -372,32 +372,45 @@ func (e *Engine) ScanOffline(ctx context.Context) error {
 						if gwErr != nil {
 							return false, gwErr
 						}
-						if gwOffline && !hasAlarm {
+						if gwOffline {
 							s.Reason = "所属主设备离线"
-						} else if !gwOffline && s.Reason == "所属主设备离线" {
+						} else if s.Reason == "所属主设备离线" {
 							s.Reason = ""
 						}
 					} else if s.Reason == "所属主设备离线" {
 						s.Reason = ""
+					}
+					if s.OfflineRetryAt == 0 && s.Reason != "所属主设备离线" && s.ProductID != "" {
+						product, prodErr := e.cachedProduct(ctx, s.TenantID, s.ProductID)
+						if (prodErr != nil && !errors.Is(prodErr, model.ErrNotFound)) || (prodErr == nil && product.OfflineAlarmEnabled) {
+							// Persist the retry deadline before creating the alarm so a
+							// prolonged storage outage cannot leave OfflineCheckAt() == 0.
+							s.OfflineRetryAt = now + 30000
+							tryOfflineAlarm = true
+						}
 					}
 				} else if s.Reason == "所属主设备离线" {
 					s.Reason = ""
 				}
 				return true, nil
 			})
-			if err == nil && written && after.BusinessStatus == "OFFLINE" && after.OfflineRetryAt == 0 && after.Reason != "所属主设备离线" && after.StatusSource != "DEVICE_DISABLED" {
+			if err == nil && written && tryOfflineAlarm {
 				if alarmErr := e.maybeRaiseOfflineAlarm(ctx, after, now); alarmErr != nil {
 					if e.Log != nil {
-						e.Log.Warn("raise offline timeout alarm failed; scheduling retry", logkey.Tenant, after.TenantID, logkey.Device, after.DeviceID, "error", alarmErr)
+						e.Log.Warn("raise offline timeout alarm failed; retry already scheduled", logkey.Tenant, after.TenantID, logkey.Device, after.DeviceID, "error", alarmErr)
 					}
-					_, updated, retryWritten, _ := e.mutateDeviceState(ctx, after.TenantID, after.DeviceID, func(s *model.DeviceState, found bool) (bool, error) {
-						if !found || s.Version != after.Version {
+				} else {
+					_, updated, retryCleared, clearErr := e.mutateDeviceState(ctx, after.TenantID, after.DeviceID, func(s *model.DeviceState, found bool) (bool, error) {
+						if !found || s.Version != after.Version || s.OfflineRetryAt == 0 {
 							return false, nil
 						}
-						s.OfflineRetryAt = now + 30000
+						s.OfflineRetryAt = 0
 						return true, nil
 					})
-					if retryWritten {
+					if clearErr != nil && e.Log != nil {
+						e.Log.Warn("clear offline timeout alarm retry failed", logkey.Tenant, after.TenantID, logkey.Device, after.DeviceID, "error", clearErr)
+					}
+					if retryCleared {
 						after = updated
 					}
 				}
@@ -457,7 +470,7 @@ func (e *Engine) maybeRaiseOfflineAlarm(ctx context.Context, state model.DeviceS
 		level = "MEDIUM"
 	}
 	a := model.Alarm{
-		ID:               id("alarm"),
+		ID:               idgen.Prefixed("alarm"),
 		TenantID:         state.TenantID,
 		RuleID:           OfflineTimeoutRuleID,
 		TriggerID:        "offline_" + state.DeviceID,

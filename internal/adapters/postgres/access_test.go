@@ -2,14 +2,20 @@ package postgres
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"math"
 	"os"
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"iot-platform/internal/model"
+	"iot-platform/internal/ports"
 )
 
 func testPool(t *testing.T) *pgxpool.Pool {
@@ -36,7 +42,7 @@ func testRepository(t *testing.T) *Repository {
 	_ = testPool(t)
 	dsn := strings.TrimSpace(os.Getenv("IOT_TEST_POSTGRES_DSN"))
 	ctx := context.Background()
-	r, err := New(ctx, dsn)
+	r, err := NewWithOptions(ctx, dsn, PoolOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -121,5 +127,101 @@ INSERT INTO platform_access VALUES ('t', 42, '{"revision":42,"users":[{"username
 	// Restarting does not migrate again.
 	if err = r.Migrate(ctx); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestMarshalErrorsAreNotSwallowed(t *testing.T) {
+	ctx := context.Background()
+	r := &Repository{}
+	bad := math.NaN()
+
+	if err := r.SaveAIToolCall(ctx, model.AIToolCallLog{Input: map[string]any{"x": bad}}); err == nil {
+		t.Fatal("SaveAIToolCall accepted unmarshalable input")
+	}
+	if err := r.SaveAIToolCall(ctx, model.AIToolCallLog{Output: bad}); err == nil {
+		t.Fatal("SaveAIToolCall accepted unmarshalable output")
+	}
+	if err := r.SaveAIToolCall(ctx, model.AIToolCallLog{Output: bad, Error: "boom"}); err == nil {
+		t.Fatal("SaveAIToolCall accepted unmarshalable output with error")
+	}
+	if err := r.SaveAudit(ctx, model.AuditLog{Details: map[string]any{"x": bad}}); err == nil {
+		t.Fatal("SaveAudit accepted unmarshalable details")
+	}
+	badMsg := model.StandardMessage{Properties: map[string]any{"temp": bad}}
+	if _, _, _, _, err := r.standardColumns(badMsg); err == nil {
+		t.Fatal("standardColumns accepted non-finite float")
+	}
+	if _, err := r.SaveStandardMessageIfAbsent(ctx, badMsg); err == nil {
+		t.Fatal("SaveStandardMessageIfAbsent accepted non-finite float")
+	}
+	if _, err := r.ClaimStandardMessage(ctx, badMsg, "owner", time.Second); err == nil {
+		t.Fatal("ClaimStandardMessage accepted non-finite float")
+	}
+}
+
+func TestRepositoryCoreEdgeCases(t *testing.T) {
+	ctx := context.Background()
+	r := testRepository(t)
+
+	// #53: ChangeDeviceCredential maps pgx.ErrNoRows to model.ErrNotFound.
+	if _, _, err := r.ChangeDeviceCredential(ctx, "t1", "missing-dev", "ak", "hash", 1); !errors.Is(err, model.ErrNotFound) {
+		t.Fatalf("ChangeDeviceCredential err=%v want model.ErrNotFound", err)
+	}
+
+	// #40: ListAudits surfaces unmarshal error for non-object details.
+	if _, err := r.pool.Exec(ctx, `INSERT INTO audit_log(id,tenant_id,actor,action,target_type,target_id,details,created_at) VALUES('a1','t1','u','act','dev','d1','[1,2]'::jsonb,100)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := r.ListAudits(ctx, ports.AuditFilter{TenantID: "t1"}); err == nil {
+		t.Fatal("ListAudits swallowed non-object jsonb details error")
+	}
+
+	// #360: RecentUIActions filters by tenant in SQL so other tenants cannot crowd out the window.
+	now := time.Now().UnixMilli()
+	evA, _ := json.Marshal(model.UIActionEvent{ID: "ui-a", TenantID: "t-a", TriggeredAt: now})
+	if _, err := r.pool.Exec(ctx, `INSERT INTO event_bus_message(topic,message_key,payload) VALUES($1,'ui-a',$2)`, model.TopicUIAction, evA); err != nil {
+		t.Fatal(err)
+	}
+	// Insert a corrupt non-JSON payload and >200 rows for tenant B.
+	if _, err := r.pool.Exec(ctx, `INSERT INTO event_bus_message(topic,message_key,payload) VALUES($1,'bad',$2)`, model.TopicUIAction, []byte("not-json")); err != nil {
+		t.Fatal(err)
+	}
+	evB, _ := json.Marshal(model.UIActionEvent{ID: "ui-b", TenantID: "t-b", TriggeredAt: now})
+	if _, err := r.pool.Exec(ctx, `INSERT INTO event_bus_message(topic,message_key,payload) SELECT $1, 'ui-b-' || g, $2 FROM generate_series(1, 220) g`, model.TopicUIAction, evB); err != nil {
+		t.Fatal(err)
+	}
+	got, err := r.RecentUIActions(ctx, "t-a", now-60000, 20)
+	if err != nil || len(got) != 1 || got[0].ID != "ui-a" {
+		t.Fatalf("RecentUIActions got=%+v err=%v", got, err)
+	}
+
+	// #56 & #32: SaveOnboarding checks iot_product listener conflicts and tolerates Product!=nil with Release==nil.
+	if err := r.SaveProduct(ctx, model.Product{
+		TenantID: "t1", ID: "prod-listener", Name: "P", Status: "ENABLED", Transport: "TCP",
+		Listener: &model.ProductListenerConfig{Enabled: true, Network: "tcp", Host: "0.0.0.0", Port: 19001},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.SaveProduct(ctx, model.Product{TenantID: "t1", ID: "prod-target", Name: "P2", Status: "ENABLED", Transport: "TCP"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.SaveProductProtocolBinding(ctx, model.ProductProtocolBinding{TenantID: "t1", ProductID: "prod-target", ProtocolID: "proto1", Version: "1.0.0"}); err != nil {
+		t.Fatal(err)
+	}
+	conflictErr := r.SaveOnboarding(ctx, model.OnboardingBundle{
+		Profile: &model.DeviceAccessProfile{
+			ID: "prof-1", TenantID: "t1", ProductID: "prod-target", ProtocolID: "proto1", ProtocolVersion: "1.0.0",
+			Mode: "listener", Network: "TCP", ConnectionMode: "listen", Host: "0.0.0.0", Port: 19001, Enabled: true,
+		},
+		Device: model.ManagedDevice{ID: "dev-1", TenantID: "t1", ProductID: "prod-target", Status: "ENABLED", AccessKey: "ak-1"},
+	})
+	if conflictErr == nil || !strings.Contains(conflictErr.Error(), "listener port is already reserved") {
+		t.Fatalf("expected iot_product listener conflict, got %v", conflictErr)
+	}
+	if err := r.SaveOnboarding(ctx, model.OnboardingBundle{
+		Product: &model.Product{TenantID: "t1", ID: "prod-no-release", Name: "NoRel", Status: "ENABLED", ProtocolPackageID: "pkg-1"},
+		Device:  model.ManagedDevice{ID: "dev-no-release", TenantID: "t1", ProductID: "prod-no-release", Status: "ENABLED", AccessKey: fmt.Sprintf("ak-%d", now)},
+	}); err != nil {
+		t.Fatalf("SaveOnboarding with Product!=nil and Release==nil failed: %v", err)
 	}
 }

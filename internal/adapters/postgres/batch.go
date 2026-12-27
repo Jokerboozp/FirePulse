@@ -38,53 +38,17 @@ func (r *Repository) GetDeviceStatesByIDs(ctx context.Context, tenant string, id
 }
 
 func (r *Repository) GetProductProtocolBindingsByIDs(ctx context.Context, tenant string, ids []string) (map[string]model.ProductProtocolBinding, error) {
-	out := make(map[string]model.ProductProtocolBinding, len(ids))
 	if len(ids) == 0 {
-		return out, nil
+		return map[string]model.ProductProtocolBinding{}, nil
 	}
-	rows, err := r.pool.Query(ctx, `SELECT product_id,body FROM product_protocol_binding WHERE tenant_id=$1 AND product_id=ANY($2::text[])`, tenant, ids)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var id string
-		var body []byte
-		var value model.ProductProtocolBinding
-		if err = rows.Scan(&id, &body); err != nil {
-			return nil, err
-		}
-		if err = json.Unmarshal(body, &value); err != nil {
-			return nil, err
-		}
-		out[id] = value
-	}
-	return out, rows.Err()
+	return queryJSONMap[model.ProductProtocolBinding](ctx, r.pool, len(ids), `SELECT product_id,body FROM product_protocol_binding WHERE tenant_id=$1 AND product_id=ANY($2::text[])`, tenant, ids)
 }
 
 func (r *Repository) GetStandardMessagesByRawIDs(ctx context.Context, tenant string, ids []string) (map[string]model.StandardMessage, error) {
-	out := make(map[string]model.StandardMessage, len(ids))
 	if len(ids) == 0 {
-		return out, nil
+		return map[string]model.StandardMessage{}, nil
 	}
-	rows, err := r.pool.Query(ctx, `SELECT DISTINCT ON (raw_message_id) raw_message_id,body FROM standard_message WHERE tenant_id=$1 AND raw_message_id=ANY($2::text[]) ORDER BY raw_message_id,ts DESC,message_id DESC`, tenant, ids)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var id string
-		var body []byte
-		var value model.StandardMessage
-		if err = rows.Scan(&id, &body); err != nil {
-			return nil, err
-		}
-		if err = json.Unmarshal(body, &value); err != nil {
-			return nil, err
-		}
-		out[id] = value
-	}
-	return out, rows.Err()
+	return queryJSONMap[model.StandardMessage](ctx, r.pool, len(ids), `SELECT DISTINCT ON (raw_message_id) raw_message_id,body FROM standard_message WHERE tenant_id=$1 AND raw_message_id=ANY($2::text[]) ORDER BY raw_message_id,ts DESC,message_id DESC`, tenant, ids)
 }
 
 func (r *Repository) ListRecentDeviceMessages(ctx context.Context, tenant string, deviceIDs []string, perDeviceLimit int) (map[string][]model.StandardMessage, error) {
@@ -92,7 +56,7 @@ func (r *Repository) ListRecentDeviceMessages(ctx context.Context, tenant string
 	if len(deviceIDs) == 0 || perDeviceLimit <= 0 {
 		return out, nil
 	}
-	rows, err := r.pool.Query(ctx, `
+	err := scanJSONKeyed(ctx, r.pool, `
 SELECT d.id, m.body
 FROM (SELECT DISTINCT id FROM unnest($2::text[]) AS u(id)) d
 CROSS JOIN LATERAL (
@@ -102,24 +66,13 @@ CROSS JOIN LATERAL (
 	ORDER BY ts DESC, message_id DESC
 	LIMIT $3
 ) m
-ORDER BY d.id, m.ts DESC, m.message_id DESC`, tenant, deviceIDs, perDeviceLimit)
+ORDER BY d.id, m.ts DESC, m.message_id DESC`, []any{tenant, deviceIDs, perDeviceLimit}, func(id string, v model.StandardMessage) {
+		out[id] = append(out[id], v)
+	})
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-	for rows.Next() {
-		var id string
-		var body []byte
-		var value model.StandardMessage
-		if err = rows.Scan(&id, &body); err != nil {
-			return nil, err
-		}
-		if err = json.Unmarshal(body, &value); err != nil {
-			return nil, err
-		}
-		out[id] = append(out[id], value)
-	}
-	return out, rows.Err()
+	return out, nil
 }
 
 // Use the device/time index for the first observation of each day and the

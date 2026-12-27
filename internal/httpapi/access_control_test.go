@@ -8,8 +8,6 @@ import (
 	"go/parser"
 	"go/token"
 	"io"
-	"iot-platform/internal/aiworkflow"
-	"iot-platform/internal/devicescope"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -21,61 +19,51 @@ import (
 	"testing"
 	"time"
 
+	"golang.org/x/crypto/bcrypt"
+
 	"iot-platform/internal/adapters/knowledge"
 	"iot-platform/internal/adapters/local"
 	"iot-platform/internal/adapters/memory"
+	"iot-platform/internal/aiworkflow"
 	"iot-platform/internal/auth"
 	"iot-platform/internal/config"
 	"iot-platform/internal/core"
+	"iot-platform/internal/devicescope"
 	"iot-platform/internal/metrics"
 	"iot-platform/internal/model"
 	"iot-platform/internal/onboarding"
 	"iot-platform/internal/ports"
-
-	"golang.org/x/crypto/bcrypt"
 )
 
 func TestAccessControlLifecycleAndIsolation(t *testing.T) {
 	repo := memory.NewRepository()
-	cfg := config.Load()
-	cfg.AdminUser = "root"
-	cfg.AdminPassword = "root-password-test"
-	cfg.AdminTenants = []string{"tenant_a", "tenant_b"}
-	cfg.JWTSecret = "test-only-secret-for-iam-at-least-32"
-	cfg.DevMode = true
-	engine := &core.Engine{Repo: devicescope.Wrap(repo)}
-	api := New(cfg, engine, metrics.New(), slog.New(slog.NewTextHandler(io.Discard, nil)))
-	server := httptest.NewServer(api.Handler())
-	defer server.Close()
-	req := func(method, path, token string, body any, status int) map[string]any {
-		return requestJSON(t, server.Client(), method, server.URL+path, token, body, status)
-	}
+	api := newTestAPI(t, repo, func(cfg *config.Config) { cfg.AdminTenants = []string{"tenant_a", "tenant_b"} })
 	login := func(user, password, tenant string, status int) map[string]any {
-		return req("POST", "/api/v1/auth/login", "", map[string]any{"username": user, "password": password, "tenantId": tenant}, status)
+		return api.request(t, "POST", "/api/v1/auth/login", "", map[string]any{"username": user, "password": password, "tenantId": tenant}, status)
 	}
-	root := login("root", cfg.AdminPassword, "tenant_a", 200)["accessToken"].(string)
+	root := login("root", api.cfg.AdminPassword, "tenant_a", 200)["accessToken"].(string)
 	role := map[string]any{"id": "device_reader", "name": "设备查看", "permissions": []string{"menu:devices"}}
-	req("POST", "/api/v1/access/roles", root, role, 200)
+	api.request(t, "POST", "/api/v1/access/roles", root, role, 200)
 	user := map[string]any{"username": "demo_user", "displayName": "演示用户", "password": "initial-password-test", "enabled": true, "roleIds": []string{"device_reader"}, "permissions": []string{}, "deviceScope": "all"}
-	req("POST", "/api/v1/access/users", root, user, 200)
+	api.request(t, "POST", "/api/v1/access/users", root, user, 200)
 	session := login("demo_user", "initial-password-test", "tenant_a", 200)
 	token := session["accessToken"].(string)
 	// The header shows the user's own roles; every managed token says "operator".
-	if fmt.Sprint(session["roleNames"]) != "[设备查看]" || fmt.Sprint(req("GET", "/api/v1/auth/me", token, nil, 200)["roleNames"]) != "[设备查看]" {
+	if fmt.Sprint(session["roleNames"]) != "[设备查看]" || fmt.Sprint(api.request(t, "GET", "/api/v1/auth/me", token, nil, 200)["roleNames"]) != "[设备查看]" {
 		t.Fatalf("role names missing: %v", session["roleNames"])
 	}
 	login("demo_user", "initial-password-test", "tenant_b", 401)
-	req("GET", "/api/v1/device-registry", token, nil, 200)
-	req("GET", "/api/v1/products", token, nil, 200) // Read-only lookup for device editor.
-	req("POST", "/api/v1/device-registry", token, map[string]string{}, 403)
-	req("GET", "/api/v1/access/users", token, nil, 403)
-	req("GET", "/api/v2/protocols/test/releases/v1/package", token, nil, 403)
-	req("POST", "/mcp", token, map[string]string{}, 403)
+	api.request(t, "GET", "/api/v1/device-registry", token, nil, 200)
+	api.request(t, "GET", "/api/v1/products", token, nil, 200) // Read-only lookup for device editor.
+	api.request(t, "POST", "/api/v1/device-registry", token, map[string]string{}, 403)
+	api.request(t, "GET", "/api/v1/access/users", token, nil, 403)
+	api.request(t, "GET", "/api/v2/protocols/test/releases/v1/package", token, nil, 403)
+	api.request(t, "POST", "/mcp", token, map[string]string{}, 403)
 	state, err := repo.LoadAccessState(context.Background(), "tenant_a")
 	if err != nil || state.Users[0].PasswordHash == "initial-password-test" || state.Users[0].PasswordHash == "" {
 		t.Fatal("password is not hashed")
 	}
-	list := req("GET", "/api/v1/access/users", root, nil, 200)
+	list := api.request(t, "GET", "/api/v1/access/users", root, nil, 200)
 	for _, u := range list["items"].([]any) {
 		if _, ok := u.(map[string]any)["passwordHash"]; ok {
 			t.Fatal("password hash exposed")
@@ -83,37 +71,37 @@ func TestAccessControlLifecycleAndIsolation(t *testing.T) {
 	}
 	// Permissions are loaded on every request, so existing tokens reflect role edits.
 	role["permissions"] = []string{"menu:devices", "POST /api/v1/device-registry"}
-	req("PUT", "/api/v1/access/roles/device_reader", root, role, 200)
-	req("POST", "/api/v1/device-registry", token, map[string]string{}, 422)
+	api.request(t, "PUT", "/api/v1/access/roles/device_reader", root, role, 200)
+	api.request(t, "POST", "/api/v1/device-registry", token, map[string]string{}, 422)
 	role["permissions"] = []string{}
-	req("PUT", "/api/v1/access/roles/device_reader", root, role, 200)
-	req("GET", "/api/v1/device-registry", token, nil, 403)
+	api.request(t, "PUT", "/api/v1/access/roles/device_reader", root, role, 200)
+	api.request(t, "GET", "/api/v1/device-registry", token, nil, 403)
 	for _, permission := range api.permissionCatalog() {
 		if permission.Kind != "action" {
 			continue
 		}
 		parts := strings.SplitN(permission.ID, " ", 2)
 		path := regexp.MustCompile(`:[A-Za-z]+`).ReplaceAllString(parts[1], "denied-test")
-		req(parts[0], path, token, map[string]any{}, 403)
+		api.request(t, parts[0], path, token, map[string]any{}, 403)
 	}
 	role["permissions"] = []string{"*"}
-	req("PUT", "/api/v1/access/roles/device_reader", root, role, 422)
+	api.request(t, "PUT", "/api/v1/access/roles/device_reader", root, role, 422)
 	role["permissions"] = []string{}
-	req("DELETE", "/api/v1/access/roles/device_reader", root, nil, 409)
-	req("POST", "/api/v1/access/users/demo_user/password", root, map[string]string{"password": "replacement-password-test"}, 200)
-	req("GET", "/api/v1/auth/me", token, nil, 401)
+	api.request(t, "DELETE", "/api/v1/access/roles/device_reader", root, nil, 409)
+	api.request(t, "POST", "/api/v1/access/users/demo_user/password", root, map[string]string{"password": "replacement-password-test"}, 200)
+	api.request(t, "GET", "/api/v1/auth/me", token, nil, 401)
 	login("demo_user", "initial-password-test", "tenant_a", 401)
 	token = login("demo_user", "replacement-password-test", "tenant_a", 200)["accessToken"].(string)
 	user["enabled"] = false
-	req("PUT", "/api/v1/access/users/demo_user", root, user, 200)
-	req("GET", "/api/v1/auth/me", token, nil, 401)
+	api.request(t, "PUT", "/api/v1/access/users/demo_user", root, user, 200)
+	api.request(t, "GET", "/api/v1/auth/me", token, nil, 401)
 	login("demo_user", "replacement-password-test", "tenant_a", 401)
-	otherRoot := login("root", cfg.AdminPassword, "tenant_b", 200)["accessToken"].(string)
-	req("DELETE", "/api/v1/access/users/demo_user", otherRoot, nil, 404)
-	req("DELETE", "/api/v1/access/users/demo_user", root, nil, 200)
+	otherRoot := login("root", api.cfg.AdminPassword, "tenant_b", 200)["accessToken"].(string)
+	api.request(t, "DELETE", "/api/v1/access/users/demo_user", otherRoot, nil, 404)
+	api.request(t, "DELETE", "/api/v1/access/users/demo_user", root, nil, 200)
 	user["enabled"] = true
-	req("POST", "/api/v1/access/users", root, user, 200)
-	req("GET", "/api/v1/auth/me", token, nil, 401)
+	api.request(t, "POST", "/api/v1/access/users", root, user, 200)
+	api.request(t, "GET", "/api/v1/auth/me", token, nil, 401)
 	// Old revisions may not overwrite concurrent changes.
 	if ok, err := repo.SaveAccessState(context.Background(), "tenant_a", state); err != nil || ok {
 		t.Fatal("stale access state was accepted")
@@ -122,11 +110,11 @@ func TestAccessControlLifecycleAndIsolation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	req("GET", "/api/v1/device-registry", broker, nil, 403)
+	api.request(t, "GET", "/api/v1/device-registry", broker, nil, 403)
 	// Console broker credentials never collide with broker built-in accounts
 	// (the MQTT tool account defaults to the admin name) and never work as
 	// console tokens, for the built-in administrator either.
-	grant := req("POST", "/api/v1/mqtt/token", root, nil, 200)
+	grant := api.request(t, "POST", "/api/v1/mqtt/token", root, nil, 200)
 	if grant["username"] != "web:root" {
 		t.Fatalf("broker username = %v", grant["username"])
 	}
@@ -134,7 +122,7 @@ func TestAccessControlLifecycleAndIsolation(t *testing.T) {
 	if err != nil || claims.Username != "web:root" || claims.TokenUse != "browser-mqtt" {
 		t.Fatalf("broker claims = %+v, %v", claims, err)
 	}
-	req("GET", "/api/v1/device-registry", grant["token"].(string), nil, 403)
+	api.request(t, "GET", "/api/v1/device-registry", grant["token"].(string), nil, 403)
 }
 
 func TestUserPermissionsCombineRolesAndIndividualGrants(t *testing.T) {
@@ -936,7 +924,7 @@ func TestAIRejectsPermissionChangesDuringKnowledgePrefetch(t *testing.T) {
 			}
 			permissions := effectivePermissions(state, user)
 			requestCtx := context.WithValue(ctx, permissionsKey{}, permissions)
-			requestCtx = devicescope.With(requestCtx, (&Server{}).scopeFor(user, permissions, "tenant-a"))
+			requestCtx = devicescope.With(requestCtx, cachedAccess{}.scopeFor(user, permissions, "tenant-a"))
 			c := auth.Claims{TenantID: "tenant-a", Username: "expert", TokenUse: "user", SessionVersion: 1}
 			workflows := &localWorkflows{}
 			engine := &core.Engine{Repo: devicescope.Wrap(repo), Clock: ports.RealClock{}, AIWorkflows: workflows, MCPTokens: localAITokens()}
@@ -961,7 +949,7 @@ func TestAIRejectsPermissionChangesDuringKnowledgePrefetch(t *testing.T) {
 				t.Fatalf("stale evidence sent to model: err=%v requests=%d", err, len(workflows.Requests()))
 			}
 			// A queued business run must also be rejected before any prefetch.
-			if _, err = api.authorizeAIRun(aiRunContext(requestCtx, c), "tenant-a", aiworkflow.WorkflowOpsReport); err == nil {
+			if _, err = api.AuthorizeRun(aiRunContext(requestCtx, c), "tenant-a", aiworkflow.WorkflowOpsReport); err == nil {
 				t.Fatal("queued stale permission snapshot accepted")
 			}
 		})
@@ -1012,7 +1000,7 @@ func TestProtocolCodeUploadIsPlatformOnly(t *testing.T) {
 	if status := upload(login("tenant_biz", "legacy", "protocol-user-test")); status != 403 {
 		t.Fatalf("non-admin user uploaded protocol package: %d", status)
 	}
-	operator, _ := api.auth.Issue("operator", "tenant_biz", "operator", nil, time.Hour)
+	operator, _ := api.auth.IssueWithACL("operator", "tenant_biz", "operator", nil, nil, time.Hour)
 	if status := upload(operator); status != 403 {
 		t.Fatalf("built-in operator token uploaded: %d", status)
 	}
@@ -1137,34 +1125,20 @@ func TestManagedUserMustChangePasswordBeforeAccess(t *testing.T) {
 }
 
 func TestCachedAuthorizationFollowsAccessChanges(t *testing.T) {
-	repo := memory.NewRepository()
-	cfg := config.Load()
-	cfg.AdminUser, cfg.AdminPassword = "root", "cache-root-test"
-	cfg.AdminTenants = []string{"t"}
-	cfg.JWTSecret = "cache-test-secret-at-least-32-bytes!"
-	cfg.DevMode = true
-	api := New(cfg, &core.Engine{Repo: devicescope.Wrap(repo), Clock: ports.RealClock{}}, metrics.New(), slog.New(slog.NewTextHandler(io.Discard, nil)))
-	srv := httptest.NewServer(api.Handler())
-	defer srv.Close()
-	req := func(method, path, token string, body any, status int) map[string]any {
-		t.Helper()
-		return requestJSON(t, srv.Client(), method, srv.URL+path, token, body, status)
-	}
-	root := req("POST", "/api/v1/auth/login", "", map[string]any{"username": "root", "password": cfg.AdminPassword, "tenantId": "t"}, 200)["accessToken"].(string)
+	api := newTestAPI(t, memory.NewRepository(), nil)
+	root := api.adminToken(t, "tenant_a")
 	user := map[string]any{"username": "viewer", "password": "viewer-password-1", "enabled": true, "permissions": []string{"menu:dashboard", "menu:rules"}, "deviceScope": "all"}
-	req("POST", "/api/v1/access/users", root, user, 200)
-	token := req("POST", "/api/v1/auth/login", "", map[string]any{"username": "viewer", "password": "viewer-password-1", "tenantId": "t"}, 200)["accessToken"].(string)
+	api.request(t, "POST", "/api/v1/access/users", root, user, 200)
+	token := api.request(t, "POST", "/api/v1/auth/login", "", map[string]any{"username": "viewer", "password": "viewer-password-1", "tenantId": "tenant_a"}, 200)["accessToken"].(string)
 	for i := 0; i < 3; i++ { // served from the cache
-		req("GET", "/api/v1/auth/me", token, nil, 200)
+		api.request(t, "GET", "/api/v1/auth/me", token, nil, 200)
 	}
 	// Narrowing permissions applies to the next request.
 	user["permissions"] = []string{"menu:dashboard"}
-	req("PUT", "/api/v1/access/users/viewer", root, user, 200)
-	if perms := req("GET", "/api/v1/auth/me", token, nil, 401); perms == nil {
-		t.Fatal("session survived a permission change")
-	}
-	token = req("POST", "/api/v1/auth/login", "", map[string]any{"username": "viewer", "password": "viewer-password-1", "tenantId": "t"}, 200)["accessToken"].(string)
-	me := req("GET", "/api/v1/auth/me", token, nil, 200)
+	api.request(t, "PUT", "/api/v1/access/users/viewer", root, user, 200)
+	api.request(t, "GET", "/api/v1/auth/me", token, nil, 401)
+	token = api.request(t, "POST", "/api/v1/auth/login", "", map[string]any{"username": "viewer", "password": "viewer-password-1", "tenantId": "tenant_a"}, 200)["accessToken"].(string)
+	me := api.request(t, "GET", "/api/v1/auth/me", token, nil, 200)
 	if slices.Contains(toStrings(me["permissions"]), "menu:rules") {
 		t.Fatalf("stale cached permissions: %v", me["permissions"])
 	}
@@ -1276,8 +1250,8 @@ func TestAccessAuditsFilterPaginationAndTenantIsolation(t *testing.T) {
 	_ = repo.SaveAudit(ctx, model.AuditLog{ID: "aud_2", TenantID: "tenant_a", Actor: "bob", Action: "rule.save", TargetType: "rule", TargetID: "rl_1", CreatedAt: now - 1000})
 	_ = repo.SaveAudit(ctx, model.AuditLog{ID: "aud_3", TenantID: "tenant_b", Actor: "alice", Action: "alarm.confirm", TargetType: "alarm", TargetID: "al_9", CreatedAt: now})
 
-	adminA, _ := api.auth.Issue("admin", "tenant_a", "admin", nil, time.Hour)
-	viewerA, _ := api.auth.Issue("viewer", "tenant_a", "viewer", nil, time.Hour)
+	adminA, _ := api.auth.IssueWithACL("admin", "tenant_a", "admin", nil, nil, time.Hour)
+	viewerA, _ := api.auth.IssueWithACL("viewer", "tenant_a", "viewer", nil, nil, time.Hour)
 
 	// Non-admin cannot read audit logs.
 	requestJSON(t, server.Client(), http.MethodGet, server.URL+"/api/v1/access/audits", viewerA, nil, 403)
@@ -1318,27 +1292,56 @@ func TestManagedUserCannotEscalateViaPasswordResetOrAPIKey(t *testing.T) {
 		"username": "high-user", "password": "high-password-123", "enabled": true, "deviceScope": "all",
 		"permissions": []string{"menu:devices", "menu:rules", "POST /api/v1/rules"},
 	}, 200)
-	// Lower-privileged access admin can reset passwords and create API keys, but lacks menu:rules.
+	// Lower-privileged access admin can reset passwords and manage API keys, but lacks menu:rules.
 	requestJSON(t, server.Client(), http.MethodPost, server.URL+"/api/v1/access/users", root, map[string]any{
 		"username": "low-admin", "password": "low-password-123", "enabled": true, "deviceScope": "all",
 		"permissions": []string{
 			"menu:devices", "menu:access",
 			"POST /api/v1/access/users/:id/password",
+			"PUT /api/v1/access/users/:id", "DELETE /api/v1/access/users/:id",
+			"PUT /api/v1/access/roles/:id", "DELETE /api/v1/access/roles/:id",
+			"DELETE /api/v1/access/api-keys/:id",
 			"POST /api/v1/access/api-keys",
+			"PUT /api/v1/access/api-keys/:id",
+			"POST /api/v1/access/api-keys/:id/rotate",
 		},
 	}, 200)
+	highKey := requestJSON(t, server.Client(), http.MethodPost, server.URL+"/api/v1/access/api-keys", root, map[string]any{
+		"name": "high-key", "username": "high-user", "capabilities": []string{model.APICapabilityAlarmsRead},
+	}, 201)["item"].(map[string]any)["id"].(string)
 	lowToken := requestJSON(t, server.Client(), http.MethodPost, server.URL+"/api/v1/auth/login", "", map[string]any{
 		"username": "low-admin", "password": "low-password-123", "tenantId": "tenant_a",
 	}, 200)["accessToken"].(string)
 
+	requestJSON(t, server.Client(), http.MethodPost, server.URL+"/api/v1/access/roles", root, map[string]any{
+		"id": "rule-editors", "name": "规则编辑", "permissions": []string{"menu:rules"},
+	}, 200)
+	// An empty replacement grant cannot be used to modify a more privileged target.
+	requestJSON(t, server.Client(), http.MethodPut, server.URL+"/api/v1/access/users/high-user", lowToken, map[string]any{"enabled": false}, 403)
+	requestJSON(t, server.Client(), http.MethodPut, server.URL+"/api/v1/access/roles/rule-editors", lowToken, map[string]any{"name": "空角色"}, 403)
+	requestJSON(t, server.Client(), http.MethodDelete, server.URL+"/api/v1/access/roles/rule-editors", lowToken, nil, 403)
+	requestJSON(t, server.Client(), http.MethodDelete, server.URL+"/api/v1/access/api-keys/"+highKey, lowToken, nil, 403)
+	requestJSON(t, server.Client(), http.MethodDelete, server.URL+"/api/v1/access/users/high-user", lowToken, nil, 403)
 	// Resetting a higher-privileged user's password must be denied with 403.
 	requestJSON(t, server.Client(), http.MethodPost, server.URL+"/api/v1/access/users/high-user/password", lowToken, map[string]any{
 		"password": "hijacked-password-123",
 	}, 403)
-	// Creating an API key bound to a higher-privileged user must be denied with 403.
+	// Creating, updating or rotating an API key bound to a higher-privileged user must be denied with 403.
 	requestJSON(t, server.Client(), http.MethodPost, server.URL+"/api/v1/access/api-keys", lowToken, map[string]any{
 		"name": "esc-key", "username": "high-user", "capabilities": []string{model.APICapabilityAlarmsRead},
 	}, 403)
+	requestJSON(t, server.Client(), http.MethodPut, server.URL+"/api/v1/access/api-keys/"+highKey, lowToken, map[string]any{
+		"name": "widened", "capabilities": []string{model.APICapabilityAlarmsRead, model.APICapabilityAlarmsHandle}, "enabled": true,
+	}, 403)
+	requestJSON(t, server.Client(), http.MethodPost, server.URL+"/api/v1/access/api-keys/"+highKey+"/rotate", lowToken, nil, 403)
+	// Managing an API key bound to a user within the caller's own permissions still succeeds.
+	ownKey := requestJSON(t, server.Client(), http.MethodPost, server.URL+"/api/v1/access/api-keys", lowToken, map[string]any{
+		"name": "own-key", "username": "low-admin", "capabilities": []string{model.APICapabilityAlarmsRead},
+	}, 201)["item"].(map[string]any)["id"].(string)
+	requestJSON(t, server.Client(), http.MethodPut, server.URL+"/api/v1/access/api-keys/"+ownKey, lowToken, map[string]any{
+		"name": "own-key-v2", "capabilities": []string{model.APICapabilityAlarmsRead}, "enabled": true,
+	}, 200)
+	requestJSON(t, server.Client(), http.MethodPost, server.URL+"/api/v1/access/api-keys/"+ownKey+"/rotate", lowToken, nil, 200)
 	// Audit logs recorded the user creations by root.
 	audits := requestJSON(t, server.Client(), http.MethodGet, server.URL+"/api/v1/access/audits?action=access.user.create", root, nil, 200)
 	if int(audits["total"].(float64)) != 2 {

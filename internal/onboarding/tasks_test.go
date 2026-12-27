@@ -18,20 +18,6 @@ import (
 func taskFixture(t *testing.T) (*TaskService, *memory.Repository, TaskOwner) {
 	t.Helper()
 	service, repo := enrollFixture(t)
-	ctx := context.Background()
-	fingerprint, err := service.TemplateFingerprint(ctx, "tenant", "product")
-	if err != nil {
-		t.Fatal(err)
-	}
-	rec, prep, err := service.TemplateRecord(ctx, "tenant", "product")
-	if err != nil {
-		t.Fatal(err)
-	}
-	prep.Status, prep.Fingerprint = "READY", fingerprint
-	prep.Verification = &model.DeviceVerification{Status: "VERIFIED", Fingerprint: fingerprint}
-	if _, err = service.SaveTemplateRecord(ctx, rec, prep); err != nil {
-		t.Fatal(err)
-	}
 	owner := TaskOwner{Username: "alice", Managed: true, SessionVersion: 1}
 	s := &TaskService{Service: service, Key: strings.Repeat("test-task-secret-", 3), Fingerprint: service.TemplateFingerprint, Authorize: func(ctx context.Context, tenant string, o TaskOwner) (context.Context, error) {
 		if tenant != "tenant" || o.Username == "blocked" {
@@ -368,18 +354,6 @@ func TestBatchRecoversCommittedRegistrationAfterTemplateUpgrade(t *testing.T) {
 			if err = repo.SaveProductProtocolBinding(ctx, model.ProductProtocolBinding{TenantID: "tenant", ProductID: product.ID, ProtocolID: release.ProtocolID, Version: release.Version, UpdatedAt: time.Now().UnixMilli()}); err != nil {
 				t.Fatal(err)
 			}
-			fingerprint, err := s.Service.TemplateFingerprint(ctx, "tenant", product.ID)
-			if err != nil {
-				t.Fatal(err)
-			}
-			record, prep, err := s.Service.TemplateRecord(ctx, "tenant", product.ID)
-			if err != nil {
-				t.Fatal(err)
-			}
-			prep.Fingerprint, prep.Verification.Fingerprint = fingerprint, fingerprint
-			if _, err = s.Service.SaveTemplateRecord(ctx, record, prep); err != nil {
-				t.Fatal(err)
-			}
 			if err = s.RunBatch(ctx, "tenant", "job", "restart"); err != nil {
 				t.Fatal(err)
 			}
@@ -514,18 +488,7 @@ func TestBatchPinsTemplateAcrossEnrollmentRead(t *testing.T) {
 						return "", e
 					}
 				}
-				updated, e := s.Service.TemplateFingerprint(ctx, tenant, product)
-				if e != nil {
-					return "", e
-				}
-				rec, prep, e := s.Service.TemplateRecord(ctx, tenant, product)
-				if e != nil {
-					return "", e
-				}
-				prep.Fingerprint = updated
-				prep.Verification.Fingerprint = updated
-				_, e = s.Service.SaveTemplateRecord(ctx, rec, prep)
-				return fp, e
+				return fp, err
 			}
 			if err := s.RunBatch(ctx, "tenant", "job", "worker"); err != nil {
 				t.Fatal(err)
@@ -580,5 +543,58 @@ func TestBatchCanResumeSelectedRowsAfterPausingBeforeInitialization(t *testing.T
 	summary, _, err = s.Batch(ctx, "tenant", owner, "job", 20, 0)
 	if err != nil || summary.Status != "COMPLETED" || summary.Succeeded != 3 || summary.Pending != 0 {
 		t.Fatal(summary, err)
+	}
+}
+
+func TestListDraftsRejectsEmptyIdentityBeforeTemplateAuth(t *testing.T) {
+	s, _, owner := taskFixture(t)
+	called := false
+	s.TemplateDraftAuthorize = func(ctx context.Context, _ string, _ TaskOwner) (context.Context, error) {
+		called = true
+		return ctx, nil
+	}
+	for _, tc := range []struct {
+		tenant string
+		owner  TaskOwner
+	}{
+		{"", owner},
+		{"tenant", TaskOwner{}},
+	} {
+		if _, _, err := s.ListDrafts(context.Background(), tc.tenant, tc.owner, 20, 0, ""); statusOf(err) != 403 {
+			t.Fatalf("empty identity (%q,%q) got err=%v, want 403", tc.tenant, tc.owner.Username, err)
+		}
+	}
+	if called {
+		t.Fatal("TemplateDraftAuthorize must not be called for empty tenant or username")
+	}
+}
+
+type claimRowErrorRepo struct {
+	ports.Repository
+	failID string
+	err    error
+}
+
+func (r *claimRowErrorRepo) GetOnboardingRecord(ctx context.Context, tenant, id string) (model.OnboardingRecord, error) {
+	if id == r.failID {
+		return model.OnboardingRecord{}, r.err
+	}
+	return r.Repository.GetOnboardingRecord(ctx, tenant, id)
+}
+
+func TestClaimCredentialsPropagatesRepositoryError(t *testing.T) {
+	s, repo, owner := taskFixture(t)
+	ctx := context.Background()
+	createTask(t, s, owner, batchRequest(1))
+	// Row not yet created returns ErrNotFound and is reported as unavailable.
+	got, err := s.ClaimCredentials(ctx, "tenant", owner, "job", []int{0})
+	if err != nil || len(got.Unavailable) != 1 || got.Unavailable[0].Reason != "尚未生成" {
+		t.Fatalf("missing row got=%+v err=%v", got, err)
+	}
+	// Transient repository errors must be returned instead of masked as "尚未生成".
+	dbErr := errors.New("database timeout")
+	s.Service.Repo = &claimRowErrorRepo{Repository: repo, failID: batchRowID("job", 0), err: dbErr}
+	if _, err := s.ClaimCredentials(ctx, "tenant", owner, "job", []int{0}); !errors.Is(err, dbErr) {
+		t.Fatalf("expected repository error %v, got %v", dbErr, err)
 	}
 }

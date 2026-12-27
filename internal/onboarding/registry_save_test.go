@@ -12,7 +12,7 @@ import (
 func TestSaveDeviceKeepsRegistrationAndChecksTheGateway(t *testing.T) {
 	ctx := context.Background()
 	repo := memory.NewRepository()
-	s := New(repo, nil, "", nil)
+	s := New(repo, nil)
 	must := func(err error) {
 		t.Helper()
 		if err != nil {
@@ -61,7 +61,7 @@ func TestSaveDeviceKeepsRegistrationAndChecksTheGateway(t *testing.T) {
 func TestSaveProductResolvesTheProtocolAfterValidating(t *testing.T) {
 	ctx := context.Background()
 	repo := memory.NewRepository()
-	s := New(repo, nil, "", nil)
+	s := New(repo, nil)
 	resolved := 0
 	resolve := func(context.Context, string, string) (model.ProtocolPackage, error) {
 		resolved++

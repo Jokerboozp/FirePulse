@@ -41,11 +41,11 @@ func (s *Server) authorizeOnboardingTask(ctx context.Context, tenant string, own
 		}
 		return devicescope.With(ctx, devicescope.Scope{Tenant: tenant, All: true}), nil
 	}
-	user, p, err := s.managedIdentity(ctx, auth.Claims{TenantID: tenant, Username: owner.Username, TokenUse: "user", SessionVersion: owner.SessionVersion})
+	user, p, access, err := s.managedIdentity(ctx, auth.Claims{TenantID: tenant, Username: owner.Username, TokenUse: "user", SessionVersion: owner.SessionVersion})
 	if err != nil || user.DeviceScope != "all" || !allowsRoute(p, "POST", "/api/v1/device-registry") {
 		return ctx, denied
 	}
-	ctx = devicescope.With(ctx, s.scopeFor(user, p, tenant))
+	ctx = devicescope.With(ctx, access.scopeFor(user, p, tenant))
 	ctx = context.WithValue(ctx, permissionsKey{}, p)
 	return ctx, nil
 }
@@ -67,11 +67,11 @@ func (s *Server) authorizeTemplateDraft(ctx context.Context, tenant string, owne
 	if !owner.Managed {
 		return s.authorizeOnboardingTask(ctx, tenant, owner)
 	}
-	u, p, err := s.managedIdentity(ctx, auth.Claims{TenantID: tenant, Username: owner.Username, TokenUse: "user", SessionVersion: owner.SessionVersion})
+	u, p, access, err := s.managedIdentity(ctx, auth.Claims{TenantID: tenant, Username: owner.Username, TokenUse: "user", SessionVersion: owner.SessionVersion})
 	if err != nil || u.DeviceScope != "all" || !p["menu:products"] || !(allowsRoute(p, "POST", "/api/v1/products") || allowsRoute(p, "PUT", "/api/v1/products/:id")) {
 		return ctx, &onboarding.EnrollError{Status: 403, Message: "当前账号不能编辑设备模板或设备范围已变化"}
 	}
-	ctx = devicescope.With(ctx, s.scopeFor(u, p, tenant))
+	ctx = devicescope.With(ctx, access.scopeFor(u, p, tenant))
 	return context.WithValue(ctx, permissionsKey{}, p), nil
 }
 
@@ -89,13 +89,9 @@ func (s *Server) onboardingTaskProblem(w http.ResponseWriter, r *http.Request, e
 	}
 	s.fail(w, r, err, "接入任务暂时不可用，请稍后重试")
 }
-func taskPage(r *http.Request) (int, int) {
-	page := parseListPagination(r)
-	return page.PageSize, page.Offset
-}
 func (s *Server) listOnboardingDrafts(w http.ResponseWriter, r *http.Request) {
-	limit, offset := taskPage(r)
-	items, total, err := s.onboardingTasks().ListDrafts(r.Context(), claims(r).TenantID, taskOwner(r), limit, offset, r.URL.Query().Get("purpose"))
+	p := parseListPagination(r)
+	items, total, err := s.onboardingTasks().ListDrafts(r.Context(), claims(r).TenantID, taskOwner(r), p.PageSize, p.Offset, r.URL.Query().Get("purpose"))
 	if err != nil {
 		s.onboardingTaskProblem(w, r, err)
 		return
@@ -109,8 +105,8 @@ func (s *Server) listOnboardingBatches(w http.ResponseWriter, r *http.Request) {
 		s.onboardingTaskProblem(w, r, err)
 		return
 	}
-	limit, offset := taskPage(r)
-	rows, total, err := s.engine.Repo.ListOnboardingRecords(ctx, claims(r).TenantID, owner.Username, onboarding.BatchKind, limit, offset)
+	p := parseListPagination(r)
+	rows, total, err := s.engine.Repo.ListOnboardingRecords(ctx, claims(r).TenantID, owner.Username, onboarding.BatchKind, p.PageSize, p.Offset)
 	if err != nil {
 		s.onboardingTaskProblem(w, r, err)
 		return
@@ -172,11 +168,8 @@ func (s *Server) createOnboardingBatch(w http.ResponseWriter, r *http.Request) {
 	write(w, 202, v)
 }
 func (s *Server) getOnboardingBatch(w http.ResponseWriter, r *http.Request) {
-	limit, offset := taskPage(r)
-	if r.URL.Query().Get("limit") == "" || limit > 30 {
-		limit = 30
-	}
-	v, rows, err := s.onboardingTasks().Batch(r.Context(), claims(r).TenantID, taskOwner(r), r.PathValue("id"), limit, offset)
+	p := boundedPagination(r, 30, 30)
+	v, rows, err := s.onboardingTasks().Batch(r.Context(), claims(r).TenantID, taskOwner(r), r.PathValue("id"), p.PageSize, p.Offset)
 	if err != nil {
 		s.onboardingTaskProblem(w, r, err)
 		return

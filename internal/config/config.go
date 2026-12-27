@@ -249,8 +249,8 @@ func (c Config) Validate() error {
 			return fmt.Errorf("IOT_EMBEDDING_URL must be the bundled vector service (IOT_LOCAL_AI_HOSTS) or an HTTPS external API URL without credentials or query")
 		}
 	}
-	if c.RerankURL != "" && !ports.LocalAIEndpoint(c.RerankURL, c.LocalAIHosts) {
-		if u, err := url.Parse(c.RerankURL); err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil {
+	if c.RerankURL != "" {
+		if u, err := url.Parse(c.RerankURL); err != nil || (u.Scheme != "https" && !ports.LocalAIEndpoint(c.RerankURL, c.LocalAIHosts)) || u.Hostname() == "" || u.User != nil || strings.ContainsAny(c.RerankURL, "?#") {
 			return fmt.Errorf("IOT_RERANK_URL must be the bundled rerank service (IOT_LOCAL_AI_HOSTS) or an HTTPS URL")
 		}
 	}

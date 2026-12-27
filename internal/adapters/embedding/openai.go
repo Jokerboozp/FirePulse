@@ -9,13 +9,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"iot-platform/internal/adapters/ai/endpoint"
 	"math"
 	"net/http"
 	"net/netip"
 	"net/url"
 	"strconv"
 	"strings"
-	"sync"
+
 	"time"
 
 	"iot-platform/internal/netguard"
@@ -27,7 +28,10 @@ const (
 	maxResponseBytes = 64 << 20
 )
 
-var externalEmbeddingTransport = (netguard.Policy{}).Transport()
+var (
+	externalEmbeddingTransport  = (netguard.Policy{}).Transport()
+	errEmbeddingRedirectBlocked = errors.New("embedding service redirects are not followed")
+)
 
 type Config struct {
 	BaseURL          string
@@ -51,9 +55,8 @@ type OpenAI struct {
 var _ ports.Embedder = (*OpenAI)(nil)
 
 func NewOpenAI(cfg Config) (*OpenAI, error) {
-	baseURL := strings.TrimRight(strings.TrimSpace(cfg.BaseURL), "/")
-	u, err := url.Parse(baseURL)
-	if err != nil || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || (u.Scheme != "http" && u.Scheme != "https") {
+	baseURL, _, ok := parseServiceURL(cfg.BaseURL)
+	if !ok {
 		return nil, errors.New("embedding base URL must be an absolute HTTP(S) URL")
 	}
 	model := strings.TrimSpace(cfg.Model)
@@ -81,7 +84,7 @@ func NewOpenAI(cfg Config) (*OpenAI, error) {
 		Timeout:   timeout,
 		Transport: transport,
 		CheckRedirect: func(*http.Request, []*http.Request) error {
-			return errors.New("embedding service redirects are not followed")
+			return errEmbeddingRedirectBlocked
 		},
 	}
 	return &OpenAI{baseURL: baseURL, model: model, apiKey: strings.TrimSpace(cfg.APIKey), queryInstruction: cfg.QueryInstruction, http: client, dimensions: cfg.Dimensions, batchSize: cfg.BatchSize, gate: newPriorityGate(2)}, nil
@@ -92,7 +95,7 @@ func (o *OpenAI) Model() string { return o.model }
 // Embed returns one vector per input, in input order. All vectors must share
 // one dimension, otherwise the service is misconfigured.
 func (o *OpenAI) Embed(ctx context.Context, inputs []string, purpose ports.EmbedPurpose) ([][]float32, error) {
-	if o.requireAPIKey && strings.TrimSpace(o.apiKey) == "" {
+	if o.requireAPIKey && o.apiKey == "" {
 		return nil, errors.New("Embedding API Key 尚未配置")
 	}
 	out := make([][]float32, 0, len(inputs))
@@ -142,18 +145,12 @@ func (o *OpenAI) embedBatch(ctx context.Context, inputs []string, purpose ports.
 		attempts, delay = queryAttempts, queryRetryDelay
 	}
 	for attempt := 1; ; attempt++ {
-		var release func()
-		if o.gate != nil {
-			var gateErr error
-			release, gateErr = o.gate.acquire(ctx, purpose == ports.EmbedQuery)
-			if gateErr != nil {
-				return nil, gateErr
-			}
+		release, gateErr := o.gate.acquire(ctx, purpose == ports.EmbedQuery)
+		if gateErr != nil {
+			return nil, gateErr
 		}
 		vectors, err := o.requestBatch(ctx, inputs)
-		if release != nil {
-			release()
-		}
+		release()
 		wait, retryable := retryDelay(err, delay)
 		if err == nil || !retryable || attempt >= attempts || ctx.Err() != nil {
 			return vectors, err
@@ -237,6 +234,12 @@ func (o *OpenAI) requestBatch(ctx context.Context, inputs []string) ([][]float32
 	}
 	resp, err := o.http.Do(req)
 	if err != nil {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		if errors.Is(err, errEmbeddingRedirectBlocked) {
+			return nil, errEmbeddingRedirectBlocked
+		}
 		return nil, errEmbeddingUnavailable
 	}
 	defer resp.Body.Close()
@@ -295,36 +298,23 @@ func NormalizeConfig(cfg ports.EmbeddingConfig) ports.EmbeddingConfig {
 	return cfg
 }
 
-// localHosts lists the vector services the deployment runs itself
-// (IOT_LOCAL_AI_HOSTS); set once at startup.
-var (
-	localHostsMu sync.RWMutex
-	localHosts   = ports.DefaultLocalAIHosts
-)
-
-// SetLocalHosts replaces the bundled service host list.
-func SetLocalHosts(hosts string) {
-	localHostsMu.Lock()
-	localHosts = hosts
-	localHostsMu.Unlock()
-}
-
-func getLocalHosts() string {
-	localHostsMu.RLock()
-	hosts := localHosts
-	localHostsMu.RUnlock()
-	return hosts
-}
-
 // IsLocal reports whether cfg addresses the bundled vector service, which
 // needs no API key.
 func IsLocal(cfg ports.EmbeddingConfig) bool {
-	return ports.LocalAIEndpoint(cfg.BaseURL, getLocalHosts())
+	return ports.LocalAIEndpoint(cfg.BaseURL, endpoint.LocalHosts())
 }
 
-func validExternalAIURL(baseURL string) bool {
+func parseServiceURL(raw string) (string, *url.URL, bool) {
+	baseURL := strings.TrimRight(strings.TrimSpace(raw), "/")
 	u, err := url.Parse(baseURL)
-	if err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+	if err != nil || u.Host == "" || u.User != nil || strings.ContainsAny(baseURL, "?#") || (u.Scheme != "http" && u.Scheme != "https") {
+		return "", nil, false
+	}
+	return baseURL, u, true
+}
+
+func validExternalAIURL(u *url.URL) bool {
+	if u == nil || u.Scheme != "https" || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
 		return false
 	}
 	host := strings.ToLower(u.Hostname())
@@ -337,6 +327,23 @@ func validExternalAIURL(baseURL string) bool {
 	return true
 }
 
+// resolveServiceEndpoint validates an embedding/rerank endpoint URL and selects
+// its transport. Only bundled services in IOT_LOCAL_AI_HOSTS may use plain HTTP
+// or private addresses; any other endpoint must be an external HTTPS API.
+func resolveServiceEndpoint(rawURL string) (string, bool, http.RoundTripper, bool) {
+	baseURL, u, ok := parseServiceURL(rawURL)
+	if !ok {
+		return "", false, nil, false
+	}
+	if ports.LocalAIEndpoint(baseURL, endpoint.LocalHosts()) {
+		return baseURL, true, netguard.Direct(), true
+	}
+	if !validExternalAIURL(u) {
+		return "", false, nil, false
+	}
+	return baseURL, false, externalEmbeddingTransport, true
+}
+
 func ClientForConfig(cfg ports.EmbeddingConfig) (*OpenAI, error) {
 	cfg = NormalizeConfig(cfg)
 	if cfg.TimeoutSeconds < 1 || cfg.TimeoutSeconds > 300 {
@@ -345,17 +352,11 @@ func ClientForConfig(cfg ports.EmbeddingConfig) (*OpenAI, error) {
 	if len(cfg.APIKey) > 4096 || len(cfg.BaseURL) > 2048 || len(cfg.Model) > 256 || len(cfg.QueryInstruction) > 4096 {
 		return nil, errors.New("embedding configuration is too long")
 	}
-	local := IsLocal(cfg)
-	transport := netguard.Direct()
-	// Only the bundled service may use plain HTTP or a private address; any
-	// other endpoint is an external HTTPS API, never an arbitrary internal URL.
-	if !local {
-		if !validExternalAIURL(cfg.BaseURL) {
-			return nil, errors.New("embedding API must be the bundled vector service or an external HTTPS API")
-		}
-		transport = externalEmbeddingTransport
+	baseURL, local, transport, ok := resolveServiceEndpoint(cfg.BaseURL)
+	if !ok {
+		return nil, errors.New("embedding API must be the bundled vector service or an external HTTPS API")
 	}
-	client, err := NewOpenAI(Config{BaseURL: cfg.BaseURL, Model: cfg.Model, APIKey: cfg.APIKey, Dimensions: cfg.Dimensions, BatchSize: cfg.BatchSize, QueryInstruction: cfg.QueryInstruction, Timeout: time.Duration(cfg.TimeoutSeconds) * time.Second, Transport: transport})
+	client, err := NewOpenAI(Config{BaseURL: baseURL, Model: cfg.Model, APIKey: cfg.APIKey, Dimensions: cfg.Dimensions, BatchSize: cfg.BatchSize, QueryInstruction: cfg.QueryInstruction, Timeout: time.Duration(cfg.TimeoutSeconds) * time.Second, Transport: transport})
 	if client != nil {
 		client.requireAPIKey = !local
 	}

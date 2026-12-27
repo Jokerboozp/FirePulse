@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"iot-platform/internal/model"
+	"iot-platform/internal/protocolworker"
 )
 
 // newID returns prefix followed by 12 random hex digits.
@@ -65,9 +66,6 @@ func (s *Service) SaveDevice(ctx context.Context, v model.ManagedDevice) (Device
 			return DeviceSave{}, model.Conflict("已登记设备不能直接更换设备模板，请从目标模板重新接入")
 		}
 		v.AccessKey, v.SecretHash, v.SecretHint, v.CreatedAt = old.AccessKey, old.SecretHash, old.SecretHint, old.CreatedAt
-		if v.Tags == nil {
-			v.Tags = map[string]string{}
-		}
 		// Platform connection fields keep their stored values; the connection and
 		// child address may be re-selected but are not cleared by an edit.
 		v.Connector, v.ChildType, v.OnboardingRequestHash = old.Connector, old.ChildType, old.OnboardingRequestHash
@@ -239,10 +237,13 @@ func (s *Service) PrepareProduct(ctx context.Context, v model.Product, resolve f
 		if v.Listener.Port < 1 || v.Listener.Port > 65535 {
 			return ProductSave{}, model.Invalid("监听端口必须在 1 到 65535 之间")
 		}
+		if v.Listener.FrameMaxBytes < 0 || v.Listener.FrameMaxBytes > protocolworker.MaxFrameBytes {
+			return ProductSave{}, model.Invalid("监听帧长度上限必须在 0 到 65536 字节之间")
+		}
 		if profile, ok := v.ListenerProfile(); ok {
 			v.Listener.Network = profile.Network
 			v.Listener.Host = profile.Host
-			v.Listener.IdleTimeoutSec = profile.TimeoutMs / 1000
+
 		}
 	}
 	if v.CreatedAt == 0 {

@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -94,9 +93,6 @@ func (o *runObserver) handler() callbacks.Handler {
 					for {
 						chunk, err := output.Recv()
 						if err != nil {
-							if err != io.EOF {
-								return
-							}
 							return
 						}
 						if out := einomodel.ConvCallbackOutput(chunk); out != nil {

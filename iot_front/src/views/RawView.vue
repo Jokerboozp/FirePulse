@@ -64,10 +64,11 @@ filters.value = { ...emptyFilters(), ...appliedFilters.value, range: appliedFilt
 
 // 报文索引只保存设备与产品编号；名称按当前账户可读的设备和产品资料批量缓存补充，避免逐行 N+1 请求。
 const names = reactive({ devices: {}, products: {} })
-let productsCatalogLoaded = false
-let productsCatalogComplete = false
-let devicesCatalogLoaded = false
-let devicesCatalogComplete = false
+let catalogVersion = 0
+const catalogs = {
+  products: { loaded: false, complete: false, inflight: null },
+  devices: { loaded: false, complete: false, inflight: null }
+}
 
 async function resolveEach(ids, store, lookup) {
   const pending = [...new Set(ids.filter(id => id && !(id in store)))]
@@ -83,26 +84,37 @@ async function resolveEach(ids, store, lookup) {
   }
   await Promise.all(Array.from({ length: Math.min(4, pending.length) }, worker))
 }
-async function resolveCatalog({ ids, allowed, endpoint, store, getState, setState, unwrap = item => item }) {
+async function resolveCatalog({ ids, allowed, endpoint, store, catalog, unwrap = item => item }) {
   if (!ids.length || !allowed) return
-  if (!getState().loaded) {
-    setState({ loaded: true })
-    try {
-      const data = await api(`${endpoint}?page=1&pageSize=100`)
-      const list = (data.items || []).map(unwrap)
-      for (const item of list) if (item?.id) store[item.id] = item.name || ''
-      setState({ complete: Number(data.total ?? list.length) <= list.length })
-    } catch {
-      setState({ loaded: false })
+  const version = catalogVersion
+  if (!catalog.loaded) {
+    if (!catalog.inflight) {
+      catalog.inflight = api(`${endpoint}?page=1&pageSize=100`)
+        .then(data => {
+          if (version !== catalogVersion) return
+          const list = (data.items || []).map(unwrap)
+          for (const item of list) if (item?.id) store[item.id] = item.name || ''
+          catalog.loaded = true
+          catalog.complete = Number(data.total ?? list.length) <= list.length
+        })
+        .catch(() => {
+          /* 失败时不标记 loaded，后续调用可重试 */
+        })
+        .finally(() => {
+          if (version === catalogVersion) catalog.inflight = null
+        })
     }
+    await catalog.inflight
   }
+  if (version !== catalogVersion) return
   const missing = ids.filter(id => !(id in store))
   if (!missing.length) return
-  if (getState().complete) {
+  if (catalog.complete) {
     for (const id of missing) store[id] = ''
   } else {
     void resolveEach(missing, store, async id => {
       const data = await api(`${endpoint}?page=1&pageSize=20&q=${encodeURIComponent(id)}`)
+      if (version !== catalogVersion) return ''
       return (data.items || []).map(unwrap).find(item => item.id === id)?.name || ''
     })
   }
@@ -117,11 +129,7 @@ async function resolveNames(rows) {
       allowed: can(['menu:products', 'menu:raw']),
       endpoint: '/api/v1/products',
       store: names.products,
-      getState: () => ({ loaded: productsCatalogLoaded, complete: productsCatalogComplete }),
-      setState: patch => {
-        if ('loaded' in patch) productsCatalogLoaded = patch.loaded
-        if ('complete' in patch) productsCatalogComplete = patch.complete
-      }
+      catalog: catalogs.products
     }),
     resolveCatalog({
       ids: deviceIds,
@@ -129,11 +137,7 @@ async function resolveNames(rows) {
       endpoint: '/api/v1/device-registry',
       store: names.devices,
       unwrap: item => item.device || item,
-      getState: () => ({ loaded: devicesCatalogLoaded, complete: devicesCatalogComplete }),
-      setState: patch => {
-        if ('loaded' in patch) devicesCatalogLoaded = patch.loaded
-        if ('complete' in patch) devicesCatalogComplete = patch.complete
-      }
+      catalog: catalogs.devices
     })
   ])
 }
@@ -143,12 +147,11 @@ const productName = id => names.products[id] || ''
 watch(
   () => permissionState.accessVersion,
   () => {
+    catalogVersion += 1
     names.devices = {}
     names.products = {}
-    productsCatalogLoaded = false
-    productsCatalogComplete = false
-    devicesCatalogLoaded = false
-    devicesCatalogComplete = false
+    catalogs.products = { loaded: false, complete: false, inflight: null }
+    catalogs.devices = { loaded: false, complete: false, inflight: null }
     void resolveNames(items.value)
   }
 )
@@ -654,7 +657,6 @@ function rowActions(row) {
       :description="detail.parseError || '可能仍在异步处理，或该协议包没有匹配的解析器。请检查协议开发中的样本调试结果。'"
       :type="detail.parseStatus === 'FAILED' ? 'error' : 'warning'"
       :closable="false"
-      show-icon
     />
     <pre v-if="detail && detail.parseStatus !== 'PARSED'">{{ prettyRawMessage }}</pre>
     <ui-tabs v-else v-model="detailTab" class="top-gap"

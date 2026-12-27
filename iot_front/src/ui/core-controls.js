@@ -1,4 +1,4 @@
-import { Comment, Fragment, computed, defineComponent, h, inject, nextTick, provide, ref, watch } from 'vue'
+import { computed, defineComponent, h, inject, nextTick, provide, ref, watch } from 'vue'
 import {
   CheckboxIndicator,
   CheckboxRoot,
@@ -23,6 +23,7 @@ import {
   X,
   XCircle
 } from '@lucide/vue'
+import { flattenSlotNodes } from './slot-nodes.js'
 
 const kind = value =>
   ({ danger: 'error', error: 'error', primary: 'primary', success: 'success', warning: 'warning', info: 'info' })[value] || 'default'
@@ -360,7 +361,7 @@ export const UiInputNumber = defineComponent({
 export const UiCard = defineComponent({
   name: 'UiCard',
   inheritAttrs: false,
-  props: { shadow: String, header: String },
+  props: { header: String },
   setup(props, { attrs, slots }) {
     return () =>
       h('section', { ...attrs, class: ['ui-card', attrs.class] }, [
@@ -409,7 +410,7 @@ const alertIcons = {
 export const UiAlert = defineComponent({
   name: 'UiAlert',
   inheritAttrs: false,
-  props: { title: String, description: String, type: String, closable: { type: Boolean, default: true }, showIcon: Boolean },
+  props: { title: String, description: String, type: String, closable: { type: Boolean, default: true } },
   emits: ['close'],
   setup(props, { attrs, slots, emit }) {
     const visible = ref(true)
@@ -447,7 +448,7 @@ export const UiAlert = defineComponent({
 export const UiEmpty = defineComponent({
   name: 'UiEmpty',
   inheritAttrs: false,
-  props: { description: String, imageSize: [Number, String] },
+  props: { description: String },
   setup(props, { attrs, slots }) {
     return () =>
       h('div', { ...attrs, class: ['ui-empty', attrs.class] }, [
@@ -461,7 +462,7 @@ export const UiEmpty = defineComponent({
 export const UiForm = defineComponent({
   name: 'UiForm',
   inheritAttrs: false,
-  props: { model: Object, labelPosition: String, inline: Boolean, disabled: Boolean },
+  props: { labelPosition: String, inline: Boolean, disabled: Boolean },
   setup(props, { attrs, slots }) {
     provide(FORM_KEY, {
       labelPosition: computed(() => props.labelPosition || 'left'),
@@ -486,7 +487,7 @@ export const UiForm = defineComponent({
 export const UiFormItem = defineComponent({
   name: 'UiFormItem',
   inheritAttrs: false,
-  props: { label: String, prop: String, required: Boolean, error: String },
+  props: { label: String, required: Boolean, error: String },
   setup(props, { attrs, slots }) {
     const formCtx = inject(FORM_KEY, null)
     return () => {
@@ -526,38 +527,23 @@ export const UiDescriptionsItem = defineComponent({
 export const UiDescriptions = defineComponent({
   name: 'UiDescriptions',
   inheritAttrs: false,
-  props: { column: [Number, Object], border: Boolean, size: String },
+  props: { column: Number, border: Boolean, size: String },
   setup(props, { attrs, slots }) {
     return () => {
-      const items = []
-      const visit = nodes => {
-        for (const node of nodes || []) {
-          if (!node || node.type === Comment) continue
-          if (Array.isArray(node)) {
-            visit(node)
-            continue
-          }
-          if (node.type === Fragment) {
-            visit(node.children)
-            continue
-          }
-          if (node.type === UiDescriptionsItem || node.type?.name === 'UiDescriptionsItem') {
-            items.push({
-              label: node.props?.label || '',
-              span: Number(node.props?.span) || 1,
-              content: node.children?.default?.()
-            })
-          }
-        }
-      }
-      visit(slots.default?.())
-      const cols = typeof props.column === 'number' ? Math.max(1, props.column) : 1
+      const items = flattenSlotNodes(slots.default?.())
+        .filter(node => node.type === UiDescriptionsItem || node.type?.name === 'UiDescriptionsItem')
+        .map(node => ({
+          label: node.props?.label || '',
+          span: Number(node.props?.span) || 1,
+          content: node.children?.default?.()
+        }))
+      const cols = Math.max(1, props.column || 1)
       return h(
         'div',
         {
           ...attrs,
           class: ['ui-descriptions', props.border && 'ui-descriptions--bordered', `ui-descriptions--${props.size || 'small'}`, attrs.class],
-          style: { '--desc-cols': cols, ...(attrs.style || {}) }
+          style: [{ '--desc-cols': cols }, attrs.style]
         },
         items.map((item, idx) =>
           h(

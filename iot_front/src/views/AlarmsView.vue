@@ -1,5 +1,5 @@
 <script setup>
-import { computed, onBeforeUnmount, onMounted, reactive, ref, toRef, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, toRef, watch } from 'vue'
 import { Download, FileText, RefreshCw } from '@lucide/vue'
 import { api, apiBlob, formatTime, isAbort, notifyError, pretty } from '../api'
 import { alarmNavigation, alarmQuery } from '../alarmNavigation'
@@ -108,10 +108,9 @@ async function load(resetPage = false) {
 // 近 30 天核实统计，与列表使用同一组筛选条件。
 const statistics = ref(null)
 const statisticsError = ref(false)
-const exporting = ref(false)
 // 导出与月报的已接收进度，只在下载期间显示在按钮上。
-const transferProgress = ref('')
-const reporting = ref(false)
+const csvExport = reactive({ busy: false, progress: '' })
+const monthlyReport = reactive({ busy: false, progress: '' })
 // 月报默认上一个月（北京时间），并提供近 12 个月中文选项避免原生英文 month 输入框截断重叠。
 const reportMonthOptions = (() => {
   const list = []
@@ -176,27 +175,28 @@ const formatDuration = ms => {
   if (minutes < 1) return '不足 1 分钟'
   return minutes < 60 ? `${minutes} 分钟` : `${(minutes / 60).toFixed(1)} 小时`
 }
-async function runTrackedDownload(busyRef, path, filename) {
-  busyRef.value = true
+async function runTrackedDownload(transfer, path, filename) {
+  if (transfer.busy) return
+  transfer.busy = true
+  transfer.progress = ''
   try {
-    transferProgress.value = ''
-    await downloadWithProgress(path, filename, (loaded, total) => (transferProgress.value = transferText(loaded, total)))
+    await downloadWithProgress(path, filename, (loaded, total) => (transfer.progress = transferText(loaded, total)))
   } catch (e) {
     notifyError(e)
   } finally {
-    busyRef.value = false
+    transfer.busy = false
   }
 }
 function downloadMonthly() {
   if (!reportMonth.value) return
   return runTrackedDownload(
-    reporting,
+    monthlyReport,
     '/api/v1/alarms/reports/monthly?month=' + encodeURIComponent(reportMonth.value),
     `告警月报-${reportMonth.value}.pdf`
   )
 }
 function exportAlarms() {
-  return runTrackedDownload(exporting, '/api/v1/alarms/export?' + reportQuery(), `告警导出-${new Date().toISOString().slice(0, 10)}.csv`)
+  return runTrackedDownload(csvExport, '/api/v1/alarms/export?' + reportQuery(), `告警导出-${new Date().toISOString().slice(0, 10)}.csv`)
 }
 function dispositionUpdated(updated) {
   if (updated && detail.value?.alarmId === updated.alarmId) detail.value = { ...detail.value, ...updated }
@@ -210,9 +210,23 @@ function stopAnalysisPolling() {
   analysisPollTimer = 0
 }
 
+let closingDetail = false
 async function setDetailVisible(value) {
-  if (!value && !(await confirmClose(dispositionPanel.value?.dirty?.(), '核实结论还未保存，关闭后将丢失。确定关闭？'))) return
-  detailVisible.value = value
+  if (closingDetail) return false
+  closingDetail = true
+  try {
+    if (!value && !(await confirmClose(dispositionPanel.value?.dirty?.(), '核实结论还未保存，关闭后将丢失。确定关闭？'))) return false
+    detailVisible.value = value
+    return true
+  } finally {
+    closingDetail = false
+  }
+}
+async function navigateFromDetail(page, target) {
+  if (!(await setDetailVisible(false))) return
+  // 等核实面板卸载并注销未保存检查，避免全局导航再次询问。
+  await nextTick()
+  emit('navigate', page, target)
 }
 const detailOpen = computed(() => ['ACTIVE', 'ACKED'].includes(detail.value?.status))
 const riskAlertType = value => ({ danger: 'error', warning: 'warning', success: 'success' })[tagType(value)] || 'info'
@@ -687,7 +701,6 @@ const alarmClusters = computed(() => {
     if (match) {
       match.items.push(row)
       match.latestAt = Math.max(match.latestAt, ts)
-      match.earliestAt = Math.min(match.earliestAt, ts)
       if ((levelWeight[String(row.alarmLevel || '').toUpperCase()] || 0) > (levelWeight[match.topLevel] || 0)) {
         match.topLevel = String(row.alarmLevel || '').toUpperCase()
       }
@@ -699,7 +712,6 @@ const alarmClusters = computed(() => {
         alarmType: row.alarmType,
         topLevel: String(row.alarmLevel || 'INFO').toUpperCase(),
         latestAt: ts,
-        earliestAt: ts,
         items: [row]
       })
     }
@@ -738,11 +750,11 @@ function selectCluster(cluster) {
         <span v-permission="'GET /api/v1/alarms/reports/monthly'" class="monthly-report"
           ><ui-select v-model="reportMonth" class="monthly-report__select" aria-label="月报月份" placeholder="选择月份">
             <ui-option v-for="opt in reportMonthOptions" :key="opt.value" :label="opt.label" :value="opt.value" /> </ui-select
-          ><ui-button :loading="reporting" :disabled="!reportMonth" @click="downloadMonthly"
-            ><FileText />{{ reporting && transferProgress ? `正在下载 ${transferProgress}` : '下载月报' }}</ui-button
+          ><ui-button :loading="monthlyReport.busy" :disabled="!reportMonth" @click="downloadMonthly"
+            ><FileText />{{ monthlyReport.busy && monthlyReport.progress ? `正在下载 ${monthlyReport.progress}` : '下载月报' }}</ui-button
           ></span
-        ><ui-button v-permission="'GET /api/v1/alarms/export'" :loading="exporting" @click="exportAlarms"
-          ><Download />{{ exporting && transferProgress ? `正在导出 ${transferProgress}` : '导出近 30 天' }}</ui-button
+        ><ui-button v-permission="'GET /api/v1/alarms/export'" :loading="csvExport.busy" @click="exportAlarms"
+          ><Download />{{ csvExport.busy && csvExport.progress ? `正在导出 ${csvExport.progress}` : '导出近 30 天' }}</ui-button
         ><ui-button plain type="primary" @click="openComplianceDialog">合规 SLA 报表</ui-button
         ><ui-button v-if="can('menu:ai')" plain type="primary" @click="qualityVisible = true">AI 研判质量统计</ui-button
         ><ui-button @click="failuresVisible = true">失败通知</ui-button
@@ -790,7 +802,7 @@ function selectCluster(cluster) {
         <div class="compliance-grid">
           <div class="compliance-panel">
             <strong>各单位设备在线率排行</strong>
-            <ui-empty v-if="!complianceReport.unitOnlineRanks?.length" description="暂无设备在线统计" :image-size="44" />
+            <ui-empty v-if="!complianceReport.unitOnlineRanks?.length" description="暂无设备在线统计" />
             <ul v-else class="compliance-list">
               <li v-for="u in complianceReport.unitOnlineRanks" :key="u.unitId">
                 <span>{{ u.unitName }}</span>
@@ -800,7 +812,7 @@ function selectCluster(cluster) {
           </div>
           <div class="compliance-panel">
             <strong>高频误报点位（Top 10）</strong>
-            <ui-empty v-if="!complianceReport.topFalseAlarmDevices?.length" description="当月无已核实误报点位" :image-size="44" />
+            <ui-empty v-if="!complianceReport.topFalseAlarmDevices?.length" description="当月无已核实误报点位" />
             <ul v-else class="compliance-list">
               <li v-for="d in complianceReport.topFalseAlarmDevices" :key="d.deviceId">
                 <span>{{ d.deviceName || d.deviceId }}</span>
@@ -1010,7 +1022,7 @@ function selectCluster(cluster) {
       </ui-tab-pane>
 
       <ui-tab-pane v-if="can('menu:ai')" name="ai" label="云端 AI 归因">
-        <ui-card shadow="never">
+        <ui-card>
           <template #header
             ><div class="card-header">
               <strong>智能研判</strong
@@ -1034,7 +1046,7 @@ function selectCluster(cluster) {
             <small v-if="analysisProgress.status === 'running'">{{ formatRemaining(analysisProgress.estimatedRemainingMs) }}</small>
             <small v-else>{{ analysisProgress.status === 'succeeded' ? '处理完成' : analysisProgress.error || '处理失败' }}</small>
           </div>
-          <ui-empty v-if="!analysis && !analysisLoading" description="该告警尚未研判，点击“开始研判”后执行" :image-size="52" />
+          <ui-empty v-if="!analysis && !analysisLoading" description="该告警尚未研判，点击“开始研判”后执行" />
           <div v-if="analysis" class="analysis-grid">
             <div v-if="visionEvidenceImages.length" class="vision-review-banner">
               <div class="vision-review-banner__head">
@@ -1048,7 +1060,7 @@ function selectCluster(cluster) {
                 </figure>
               </div>
             </div>
-            <ui-alert :title="analysis.summary || '智能未返回摘要'" :type="riskAlertType(analysis.riskLevel)" :closable="false" show-icon />
+            <ui-alert :title="analysis.summary || '智能未返回摘要'" :type="riskAlertType(analysis.riskLevel)" :closable="false" />
             <div>
               <strong>风险等级：</strong>{{ alarmLevel(analysis.riskLevel) }}
               <span class="subline">置信度 {{ analysis.confidence == null ? '—' : Number(analysis.confidence).toFixed(2) }}</span>
@@ -1122,12 +1134,7 @@ function selectCluster(cluster) {
         <AlarmLocation
           v-if="detailVisible && detail && can('menu:sites')"
           :alarm="detail"
-          @navigate="
-            (page, target) => {
-              setDetailVisible(false)
-              emit('navigate', page, target)
-            }
-          "
+          @navigate="navigateFromDetail"
         />
         <AlarmLinkedCameras
           v-if="detailVisible && detail && permissionState.menuEnabled('cameras')"

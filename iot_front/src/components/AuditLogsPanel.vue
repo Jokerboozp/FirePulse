@@ -2,6 +2,7 @@
 import { onMounted, reactive, ref } from 'vue'
 import { api, isAbort, notifyError } from '../api'
 import { useListLoader } from '../composables/useListLoader'
+import { usePagedList } from '../composables/usePagedList'
 import DataTableCard from './layout/DataTableCard.vue'
 import FilterBar from './layout/FilterBar.vue'
 import RowActions from './layout/RowActions.vue'
@@ -99,16 +100,7 @@ function reset() {
   void load()
 }
 
-function onPageChange(next: number) {
-  page.value = next
-  void load()
-}
-
-function onPageSizeChange(next: number) {
-  pageSize.value = next
-  page.value = 1
-  void load()
-}
+const { changePage, changePageSize } = usePagedList(() => load(), { page, pageSize })
 
 onMounted(() => void load())
 defineExpose({ load })
@@ -132,8 +124,8 @@ defineExpose({ load })
     :page="page"
     :page-size="pageSize"
     :total="total"
-    @update:page="onPageChange"
-    @update:page-size="onPageSizeChange"
+    @update:page="changePage"
+    @update:page-size="changePageSize"
   >
     <ui-table v-loading="loading" :data="items" empty-text="暂无符合条件的审计记录">
       <ui-table-column label="时间" width="175">

@@ -76,8 +76,10 @@ func (v Scope) DeviceIDs() []string {
 		}
 	}
 	if v.Sites != nil {
-		for unit := range v.Units {
-			ids = append(ids, v.Sites.devices[unit]...)
+		for unit, allowed := range v.Units {
+			if allowed {
+				ids = append(ids, v.Sites.devices[unit]...)
+			}
 		}
 	}
 	slices.Sort(ids)

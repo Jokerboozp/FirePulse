@@ -145,6 +145,22 @@ func TestSitesUnitGrantsPlansAndAlarmLocation(t *testing.T) {
 	if ids := alarmIDs(token); !slices.Equal(ids, []string{"a-panel", "a-pump"}) {
 		t.Fatalf("unit user alarm list: %v", ids)
 	}
+	// Eviction after identity lookup must not detach the matching unit index.
+	identity, err := api.auth.Parse(token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resolved, perms, snapshot, err := api.managedIdentity(ctx, identity)
+	if err != nil {
+		t.Fatal(err)
+	}
+	api.access.mu.Lock()
+	delete(api.access.entries, "t")
+	api.access.mu.Unlock()
+	scope := snapshot.scopeFor(resolved, perms, "t")
+	if !scope.Has("panel") || scope.Has("other") || !slices.Equal(scope.DeviceIDs(), []string{"panel", "pump"}) {
+		t.Fatalf("scope changed after eviction: %v", scope.DeviceIDs())
+	}
 	// A unit granted through a role reaches users that inherit role scopes.
 	req("POST", "/api/v1/access/roles", root, map[string]any{"id": "unit-role", "name": "单位值守", "permissions": []string{"menu:devices", "menu:alarms"}, "deviceScope": "selected", "unitIds": []string{unit["id"].(string)}}, 200)
 	req("POST", "/api/v1/access/users", root, map[string]any{"username": "role-user", "password": "role-user-password", "enabled": true, "roleIds": []string{"unit-role"}, "deviceScope": "inherit"}, 200)

@@ -103,3 +103,14 @@ func TestFailMapsErrorCategories(t *testing.T) {
 		t.Fatalf("only unexpected errors are logged: %s", logs.String())
 	}
 }
+
+func TestInternalErrorAllowsNilLogger(t *testing.T) {
+	server := &Server{}
+	r := httptest.NewRequest("GET", "/api/v1/things", nil)
+	r = r.WithContext(logctx.WithRequestID(r.Context(), "req-nil-log"))
+	w := httptest.NewRecorder()
+	server.fail(w, r, errors.New("unexpected storage error"), "")
+	if w.Code != 500 || !strings.Contains(w.Body.String(), `"traceId":"req-nil-log"`) {
+		t.Fatalf("unexpected response with nil logger: %d %s", w.Code, w.Body.String())
+	}
+}

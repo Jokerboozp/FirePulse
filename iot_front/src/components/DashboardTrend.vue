@@ -84,7 +84,7 @@ const labelIndexes = computed(() => new Set([0, Math.floor((props.items.length -
       </g>
     </svg>
   </div>
-  <ui-empty v-else description="所选时段暂无新增告警" :image-size="76" />
+  <ui-empty v-else description="所选时段暂无新增告警" />
 </template>
 
 <style scoped>

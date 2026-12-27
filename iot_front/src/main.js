@@ -11,19 +11,16 @@ import { router } from './router/index.ts'
 // 一分钟内再次失败不再刷新，避免循环；此时由页面的加载失败提示处理。
 const RELOAD_KEY = 'iot:reload-after-update'
 window.addEventListener('vite:preloadError', event => {
-  let last = 0
   try {
-    last = Number(sessionStorage.getItem(RELOAD_KEY) || 0)
+    const now = Date.now()
+    const last = Number(sessionStorage.getItem(RELOAD_KEY) || 0)
+    if (now - last < 60000) return
+    sessionStorage.setItem(RELOAD_KEY, String(now))
   } catch {
-    /* 会话存储不可用时按未刷新处理。 */
+    // 无法跨刷新记录时间时，由页面显示分块加载失败，避免循环重载。
+    return
   }
-  if (Date.now() - last < 60000) return
   event.preventDefault()
-  try {
-    sessionStorage.setItem(RELOAD_KEY, String(Date.now()))
-  } catch {
-    /* 无法记录时仍刷新一次。 */
-  }
   UiMessage.info('平台已更新，正在重新加载页面')
   setTimeout(() => window.location.reload(), 800)
 })

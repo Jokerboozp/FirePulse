@@ -35,8 +35,8 @@ function onBeforeUnload(event) {
 }
 if (typeof window !== 'undefined') window.addEventListener('beforeunload', onBeforeUnload)
 
-// registerUnsaved 供非组件代码使用，返回注销函数。
-export function registerUnsaved(check) {
+// 登记未保存检查函数，返回注销函数。
+function registerUnsaved(check) {
   const id = ++nextId
   sources.set(id, check)
   return () => sources.delete(id)

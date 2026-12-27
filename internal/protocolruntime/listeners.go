@@ -438,6 +438,21 @@ func (h *protocolListener) idleTimeout() time.Duration {
 	return listenerIdle
 }
 
+func (h *protocolListener) tcpIdleTimeout() time.Duration {
+	p := h.snapshot()
+	base := listenerIdle
+	if p.IdleTimeoutSec > 0 {
+		base = time.Duration(p.IdleTimeoutSec) * time.Second
+	}
+	var maxInterval time.Duration
+	for _, q := range p.Queries {
+		if q.IntervalSec > 0 {
+			maxInterval = max(maxInterval, time.Duration(q.IntervalSec)*time.Second)
+		}
+	}
+	return base + maxInterval
+}
+
 func (h *protocolListener) snapshotSessions() []*listenerSession {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -537,11 +552,8 @@ func (s *listenerSession) receiveTCP() {
 	buffer := make([]byte, 0, 16384)
 	chunk := make([]byte, 16384)
 	for {
+		idle := s.host.tcpIdleTimeout()
 		s.mu.Lock()
-		idle := s.host.idleTimeout()
-		for _, q := range s.host.snapshot().Queries {
-			idle = max(idle, time.Duration(q.IntervalSec)*time.Second+idle)
-		}
 		deadline := time.Now().Add(idle)
 		if s.partial {
 			deadline = s.frameStarted.Add(listenerFrameTimeout)
@@ -550,9 +562,6 @@ func (s *listenerSession) receiveTCP() {
 		_ = s.conn.SetReadDeadline(deadline)
 		n, err := s.conn.Read(chunk[:min(len(chunk), listenerMaxBuffer-len(buffer))])
 		if n > 0 {
-			if len(buffer)+n > listenerMaxBuffer {
-				return
-			}
 			buffer = append(buffer, chunk[:n]...)
 			for len(buffer) > 0 {
 				consumed, needMore, frameErr := s.frame(buffer, false)
@@ -773,6 +782,17 @@ func (s *listenerSession) frame(data []byte, datagram bool) (int, bool, error) {
 	s.mu.Unlock()
 
 	p := s.host.snapshot()
+	limit := listenerMaxBuffer
+	if p.FrameMaxBytes > 0 {
+		limit = min(limit, p.FrameMaxBytes)
+	}
+	if len(data) > limit {
+		if datagram {
+			return 0, false, errors.New("protocol datagram exceeds configured frame limit")
+		}
+		// A TCP read may contain the start of the next frame.
+		data = data[:limit]
+	}
 	if sessionDeviceID != "" {
 		s.host.mu.Lock()
 		current := s.host.identified[sessionDeviceID]
@@ -791,7 +811,7 @@ func (s *listenerSession) frame(data []byte, datagram bool) (int, bool, error) {
 		return 0, false, err
 	}
 	if response.NeedMore {
-		if datagram || response.Consumed != 0 || len(data) >= listenerMaxBuffer {
+		if datagram || response.Consumed != 0 || len(data) >= limit {
 			return 0, false, errors.New("invalid incomplete protocol frame")
 		}
 		s.mu.Lock()
@@ -956,7 +976,7 @@ func (s *listenerSession) replyAndAck(release model.ProtocolRelease, response pr
 }
 
 func (r *Listeners) device(ctx context.Context, p model.DeviceAccessProfile, id, name string) (model.ManagedDevice, error) {
-	if !protocolworker.ValidDeviceID(id) {
+	if !model.ValidProtocolDeviceID(id) {
 		return model.ManagedDevice{}, errors.New("protocol returned invalid device id")
 	}
 	if p.DeviceID != "" && p.DeviceID != id {

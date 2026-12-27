@@ -124,7 +124,9 @@ func (s *Server) testWorkflowKnowledge(w http.ResponseWriter, r *http.Request) {
 	started := time.Now()
 	hits, err := aiworkflow.SearchWorkflowKnowledge(r.Context(), s.engine.KB, c.TenantID, question, binding)
 	if err != nil {
-		s.log.WarnContext(r.Context(), "knowledge test search failed", "workflowId", workflowID, "error", err)
+		if s.log != nil {
+			s.log.WarnContext(r.Context(), "knowledge test search failed", "workflowId", workflowID, "error", err)
+		}
 		problem(w, http.StatusBadGateway, "知识检索失败，请检查向量服务状态后重试")
 		return
 	}
@@ -303,7 +305,9 @@ func (s *Server) knowledgeUpload(w http.ResponseWriter, r *http.Request) {
 	bucket := "iot-knowledge-docs"
 	objectKey := fmt.Sprintf("%s/agents/%s/%s/%s", c.TenantID, workflowID, id, filename)
 	if _, err = s.engine.Archive.PutObject(r.Context(), bucket, objectKey, bytes.NewReader(data), int64(len(data)), h.Header.Get("Content-Type")); err != nil {
-		s.log.ErrorContext(r.Context(), "store knowledge document failed", logkey.Tenant, c.TenantID, "object", objectKey, "error", err)
+		if s.log != nil {
+			s.log.ErrorContext(r.Context(), "store knowledge document failed", logkey.Tenant, c.TenantID, "object", objectKey, "error", err)
+		}
 		problem(w, http.StatusBadGateway, "原件保存到对象存储失败，请检查对象存储服务后重试")
 		return
 	}
@@ -342,6 +346,10 @@ func (s *Server) knowledgeUpload(w http.ResponseWriter, r *http.Request) {
 // seedFireSafetyKnowledge imports the built-in fire-safety SOP starter pack
 // idempotently for the caller's tenant and chosen workflow.
 func (s *Server) seedFireSafetyKnowledge(w http.ResponseWriter, r *http.Request) {
+	if s.engine.KB == nil {
+		problem(w, http.StatusServiceUnavailable, "knowledge base disabled")
+		return
+	}
 	var in struct {
 		WorkflowID string `json:"workflowId"`
 	}
@@ -365,26 +373,40 @@ func (s *Server) seedFireSafetyKnowledge(w http.ResponseWriter, r *http.Request)
 		s.fail(w, r, err, "查询已有知识文档失败")
 		return
 	}
+	_, durable := s.engine.KB.(ports.EmbeddingRuntime)
 	present := map[string]bool{}
+	retryIDs := map[string]string{}
 	for _, d := range existing {
-		if d.WorkflowID == workflowID {
-			present[d.Filename] = true
+		if d.WorkflowID != workflowID {
+			continue
 		}
+		// A previous synchronous indexing failure may have left UPLOADED
+		// behind. Pending durable jobs and user uploads must be left intact.
+		if d.Metadata["seed"] == true && (d.Status == "INDEX_FAILED" || !durable && d.Status == "UPLOADED") {
+			retryIDs[d.Filename] = d.ID
+			continue
+		}
+		present[d.Filename] = true
 	}
 	seeds := core.BuiltinFireSafetyKnowledgeSeeds()
 	created := make([]model.KnowledgeDoc, 0, len(seeds))
-	skipped := 0
+	skipped, failed := 0, 0
 	for _, seed := range seeds {
 		if present[seed.Filename] {
 			skipped++
 			continue
 		}
 		data := []byte(seed.Content)
-		docID := "doc_" + randomHex(8)
+		docID := retryIDs[seed.Filename]
+		if docID == "" {
+			docID = "doc_" + randomHex(8)
+		}
 		bucket := "iot-knowledge-docs"
 		objectKey := fmt.Sprintf("%s/agents/%s/%s/%s", c.TenantID, workflowID, docID, seed.Filename)
 		if _, err = s.engine.Archive.PutObject(r.Context(), bucket, objectKey, bytes.NewReader(data), int64(len(data)), "text/markdown; charset=utf-8"); err != nil {
-			s.log.ErrorContext(r.Context(), "store seed knowledge document failed", logkey.Tenant, c.TenantID, "object", objectKey, "error", err)
+			if s.log != nil {
+				s.log.ErrorContext(r.Context(), "store seed knowledge document failed", logkey.Tenant, c.TenantID, "object", objectKey, "error", err)
+			}
 			problem(w, http.StatusBadGateway, "内置知识文档保存失败，请检查存储后重试")
 			return
 		}
@@ -405,12 +427,28 @@ func (s *Server) seedFireSafetyKnowledge(w http.ResponseWriter, r *http.Request)
 			s.fail(w, r, err, "保存内置知识文档记录失败")
 			return
 		}
-		if _, durable := s.engine.KB.(ports.EmbeddingRuntime); !durable {
-			if result, indexErr := core.IndexKnowledgeDocument(r.Context(), s.engine.KB, doc, data); indexErr == nil {
+		if !durable {
+			result, indexErr := core.IndexKnowledgeDocument(r.Context(), s.engine.KB, doc, data)
+			if indexErr != nil {
+				if s.log != nil {
+					s.log.WarnContext(r.Context(), "index seed knowledge document failed", logkey.Tenant, c.TenantID, "documentId", doc.ID, "filename", doc.Filename, "error", indexErr)
+				}
+				doc.Status = "INDEX_FAILED"
+				doc.Metadata["indexStage"] = "failed"
+				doc.Metadata["indexError"] = indexErr.Error()
+			} else {
 				doc.Status = "INDEXED"
+				doc.Metadata["indexStage"] = "completed"
 				doc.Metadata["chunks"] = result.Chunks
 				doc.Metadata["characters"] = result.Characters
-				_ = s.engine.Repo.SaveKnowledgeDoc(r.Context(), doc)
+			}
+			if saveErr := s.engine.Repo.SaveKnowledgeDoc(r.Context(), doc); saveErr != nil {
+				s.fail(w, r, saveErr, "更新内置知识文档索引状态失败")
+				return
+			}
+			if indexErr != nil {
+				failed++
+				continue
 			}
 		}
 		created = append(created, doc)
@@ -418,6 +456,10 @@ func (s *Server) seedFireSafetyKnowledge(w http.ResponseWriter, r *http.Request)
 	if len(created) > 0 {
 		s.audit(r, "knowledge.seed", "knowledge-document", workflowID, map[string]any{"created": len(created), "skipped": skipped})
 		s.wakeKnowledgeJobs()
+	}
+	if failed > 0 {
+		problem(w, http.StatusBadGateway, fmt.Sprintf("内置知识文档索引失败（%d 篇），请检查知识库索引服务后重试", failed))
+		return
 	}
 	write(w, http.StatusOK, map[string]any{"created": len(created), "skipped": skipped, "items": created})
 }

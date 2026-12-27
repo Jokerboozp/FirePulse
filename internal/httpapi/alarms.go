@@ -66,9 +66,9 @@ func (s *Server) alarmAction(w http.ResponseWriter, r *http.Request) {
 	if decode(w, r, &in) != nil {
 		return
 	}
-	v, err := s.engine.SetAlarmStatus(r.Context(), claims(r).TenantID, r.PathValue("id"), strings.ToUpper(in.Action), claims(r).Username)
+	v, err := s.engine.SetAlarmStatus(r.Context(), claims(r).TenantID, r.PathValue("id"), strings.ToUpper(strings.TrimSpace(in.Action)), claims(r).Username)
 	if err != nil {
-		problem(w, 422, err.Error())
+		s.fail(w, r, err, "处置告警失败")
 		return
 	}
 	write(w, 200, v)

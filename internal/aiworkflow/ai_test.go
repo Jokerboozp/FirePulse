@@ -16,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 	"unicode/utf8"
@@ -562,12 +563,12 @@ func TestAlarmAnalysisKnowledgeRejectsUnscopedIndex(t *testing.T) {
 
 type countingHistoryRepo struct {
 	*memory.Repository
-	calls int
+	calls atomic.Int64
 	rows  map[string][]map[string]any
 }
 
 func (r *countingHistoryRepo) PropertyHistory(_ context.Context, _, _, property string, _, _ int64, _ int) ([]map[string]any, error) {
-	r.calls++
+	r.calls.Add(1)
 	return r.rows[property], nil
 }
 
@@ -582,8 +583,8 @@ func TestAlarmPropertyHistoryQueriesOncePerPropertyAndCondenses(t *testing.T) {
 	e := wrap(&core.Engine{Repo: repo})
 
 	history := e.alarmPropertyHistory(context.Background(), model.Alarm{TenantID: "t1", DeviceID: "d1", LastTriggeredAt: end}, nil, nil)
-	if repo.calls != len(defaultAlarmHistoryProperties) {
-		t.Fatalf("expected one query per property, got %d", repo.calls)
+	if int(repo.calls.Load()) != len(defaultAlarmHistoryProperties) {
+		t.Fatalf("expected one query per property, got %d", int(repo.calls.Load()))
 	}
 	if len(history) != 2 {
 		t.Fatalf("only properties with data are included, got %d", len(history))
@@ -894,8 +895,8 @@ func TestAlarmPropertyHistoryUsesThingModel(t *testing.T) {
 		{Identifier: "pressure", Name: "管网压力", DataType: "number", Unit: "MPa", Min: &minimum, AlarmLow: &low, AlarmHigh: &high},
 	}}}
 	history := e.alarmPropertyHistory(context.Background(), model.Alarm{TenantID: "t1", DeviceID: "d1", LastTriggeredAt: end}, product, []string{"properties.door"})
-	if repo.calls != 3 || len(history) != 3 {
-		t.Fatalf("calls=%d history=%v", repo.calls, history)
+	if int(repo.calls.Load()) != 3 || len(history) != 3 {
+		t.Fatalf("calls=%d history=%v", int(repo.calls.Load()), history)
 	}
 	if history[0]["property"] != "door" || history[1]["property"] != "pressure" || history[2]["property"] != "level" {
 		t.Fatalf("rule fields first, then thresholds: %v", history)

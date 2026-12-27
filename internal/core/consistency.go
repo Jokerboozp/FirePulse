@@ -72,15 +72,6 @@ func (e *Engine) mutateDeviceState(ctx context.Context, tenant, device string, f
 	return before, after, false, fmt.Errorf("device %s state: %w", device, model.ErrConcurrentUpdate)
 }
 
-// mutateAlarm applies fn to the freshest stored alarm under optimistic
-// concurrency. fn reports whether to write.
-func (e *Engine) mutateAlarm(ctx context.Context, tenant, alarmID string, fn func(alarm *model.Alarm) (bool, error)) (model.Alarm, bool, error) {
-	return e.mutateAlarmWithOutbox(ctx, tenant, alarmID, func(alarm *model.Alarm) (bool, []model.OutboxEvent, error) {
-		write, err := fn(alarm)
-		return write, nil, err
-	})
-}
-
 // mutateAlarmWithOutbox applies fn to the freshest stored alarm under
 // optimistic concurrency and commits any returned outbox events atomically.
 func (e *Engine) mutateAlarmWithOutbox(ctx context.Context, tenant, alarmID string, fn func(alarm *model.Alarm) (bool, []model.OutboxEvent, error)) (model.Alarm, bool, error) {

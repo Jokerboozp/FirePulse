@@ -269,9 +269,9 @@ onBeforeUnmount(() => {
           <span>每天该时段不显示弹窗，也不播放警报声；留空表示不设置。</span>
         </div>
         <div class="alert-quiet-times">
-          <ui-time-picker v-model="settingsDraft.quietStart" value-format="HH:mm" format="HH:mm" placeholder="开始时间" clearable />
+          <ui-time-picker v-model="settingsDraft.quietStart" placeholder="开始时间" clearable />
           <span>至</span>
-          <ui-time-picker v-model="settingsDraft.quietEnd" value-format="HH:mm" format="HH:mm" placeholder="结束时间" clearable />
+          <ui-time-picker v-model="settingsDraft.quietEnd" placeholder="结束时间" clearable />
         </div>
       </div>
       <div class="alert-setting-row">
@@ -288,7 +288,7 @@ onBeforeUnmount(() => {
           >
         </div>
       </div>
-      <ui-alert type="info" :closable="false" show-icon>
+      <ui-alert type="info" :closable="false">
         <template #title>当前静默时段：{{ quietHoursLabel }}</template>
       </ui-alert>
       <div class="alert-settings-note"><Clock3 /> 设置仅保存在当前浏览器的当前租户和用户下。</div>

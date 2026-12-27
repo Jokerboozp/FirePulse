@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"iot-platform/internal/adapters/local"
 	"iot-platform/internal/config"
 	"iot-platform/internal/model"
 	"iot-platform/internal/protocolrunner"
@@ -79,5 +80,30 @@ func TestRunnerHealthcheckProbesTheSocket(t *testing.T) {
 			t.Fatal("running runner reported unhealthy")
 		}
 		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+func TestRawMessageStoreReadsLegacyLocalArchive(t *testing.T) {
+	archive, err := local.NewArchive(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	want := model.RawMessage{
+		MessageID:  "legacy-1",
+		TenantID:   "t1",
+		ProductID:  "p1",
+		DeviceID:   "d1",
+		Payload:    []byte(`{"temp":25}`),
+		ReceivedAt: time.Now().UnixMilli(),
+	}
+	idx, err := archive.PutRaw(ctx, want)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store := &rawMessageStore{legacy: archive}
+	got, err := store.GetRaw(ctx, idx)
+	if err != nil || got.MessageID != want.MessageID || string(got.Payload) != string(want.Payload) {
+		t.Fatalf("legacy GetRaw = %+v, err=%v", got, err)
 	}
 }

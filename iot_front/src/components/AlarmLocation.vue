@@ -27,7 +27,7 @@ watch(() => `${props.alarm.alarmId}:${location.value?.floorId || ''}:${location.
 </script>
 
 <template>
-  <ui-card v-if="location" shadow="never" class="top-gap">
+  <ui-card v-if="location" class="top-gap">
     <template #header
       ><div class="card-header">
         <div>

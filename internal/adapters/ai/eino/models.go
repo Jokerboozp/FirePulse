@@ -4,16 +4,15 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"net/http"
-	"net/url"
+	"iot-platform/internal/adapters/ai/endpoint"
+
 	"strings"
-	"sync"
+
 	"time"
 
 	"github.com/cloudwego/eino-ext/components/model/openai"
 	einomodel "github.com/cloudwego/eino/components/model"
 
-	"iot-platform/internal/netguard"
 	"iot-platform/internal/ports"
 )
 
@@ -32,12 +31,8 @@ func ValidateProviderConfig(cfg ports.AIPluginConfig, localAIHosts string) (port
 	if baseURL == "" && provider == "deepseek" {
 		baseURL = "https://api.deepseek.com"
 	}
-	u, err := url.Parse(baseURL)
-	if err != nil || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || (u.Scheme != "http" && u.Scheme != "https") {
-		return cfg, errors.New("AI provider base URL must be an absolute HTTP(S) URL without credentials, query or fragment")
-	}
-	if u.Scheme != "https" && !netguard.LocalHost(u.Hostname()) && !ports.LocalAIEndpoint(baseURL, localAIHosts) {
-		return cfg, errors.New("AI provider base URL must use HTTPS unless it is on the local network")
+	if _, err := endpoint.ProviderURL(baseURL, localAIHosts); err != nil {
+		return cfg, err
 	}
 	modelName := strings.TrimSpace(cfg.Model)
 	if modelName == "" {
@@ -54,44 +49,6 @@ func ValidateProviderConfig(cfg ports.AIPluginConfig, localAIHosts string) (port
 	return cfg, nil
 }
 
-var (
-	guardedTransportOnce sync.Once
-	guardedTransport     *http.Transport
-)
-
-func sharedGuardedTransport() *http.Transport {
-	guardedTransportOnce.Do(func() {
-		guardedTransport = netguard.PrivateNetworks.Transport()
-	})
-	return guardedTransport
-}
-
-// GuardedHTTPClient builds an HTTP client constrained by netguard and
-// same-origin redirect enforcement, reusing a shared http.Transport to avoid
-// leaking connection pools across workflow runs.
-func GuardedHTTPClient(baseURL string, timeout time.Duration) (*http.Client, error) {
-	u, err := url.Parse(strings.TrimRight(strings.TrimSpace(baseURL), "/"))
-	if err != nil || u.Host == "" {
-		return nil, errors.New("invalid AI provider URL")
-	}
-	if timeout <= 0 {
-		timeout = 5 * time.Minute
-	}
-	return &http.Client{
-		Timeout:   timeout,
-		Transport: sharedGuardedTransport(),
-		CheckRedirect: func(req *http.Request, via []*http.Request) error {
-			if len(via) >= 10 {
-				return errors.New("too many AI provider redirects")
-			}
-			if !strings.EqualFold(req.URL.Scheme, u.Scheme) || !strings.EqualFold(req.URL.Host, u.Host) {
-				return errors.New("cross-origin AI provider redirect rejected")
-			}
-			return nil
-		},
-	}, nil
-}
-
 // DefaultModelFactory builds an Eino ChatModel backed by eino-ext openai
 // (which natively supports both DeepSeek and OpenAI-compatible endpoints),
 // mounting the netguard HTTP client.
@@ -104,10 +61,11 @@ func DefaultModelFactory(ctx context.Context, cfg ports.AIPluginConfig, maxToken
 	if baseURL == "" && provider == "deepseek" {
 		baseURL = "https://api.deepseek.com"
 	}
-	httpClient, err := GuardedHTTPClient(baseURL, 5*time.Minute)
+	u, err := endpoint.ProviderURL(baseURL, endpoint.LocalHosts())
 	if err != nil {
 		return nil, err
 	}
+	httpClient := endpoint.Client(u, 5*time.Minute)
 	if maxTokens <= 0 {
 		maxTokens = cfg.MaxTokens
 	}

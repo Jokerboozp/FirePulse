@@ -1,28 +1,13 @@
-import { Comment, Fragment, computed, defineComponent, h, nextTick, onBeforeUnmount, onMounted, onUpdated, ref, watch } from 'vue'
+import { computed, defineComponent, h, nextTick, onBeforeUnmount, onMounted, onUpdated, ref, watch } from 'vue'
 import { ChevronDown, ChevronRight } from '@lucide/vue'
 import { UiCheckbox, UiEmpty } from './core-controls.js'
+import { flattenSlotNodes } from './slot-nodes.js'
 
 const narrowQuery = typeof window !== 'undefined' && window.matchMedia ? window.matchMedia('(max-width: 767px)') : null
 const narrow = ref(Boolean(narrowQuery?.matches))
 narrowQuery?.addEventListener?.('change', event => {
   narrow.value = event.matches
 })
-
-function collectColumns(nodes, result = []) {
-  for (const node of nodes || []) {
-    if (!node || node.type === Comment) continue
-    if (Array.isArray(node)) {
-      collectColumns(node, result)
-      continue
-    }
-    if (node.type === Fragment) {
-      collectColumns(node.children, result)
-      continue
-    }
-    if (node.type?.name === 'UiTableColumn') result.push(node)
-  }
-  return result
-}
 
 function readCell(row, key) {
   return (
@@ -56,6 +41,8 @@ export const UiTable = defineComponent({
     const hasScrollLeft = ref(false)
     const hasScrollRight = ref(false)
     let resizeObserver = null
+    let observedScrollEl = null
+    let observedTableEl = null
 
     function syncScrollShadow() {
       const el = scrollRef.value
@@ -69,16 +56,35 @@ export const UiTable = defineComponent({
       hasScrollRight.value = maxScroll > 2 && el.scrollLeft < maxScroll - 2
     }
 
+    function syncResizeObserver() {
+      const el = scrollRef.value
+      const tableEl = el?.firstElementChild || null
+      if (el === observedScrollEl && tableEl === observedTableEl) return
+      resizeObserver?.disconnect()
+      resizeObserver = null
+      observedScrollEl = el || null
+      observedTableEl = tableEl
+      if (!el || typeof ResizeObserver === 'undefined') return
+      resizeObserver = new ResizeObserver(syncScrollShadow)
+      resizeObserver.observe(el)
+      if (tableEl) resizeObserver.observe(tableEl)
+    }
+
+    watch(
+      scrollRef,
+      () => {
+        syncResizeObserver()
+        syncScrollShadow()
+      },
+      { flush: 'post' }
+    )
     onMounted(() => {
+      syncResizeObserver()
       syncScrollShadow()
-      if (typeof ResizeObserver !== 'undefined' && scrollRef.value) {
-        resizeObserver = new ResizeObserver(syncScrollShadow)
-        resizeObserver.observe(scrollRef.value)
-        if (scrollRef.value.firstElementChild) resizeObserver.observe(scrollRef.value.firstElementChild)
-      }
     })
     onUpdated(async () => {
       await nextTick()
+      syncResizeObserver()
       syncScrollShadow()
     })
     watch(
@@ -88,7 +94,12 @@ export const UiTable = defineComponent({
         syncScrollShadow()
       }
     )
-    onBeforeUnmount(() => resizeObserver?.disconnect())
+    onBeforeUnmount(() => {
+      resizeObserver?.disconnect()
+      resizeObserver = null
+      observedScrollEl = null
+      observedTableEl = null
+    })
 
     const keyOf = (row, index) =>
       typeof props.rowKey === 'function' ? props.rowKey(row) : (row?.[props.rowKey || 'id'] ?? row?.messageId ?? index)
@@ -113,8 +124,8 @@ export const UiTable = defineComponent({
     }
 
     function renderCards(columns) {
-      const fields = columns.filter(column => typeof column.title === 'string' && column.title)
-      const actions = columns.filter(column => typeof column.title === 'string' && !column.title)
+      const fields = columns.filter(column => Boolean(column.title))
+      const actions = columns.filter(column => !column.title)
       const body = props.data.length
         ? props.data.map((row, index) => {
             const extra = attrs.rowProps?.(row, index) || {}
@@ -123,7 +134,10 @@ export const UiTable = defineComponent({
               h(
                 'dl',
                 fields.map(column =>
-                  h('div', { class: 'ui-table-card__field' }, [h('dt', column.title), h('dd', column.render(row, index))])
+                  h('div', { class: 'ui-table-card__field' }, [
+                    h('dt', typeof column.title === 'function' ? column.title() : column.title),
+                    h('dd', column.render(row, index))
+                  ])
                 )
               ),
               ...actions.map(column => h('div', { class: 'ui-table-card__actions' }, column.render(row, index)))
@@ -138,28 +152,32 @@ export const UiTable = defineComponent({
     }
 
     return () => {
-      const columns = collectColumns(slots.default?.()).map((node, index) => {
-        const field = node.props || {}
-        if (field.type === 'selection') return { type: 'selection', key: '__selection__', width: Number(field.width) || 44 }
-        if (field.type === 'expand')
+      const columns = flattenSlotNodes(slots.default?.())
+        .filter(node => node.type?.name === 'UiTableColumn')
+        .map((node, index) => {
+          const field = node.props || {}
+          if (field.type === 'selection')
+            return { type: 'selection', key: '__selection__', width: Number(field.width) || 44, align: field.align || undefined }
+          if (field.type === 'expand')
+            return {
+              type: 'expand',
+              key: '__expand__',
+              width: Number(field.width) || 44,
+              align: field.align || undefined,
+              renderExpand: (row, rowIndex) => node.children?.default?.({ row, $index: rowIndex })
+            }
           return {
-            type: 'expand',
-            key: '__expand__',
-            width: Number(field.width) || 44,
-            renderExpand: (row, rowIndex) => node.children?.default?.({ row, $index: rowIndex })
+            key: field.prop || `column-${index}`,
+            title: node.children?.header ? () => node.children.header() : field.label || '',
+            width: field.width ? Number(field.width) : undefined,
+            minWidth: Number(field.minWidth ?? field['min-width']) || undefined,
+            align: field.align || 'left',
+            fixed: narrow.value ? undefined : field.fixed || undefined,
+            ellipsis: Boolean(field.showOverflowTooltip || field['show-overflow-tooltip']),
+            render: (row, rowIndex) => (node.children?.default ? node.children.default({ row, $index: rowIndex }) : readCell(row, field.prop)),
+            rawText: row => (field.prop ? String(readCell(row, field.prop) ?? '') : '')
           }
-        return {
-          key: field.prop || `column-${index}`,
-          title: node.children?.header ? () => node.children.header() : field.label || '',
-          width: field.width ? Number(field.width) : undefined,
-          minWidth: Number(field.minWidth ?? field['min-width']) || undefined,
-          align: field.align || 'left',
-          fixed: narrow.value ? undefined : field.fixed || undefined,
-          ellipsis: Boolean(field.showOverflowTooltip || field['show-overflow-tooltip']),
-          render: (row, rowIndex) => (node.children?.default ? node.children.default({ row, $index: rowIndex }) : readCell(row, field.prop)),
-          rawText: row => (field.prop ? String(readCell(row, field.prop) ?? '') : '')
-        }
-      })
+        })
 
       if (narrow.value && props.cards && !columns.some(column => column.type)) return renderCards(columns)
 
@@ -174,7 +192,7 @@ export const UiTable = defineComponent({
       const colStyle = col => ({
         width: col.width ? `${col.width}px` : undefined,
         minWidth: col.minWidth ? `${col.minWidth}px` : undefined,
-        textAlign: col.align || 'left'
+        textAlign: col.align || undefined
       })
 
       const fixedClass = col => (col.fixed === 'right' ? 'is-fixed-right' : col.fixed === 'left' ? 'is-fixed-left' : '')
@@ -296,7 +314,7 @@ export const UiTable = defineComponent({
                       ])
                     }
                     if (col.type === 'expand') {
-                      return h('th', { key: col.key, class: 'ui-table__th', style: colStyle(col) })
+                      return h('th', { key: col.key, class: 'ui-table__th ui-table__td--center', style: colStyle(col) })
                     }
                     return h(
                       'th',

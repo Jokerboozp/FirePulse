@@ -296,11 +296,10 @@ onBeforeUnmount(() => {
         </div>
       </div>
     </section>
-    <ui-alert v-if="error" class="top-gap" :title="error" type="error" :closable="false" show-icon />
+    <ui-alert v-if="error" class="top-gap" :title="error" type="error" :closable="false" />
 
     <ui-card
       v-if="progress && (progress.status === 'running' || progress.status === 'failed' || progress.status === 'interrupted')"
-      shadow="never"
       class="surface-card inspection-progress top-gap"
     >
       <div class="inspection-progress-heading">
@@ -319,7 +318,7 @@ onBeforeUnmount(() => {
       </div>
     </ui-card>
 
-    <ui-card shadow="never" class="surface-card top-gap">
+    <ui-card class="surface-card top-gap">
       <ui-skeleton v-if="loading && !report" :rows="5" animated />
       <template v-else-if="report">
         <div class="inspection-report-head">
@@ -392,7 +391,7 @@ onBeforeUnmount(() => {
             <span>活动告警</span><strong>{{ counts.activeAlarms || 0 }}</strong>
           </div>
         </div>
-        <ui-card v-if="report.aiAdvice" shadow="never" class="inner-card top-gap"
+        <ui-card v-if="report.aiAdvice" class="inner-card top-gap"
           ><template #header><strong>智能巡检建议</strong></template
           ><MarkdownContent class="report-text" :source="report.aiAdvice"
         /></ui-card>

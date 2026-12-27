@@ -40,7 +40,7 @@ const {
     </div>
     <ui-empty v-if="!agents.length" description="暂无可配置的智能体；上传文档时仍可输入智能体标识。" />
     <template v-else>
-      <ui-alert v-if="bindingError" :title="bindingError" type="warning" :closable="false" show-icon />
+      <ui-alert v-if="bindingError" :title="bindingError" type="warning" :closable="false" />
       <div class="knowledge-policy-target">
         <label for="knowledge-agent">当前智能体</label>
         <ui-select
@@ -62,7 +62,6 @@ const {
         v-loading="bindingLoading"
         class="knowledge-policy-form"
         label-position="top"
-        :model="knowledgeBinding"
         :disabled="!canManageBinding || bindingLoading || bindingSaving"
       >
         <div class="knowledge-policy-section">
@@ -129,7 +128,7 @@ const {
               @keydown.enter.prevent="testBinding"
             /><ui-button :loading="testing" :disabled="!testQuestion.trim() || !bindingWorkflowId" @click="testBinding">试检索</ui-button>
           </div>
-          <ui-alert v-if="testError" :title="testError" type="error" :closable="false" show-icon />
+          <ui-alert v-if="testError" :title="testError" type="error" :closable="false" />
           <template v-else-if="testResult">
             <small class="knowledge-test-meta"
               >召回 {{ testResult.items.length }} 条 · 用时 {{ testResult.durationMs ?? 0 }} 毫秒{{
@@ -145,7 +144,7 @@ const {
                 <p>{{ hit.content }}</p>
               </li>
             </ol>
-            <ui-empty v-else description="没有达到最低相似度的片段；可降低相似度或补充文档" :image-size="56" />
+            <ui-empty v-else description="没有达到最低相似度的片段；可降低相似度或补充文档" />
           </template>
         </div>
       </div>

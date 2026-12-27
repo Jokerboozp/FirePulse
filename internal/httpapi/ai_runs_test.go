@@ -3,8 +3,6 @@ package httpapi
 import (
 	"context"
 	"io"
-	"iot-platform/internal/devicescope"
-	"iot-platform/internal/protocolruntime"
 	"log/slog"
 	"net/http"
 	"strings"
@@ -15,9 +13,11 @@ import (
 	"iot-platform/internal/adapters/memory"
 	"iot-platform/internal/config"
 	"iot-platform/internal/core"
+	"iot-platform/internal/devicescope"
 	"iot-platform/internal/metrics"
 	"iot-platform/internal/model"
 	"iot-platform/internal/ports"
+	"iot-platform/internal/protocolruntime"
 )
 
 type stubWorkflowRunRuntime struct {
@@ -57,7 +57,7 @@ func TestAIWorkflowRunManagementPermissionsAndTenantIsolation(t *testing.T) {
 	server := newTestHTTPServer(api)
 	defer server.Close()
 	issue := func(user, tenant, role string) string {
-		token, err := api.auth.Issue(user, tenant, role, nil, time.Hour)
+		token, err := api.auth.IssueWithACL(user, tenant, role, nil, nil, time.Hour)
 		if err != nil {
 			t.Fatal(err)
 		}

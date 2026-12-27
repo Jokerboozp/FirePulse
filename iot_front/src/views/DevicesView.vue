@@ -248,22 +248,19 @@ function registryQuery() {
 
 let searchTimer = 0
 const loader = useListLoader(loading)
-const productsLoaded = ref(false)
 const productsLoader = useListLoader()
-async function loadProducts({ force = false } = {}) {
-  if (productsLoaded.value && !force) return
+async function loadProducts() {
   try {
     const productData = await productsLoader.run(signal => apiAll('/api/v1/products', { signal }))
     products.value = productData.items || []
-    productsLoaded.value = true
-  } catch (error) {
-    if (!isAbort(error)) productsLoaded.value = false
+  } catch {
+    /* 产品目录读取失败不阻断设备列表展示 */
   }
 }
 async function load({ catalog = true } = {}) {
   const pending = pendingTab.value
   updatesAvailable.value = false
-  const productTask = catalog ? loadProducts({ force: true }) : null
+  const productTask = catalog ? loadProducts() : null
   try {
     const [list, pendingData] = await loader.run(signal =>
       Promise.all([
@@ -412,9 +409,6 @@ function hasReported(row) {
 function displayBusinessStatus(row) {
   return row?.device?.status === 'DISABLED' ? 'OFFLINE' : row?.runtimeState?.businessStatus || 'NEVER_SEEN'
 }
-function openRaw(id) {
-  emit('navigate', 'raw', { deviceId: id })
-}
 function removeDevice(row) {
   return confirmDelete({
     label: row.name || row.id,
@@ -474,7 +468,7 @@ function rowActions(row) {
       disabled: togglingDeviceIds.has(row.device.id),
       onClick: () => toggleDeviceStatus(row)
     },
-    { key: 'raw', label: '查看数据', permission: 'menu:raw', disabled: !hasReported(row), onClick: () => openRaw(row.device.id) }, // 未上报时禁用而不隐藏，各行操作位置保持一致。
+    { key: 'raw', label: '查看数据', permission: 'menu:raw', disabled: !hasReported(row), onClick: () => emit('navigate', 'raw', { deviceId: row.device.id }) }, // 未上报时禁用而不隐藏，各行操作位置保持一致。
     { key: 'edit', label: '编辑', permission: 'PUT /api/v1/device-registry/:id', onClick: () => open(row) },
     {
       key: 'delete',
@@ -695,7 +689,6 @@ onBeforeUnmount(() => {
         :current-page="recordsPage"
         :page-size="10"
         :total="recordsTotal"
-        layout="prev,pager,next"
         @current-change="page => showRecords(recordKind, page)"
       />
     </ui-dialog>

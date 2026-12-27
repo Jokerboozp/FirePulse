@@ -304,7 +304,7 @@ func (versionedReplayTestParser) Match(parser.Meta) bool { return false }
 func (versionedReplayTestParser) Parse(raw model.RawMessage) (*model.StandardMessage, error) {
 	return nil, errors.New("config required")
 }
-func (versionedReplayTestParser) ParseWithConfig(raw model.RawMessage, config map[string]any) (*model.StandardMessage, error) {
+func (versionedReplayTestParser) ParseWithContext(_ context.Context, raw model.RawMessage, config map[string]any) (*model.StandardMessage, error) {
 	var body struct {
 		Properties map[string]any `json:"properties"`
 	}
@@ -685,5 +685,100 @@ func TestReplayMultiReplicaCancelQuotaAndStaleRecovery(t *testing.T) {
 	}
 	if stillExpired, err := repo.GetReplay(ctx, stalled.ID); err != nil || stillExpired.Status != "INTERRUPTED" {
 		t.Fatalf("zombie replica overwrote INTERRUPTED status: %+v err=%v", stillExpired, err)
+	}
+}
+
+type cancelOnParseParser struct {
+	cancel context.CancelFunc
+}
+
+func (p cancelOnParseParser) Name() string           { return "cancel-on-parse" }
+func (p cancelOnParseParser) Version() string        { return "1" }
+func (p cancelOnParseParser) Match(parser.Meta) bool { return true }
+func (p cancelOnParseParser) Parse(model.RawMessage) (*model.StandardMessage, error) {
+	p.cancel()
+	return nil, context.Canceled
+}
+func (p cancelOnParseParser) ParseVersionWithConfigContext(ctx context.Context, _ string, _ map[string]any, _ model.RawMessage) (*model.StandardMessage, error) {
+	p.cancel()
+	return nil, ctx.Err()
+}
+
+func TestReplayNilLoggerCancelAndUnpublishedPackageFallback(t *testing.T) {
+	ctx := context.Background()
+	repo := &countingRepo{Repository: memory.NewRepository()}
+	archive, err := local.NewArchive(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// #121: nil Log must not panic when archive read fails during runReplay.
+	eNilLog := New(repo, archive, local.NewBus(), local.NewRealtime(), parser.NewRegistry(parser.JSONParser{}), nil)
+	if _, err := repo.SaveRawIndex(ctx, model.RawArchiveIndex{
+		MessageID: "missing-blob", TenantID: "t-nil", ProductID: "p1", DeviceID: "d1",
+		ReceivedAt: 1000, ObjectBucket: "raw", ObjectKey: "does-not-exist",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	nilReq := model.ReplayRequest{ID: "rep-nil-log", TenantID: "t-nil", Start: 999, End: 1001, Mode: "DRY_RUN", RatePerSecond: 1000}
+	if err := repo.SaveReplay(ctx, nilReq); err != nil {
+		t.Fatal(err)
+	}
+	eNilLog.runReplay(ctx, nilReq)
+	gotNil, err := repo.GetReplay(ctx, nilReq.ID)
+	if err != nil || gotNil.Status != "COMPLETED" || gotNil.Failed != 1 {
+		t.Fatalf("nil-logger replay status=%+v err=%v", gotNil, err)
+	}
+
+	// #122: cancellation returned from parsing during DIFF must mark CANCELLED with zero Failed/ERROR diffs.
+	raw := model.RawMessage{
+		MessageID: "raw-cancel", TenantID: "t-cancel", ProductID: "p-cancel", DeviceID: "d1",
+		Protocol: "cancel-on-parse", PayloadFormat: "json", ReceivedAt: 2000, Payload: json.RawMessage(`{"a":1}`),
+	}
+	idx, err := archive.PutRaw(ctx, raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := repo.SaveRawIndex(ctx, idx); err != nil {
+		t.Fatal(err)
+	}
+	runCtx, cancel := context.WithCancel(ctx)
+	eCancel := New(repo, archive, local.NewBus(), local.NewRealtime(), parser.NewRegistry(cancelOnParseParser{cancel: cancel}), nil)
+	cancelReq := model.ReplayRequest{ID: "rep-cancel", TenantID: "t-cancel", Start: 1999, End: 2001, Mode: "DIFF", RatePerSecond: 1000}
+	if err := repo.SaveReplay(ctx, cancelReq); err != nil {
+		t.Fatal(err)
+	}
+	eCancel.runReplay(runCtx, cancelReq)
+	gotCancel, err := repo.GetReplay(ctx, cancelReq.ID)
+	if err != nil || gotCancel.Status != "CANCELLED" || gotCancel.Failed != 0 || gotCancel.DiffSummary["errors"] != 0 || len(gotCancel.Diffs) != 0 {
+		t.Fatalf("cancelled DIFF replay miscounted failure: %+v err=%v", gotCancel, err)
+	}
+
+	// #123: parseReplay must ignore unpublished legacy protocol packages and avoid duplicate GetProduct lookups.
+	if err := repo.SaveProtocolPackage(ctx, model.ProtocolPackage{
+		ID: "pkg-draft", TenantID: "t-pkg", Name: "draft", ParserType: "failing-utf8", Status: "DRAFT",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.SaveProduct(ctx, model.Product{
+		ID: "p-draft", TenantID: "t-pkg", Name: "draft-prod", ProtocolPackageID: "pkg-draft", Status: "ENABLED",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	draftRaw := model.RawMessage{
+		MessageID: "raw-draft", TenantID: "t-pkg", ProductID: "p-draft", DeviceID: "d1",
+		Protocol: "json", PayloadFormat: "json", ReceivedAt: 3000, Payload: json.RawMessage(`{"properties":{"temperature":25}}`),
+	}
+	ePkg := New(repo, archive, local.NewBus(), local.NewRealtime(), parser.NewRegistry(parser.JSONParser{}, failingLongUTF8Parser{msg: "unpublished package must not run"}), nil)
+	parsed, err := ePkg.parseReplay(ctx, draftRaw, "")
+	if err != nil || parsed.Properties["temperature"] != float64(25) {
+		t.Fatalf("unpublished package should be skipped in favor of default parser: parsed=%+v err=%v", parsed, err)
+	}
+	beforeReads := repo.productReads.Load()
+	if _, err := ePkg.parseReplay(ctx, draftRaw, "2"); err == nil {
+		t.Fatal("selecting parser version with unpublished package must fail")
+	}
+	if reads := repo.productReads.Load() - beforeReads; reads != 1 {
+		t.Fatalf("expected 1 GetProduct call for versioned parseReplay, got %d", reads)
 	}
 }

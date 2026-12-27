@@ -8,7 +8,6 @@ import (
 	"strings"
 )
 
-// turn its raw payloads into standard platform messages.
 type Product struct {
 	VerificationRules *VerificationRules `json:"verificationRules,omitempty"`
 	PreparationStatus string             `json:"preparationStatus,omitempty"`
@@ -65,10 +64,10 @@ func ValidateDeviceTiming(interval, tolerance int64) error {
 }
 
 // ProtocolPackage is a declarative protocol-package release. ParserType points
-// at a reviewed parser registered in the Go process. The sandbox JavaScript
-// parser stores a pure transformation source in Config; go_protocol_parser
-// stores a checksum-verified, compiled worker artifact in Config and invokes it
-// through the external JSON-lines contract.
+// at a reviewed parser registered in the Go process (standard_json_parser or
+// go_protocol_parser). go_protocol_parser stores a checksum-verified, compiled
+// worker artifact in Config and invokes it through the external JSON-lines
+// contract.
 type ProtocolPackage struct {
 	ID            string         `json:"id"`
 	TenantID      string         `json:"tenantId"`
@@ -154,6 +153,7 @@ type DeviceAccessProfile struct {
 	UnitID            int    `json:"unitId"`
 	TimeoutMs         int    `json:"timeoutMs"`
 	IdleTimeoutSec    int    `json:"idleTimeoutSec,omitempty"`
+	FrameMaxBytes     int    `json:"frameMaxBytes,omitempty"`
 	Retries           int    `json:"retries"`
 	Enabled           bool   `json:"enabled"`
 	RuntimeStatus     string `json:"runtimeStatus"`
@@ -370,6 +370,7 @@ func (p Product) ListenerProfile() (DeviceAccessProfile, bool) {
 		Port:           l.Port,
 		TimeoutMs:      5000,
 		IdleTimeoutSec: l.IdleTimeoutSec,
+		FrameMaxBytes:  l.FrameMaxBytes,
 		Enabled:        true,
 	}, true
 }

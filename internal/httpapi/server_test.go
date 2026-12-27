@@ -6,8 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
-	"iot-platform/internal/devicescope"
-	"iot-platform/internal/logctx"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -21,6 +19,8 @@ import (
 	"iot-platform/internal/auth"
 	"iot-platform/internal/config"
 	"iot-platform/internal/core"
+	"iot-platform/internal/devicescope"
+	"iot-platform/internal/logctx"
 	"iot-platform/internal/metrics"
 	"iot-platform/internal/model"
 	"iot-platform/internal/parser"
@@ -274,7 +274,7 @@ func TestPropertyHistoryValidatesQuery(t *testing.T) {
 		t.Fatal(err)
 	}
 	api := New(config.Config{JWTSecret: "audit-only-secret-at-least-32-characters"}, &core.Engine{Repo: devicescope.Wrap(repo)}, metrics.New(), slog.New(slog.NewTextHandler(io.Discard, nil)))
-	token, err := api.auth.Issue("audit", "tenant-a", "viewer", nil, time.Minute)
+	token, err := api.auth.IssueWithACL("audit", "tenant-a", "viewer", nil, nil, time.Minute)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -295,7 +295,7 @@ func TestOversizedPaginationThroughHTTP(t *testing.T) {
 		t.Fatal(err)
 	}
 	api := New(config.Config{JWTSecret: "audit-only-secret-at-least-32-characters"}, &core.Engine{Repo: devicescope.Wrap(repo)}, metrics.New(), slog.New(slog.NewTextHandler(io.Discard, nil)))
-	token, err := api.auth.Issue("audit", "tenant-a", "viewer", nil, time.Minute)
+	token, err := api.auth.IssueWithACL("audit", "tenant-a", "viewer", nil, nil, time.Minute)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -8,6 +8,13 @@ import (
 
 var errInvalidUUID = errors.New("invalid UUID")
 
+// Prefixed generates an internal ID with a 96-bit random suffix.
+func Prefixed(prefix string) string {
+	var b [12]byte
+	rand.Read(b[:])
+	return prefix + "_" + hex.EncodeToString(b[:])
+}
+
 // NewString returns a random RFC 4122 version 4 UUID string.
 func NewString() string {
 	var b [16]byte

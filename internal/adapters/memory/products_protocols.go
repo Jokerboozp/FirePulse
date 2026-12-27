@@ -79,13 +79,6 @@ func (r *Repository) ListProtocolPackages(_ context.Context, tenant string) ([]m
 	sort.Slice(out, func(i, j int) bool { return newerFirst(out[i].UpdatedAt, out[j].UpdatedAt, out[i].ID, out[j].ID) })
 	return out, nil
 }
-func (r *Repository) ListProtocolPackagesPage(ctx context.Context, tenant string, limit, offset int) ([]model.ProtocolPackage, int, error) {
-	items, err := r.ListProtocolPackages(ctx, tenant)
-	if err != nil {
-		return nil, 0, err
-	}
-	return page(items, offset, limit), len(items), nil
-}
 
 func (r *Repository) SaveProtocolDefinition(_ context.Context, v model.ProtocolDefinition) error {
 	r.mu.Lock()

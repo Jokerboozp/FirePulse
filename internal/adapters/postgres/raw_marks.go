@@ -228,15 +228,13 @@ func (m *rawMarks) flushPublishGroup(ctx context.Context, month time.Time, group
 func (m *rawMarks) flushParseGroup(ctx context.Context, month time.Time, group map[rawKey]parseMark) {
 	tenants, ids, ats, messages := make([]string, 0, len(group)), make([]string, 0, len(group)), make([]int64, 0, len(group)), make([]string, 0, len(group))
 	for k, v := range group {
-		v.message = model.SanitizePGText(v.message)
-		group[k] = v
 		tenants, ids, ats, messages = append(tenants, k.tenant), append(ids, k.id), append(ats, v.at), append(messages, v.message)
 	}
 	query := parseBatchSQL + monthRange(month)
 	if _, err := m.r.pool.Exec(ctx, query, tenants, ids, ats, messages); err != nil {
 		requeueFailedMarks(&m.mu, m.parse, group, err,
 			func(k rawKey, v parseMark) error {
-				_, e := m.r.pool.Exec(ctx, query, []string{k.tenant}, []string{k.id}, []int64{v.at}, []string{model.SanitizePGText(v.message)})
+				_, e := m.r.pool.Exec(ctx, query, []string{k.tenant}, []string{k.id}, []int64{v.at}, []string{v.message})
 				return e
 			},
 			func(v parseMark) (parseMark, bool) {

@@ -5,17 +5,17 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"iot-platform/internal/adapters/ai/endpoint"
 	"net/http"
-	"net/url"
+
 	"strings"
-	"sync"
+
 	"time"
 
 	"github.com/cloudwego/eino-ext/components/model/openai"
 	einomodel "github.com/cloudwego/eino/components/model"
 	"github.com/cloudwego/eino/schema"
 
-	"iot-platform/internal/netguard"
 	"iot-platform/internal/ports"
 )
 
@@ -31,37 +31,6 @@ type OpenAICompatible struct {
 	providerID, providerName, baseURL, model, apiKey string
 	http                                             *http.Client
 	chatModel                                        einomodel.ToolCallingChatModel
-}
-
-// localHosts lists the model services the deployment runs itself
-// (IOT_LOCAL_AI_HOSTS); set once at startup.
-var (
-	localHostsMu sync.RWMutex
-	localHosts   = ports.DefaultLocalAIHosts
-
-	sharedTransportOnce sync.Once
-	sharedTransport     *http.Transport
-)
-
-func sharedOpenAITransport() *http.Transport {
-	sharedTransportOnce.Do(func() {
-		sharedTransport = netguard.PrivateNetworks.Transport()
-	})
-	return sharedTransport
-}
-
-// SetLocalHosts replaces the list of self-hosted model services.
-func SetLocalHosts(hosts string) {
-	localHostsMu.Lock()
-	localHosts = hosts
-	localHostsMu.Unlock()
-}
-
-func getLocalHosts() string {
-	localHostsMu.RLock()
-	hosts := localHosts
-	localHostsMu.RUnlock()
-	return hosts
 }
 
 // boundedResponseTransport enforces maxAIProviderResponseBytes on every
@@ -113,35 +82,17 @@ func (r *sizeLimitedReadCloser) Close() error { return r.rc.Close() }
 
 func NewOpenAICompatible(providerID, providerName, baseURL, modelName, apiKey string) (*OpenAICompatible, error) {
 	baseURL = strings.TrimRight(strings.TrimSpace(baseURL), "/")
-	u, err := url.Parse(baseURL)
-	if err != nil || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || (u.Scheme != "http" && u.Scheme != "https") {
-		return nil, fmt.Errorf("AI provider base URL must be an absolute HTTP(S) URL")
+	u, err := endpoint.ProviderURL(baseURL, endpoint.LocalHosts())
+	if err != nil {
+		return nil, err
 	}
 	modelName = strings.TrimSpace(modelName)
 	if modelName == "" {
 		return nil, fmt.Errorf("AI provider model is required")
 	}
-	// The API key travels with every request, so a provider across the
-	// internet must use HTTPS; plain HTTP is for models on the local network
-	// (vLLM, Ollama, IOT_LOCAL_AI_HOSTS). Cloud metadata stays unreachable.
-	if u.Scheme != "https" && !netguard.LocalHost(u.Hostname()) && !ports.LocalAIEndpoint(baseURL, getLocalHosts()) {
-		return nil, fmt.Errorf("AI provider base URL must use HTTPS unless it is on the local network")
-	}
 	trimmedKey := strings.TrimSpace(apiKey)
-	client := &http.Client{
-		Timeout:   2 * time.Minute,
-		Transport: boundedResponseTransport{base: sharedOpenAITransport(), stripAuth: trimmedKey == ""},
-		CheckRedirect: func(req *http.Request, via []*http.Request) error {
-			if len(via) >= 10 {
-				return fmt.Errorf("too many AI provider redirects")
-			}
-			if !strings.EqualFold(req.URL.Scheme, u.Scheme) || !strings.EqualFold(req.URL.Host, u.Host) {
-				return fmt.Errorf("cross-origin AI provider redirect rejected")
-			}
-			return nil
-		},
-	}
-
+	client := endpoint.Client(u, 2*time.Minute)
+	client.Transport = boundedResponseTransport{base: client.Transport, stripAuth: trimmedKey == ""}
 	ctx := context.Background()
 	keyForSDK := trimmedKey
 	if strings.EqualFold(strings.TrimSpace(providerID), "deepseek") && keyForSDK == "" {

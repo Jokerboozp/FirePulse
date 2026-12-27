@@ -18,3 +18,27 @@ func TestDeviceFilterRestrictDevices(t *testing.T) {
 		t.Fatal("an empty grant matches nothing")
 	}
 }
+
+func TestDeviceFilterTagEmptyValueRequiresKeyPresent(t *testing.T) {
+	noTags := model.ManagedDevice{TenantID: "t", ID: "d1"}
+	otherTag := model.ManagedDevice{TenantID: "t", ID: "d2", Tags: map[string]string{"other": "1"}}
+	emptyVal := model.ManagedDevice{TenantID: "t", ID: "d3", Tags: map[string]string{"zone": ""}}
+	nonEmpty := model.ManagedDevice{TenantID: "t", ID: "d4", Tags: map[string]string{"zone": "a"}}
+
+	emptyFilter := DeviceFilter{TenantID: "t", Tag: "zone="}
+	if emptyFilter.Matches(noTags, nil) {
+		t.Fatal("missing tags map must not match key=")
+	}
+	if emptyFilter.Matches(otherTag, nil) {
+		t.Fatal("missing tag key must not match key=")
+	}
+	if !emptyFilter.Matches(emptyVal, nil) {
+		t.Fatal("present tag key with empty value must match key=")
+	}
+	if emptyFilter.Matches(nonEmpty, nil) {
+		t.Fatal("present tag key with non-empty value must not match key=")
+	}
+	if !(DeviceFilter{TenantID: "t", Tag: "zone=a"}).Matches(nonEmpty, nil) {
+		t.Fatal("exact key=value must match")
+	}
+}

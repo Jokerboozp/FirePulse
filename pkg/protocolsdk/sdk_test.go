@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"math"
 	"strings"
 	"testing"
 )
@@ -87,5 +88,46 @@ func TestDescribeAndServeStream(t *testing.T) {
 	}
 	if err := json.Unmarshal([]byte(lines[2]), &decodeResp); err != nil || decodeResp.StandardMessage == nil || decodeResp.StandardMessage.Properties["smoke_ppm"] != float64(10) {
 		t.Fatalf("unexpected decode response: %+v err=%v", decodeResp, err)
+	}
+}
+
+type nanProto struct{ demoProto }
+
+func (nanProto) Decode([]byte, Context) (Message, error) {
+	return Message{
+		MessageType: "PROPERTY_REPORT",
+		Properties:  map[string]any{"bad": math.NaN()},
+	}, nil
+}
+
+func TestServeMarshalFailureEmitsErrorJSON(t *testing.T) {
+	req := `{"requestId":"req-nan","version":2,"operation":"decode","raw":{"messageId":"m1","tenantId":"t1","productId":"p1","deviceId":"dev-1","payloadFormat":"hex","receivedAt":1000,"payload":"010a"}}`
+
+	var oneShotOut bytes.Buffer
+	hasErr, err := serveOneShot(nanProto{}, strings.NewReader(req), &oneShotOut)
+	if err != nil {
+		t.Fatalf("serveOneShot unexpected io error: %v", err)
+	}
+	if !hasErr {
+		t.Fatal("expected serveOneShot to report error for NaN property")
+	}
+	var resp workerResponse
+	if err := json.Unmarshal(bytes.TrimSpace(oneShotOut.Bytes()), &resp); err != nil {
+		t.Fatalf("serveOneShot did not emit valid json: %q err=%v", oneShotOut.String(), err)
+	}
+	if resp.Error == "" || resp.RequestID != "req-nan" {
+		t.Fatalf("unexpected one-shot error response: %+v", resp)
+	}
+
+	var streamOut bytes.Buffer
+	if err := serveStream(nanProto{}, strings.NewReader(req+"\n"), &streamOut); err != nil {
+		t.Fatalf("serveStream unexpected error: %v", err)
+	}
+	var streamResp workerResponse
+	if err := json.Unmarshal(bytes.TrimSpace(streamOut.Bytes()), &streamResp); err != nil {
+		t.Fatalf("serveStream did not emit valid json: %q err=%v", streamOut.String(), err)
+	}
+	if streamResp.Error == "" || streamResp.RequestID != "req-nan" {
+		t.Fatalf("unexpected stream error response: %+v", streamResp)
 	}
 }

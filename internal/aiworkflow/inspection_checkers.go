@@ -54,7 +54,17 @@ func (c *offlineCommChecker) Check(ctx context.Context, req plugin.InspectionReq
 	silentCutoff := req.Now - int64(24*time.Hour/time.Millisecond)
 	for _, item := range fleet {
 		if item.Samples.Switches >= 6 {
-			findings = append(findings, plugin.InspectionFinding{CheckerID: c.ID(), DeviceID: item.Device.ID, Severity: "MEDIUM", Category: "communication_jitter", Summary: fmt.Sprintf("近 24 小时在线与离线状态切换 %d 次，请核查供电与网络", item.Samples.Switches), Evidence: map[string]any{"switches": item.Samples.Switches}})
+			findings = append(findings, plugin.InspectionFinding{
+				CheckerID:      c.ID(),
+				Severity:       "MEDIUM",
+				Category:       "communication_jitter",
+				DeviceID:       item.Device.ID,
+				DeviceName:     item.Device.Name,
+				ProductID:      item.Device.ProductID,
+				DeviceCategory: item.Product.Category,
+				Summary:        fmt.Sprintf("近 24 小时在线与离线状态切换 %d 次，请核查供电与网络", item.Samples.Switches),
+				Evidence:       map[string]any{"switches": item.Samples.Switches},
+			})
 		}
 		status := "NEVER_SEEN"
 		if item.HasState && item.State.BusinessStatus != "" {
@@ -147,7 +157,17 @@ func (c *sensorStuckChecker) Check(ctx context.Context, req plugin.InspectionReq
 					prev, next := pts[i-1].val, pts[i].val
 					gap := pts[i].ts - pts[i-1].ts
 					if gap > 0 && gap <= 300000 && math.Abs(next-prev) >= 0.3*(*field.Max-*field.Min) {
-						findings = append(findings, plugin.InspectionFinding{CheckerID: c.ID(), DeviceID: item.Device.ID, Severity: "MEDIUM", Category: "sensor_jump", Summary: fmt.Sprintf("测点 %s 在 %d 秒内由 %.2f 跳变至 %.2f，请核实现场工况", field.Identifier, gap/1000, prev, next), Evidence: map[string]any{"property": field.Identifier, "from": prev, "to": next, "intervalMs": gap}})
+						findings = append(findings, plugin.InspectionFinding{
+							CheckerID:      c.ID(),
+							Severity:       "MEDIUM",
+							Category:       "sensor_jump",
+							DeviceID:       item.Device.ID,
+							DeviceName:     item.Device.Name,
+							ProductID:      item.Device.ProductID,
+							DeviceCategory: item.Product.Category,
+							Summary:        fmt.Sprintf("测点 %s 在 %d 秒内由 %.2f 跳变至 %.2f，请核实现场工况", field.Identifier, gap/1000, prev, next),
+							Evidence:       map[string]any{"property": field.Identifier, "from": prev, "to": next, "intervalMs": gap},
+						})
 						break
 					}
 				}
@@ -333,23 +353,46 @@ func (c *alarmNoiseChecker) Check(ctx context.Context, req plugin.InspectionRequ
 	}
 	byDevice := map[string]*stats{}
 	ids := make([]string, 0, len(req.Page))
+	deviceNames := make(map[string]string, len(req.Page))
 	for _, item := range req.Page {
 		ids = append(ids, item.Device.ID)
+		if item.Device.Name != "" {
+			deviceNames[item.Device.ID] = item.Device.Name
+		}
 	}
-	err := c.engine.Repo.EachAlarm(ctx, ports.AlarmFilter{TenantID: req.TenantID, DeviceIDs: ids, Start: since30d, End: req.Now, Summary: true}, func(a model.Alarm) error {
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	statsFor := func(a model.Alarm) *stats {
 		st := byDevice[a.DeviceID]
 		if st == nil {
-			st = &stats{name: a.DeviceName}
+			name := a.DeviceName
+			if name == "" {
+				name = deviceNames[a.DeviceID]
+			}
+			st = &stats{name: name}
 			byDevice[a.DeviceID] = st
+		} else if st.name == "" && a.DeviceName != "" {
+			st.name = a.DeviceName
 		}
+		return st
+	}
+	err := c.engine.Repo.EachAlarm(ctx, ports.AlarmFilter{TenantID: req.TenantID, DeviceIDs: ids, Start: since30d, End: req.Now, Summary: true}, func(a model.Alarm) error {
 		if a.LastTriggeredAt >= since30d {
+			st := statsFor(a)
 			st.totalCount++
 			if a.Disposition != nil && a.Disposition.Result == model.DispositionFalseAlarm {
 				st.falseCount++
 			}
 		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	err = c.engine.Repo.EachAlarm(ctx, ports.AlarmFilter{TenantID: req.TenantID, DeviceIDs: ids, Status: "ACTIVE", Summary: true}, func(a model.Alarm) error {
 		if a.Status == "ACTIVE" && a.FirstTriggeredAt > 0 && a.FirstTriggeredAt < staleCutoff {
-			st.staleActive++
+			statsFor(a).staleActive++
 		}
 		return nil
 	})

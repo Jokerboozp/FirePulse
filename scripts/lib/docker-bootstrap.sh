@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
 # Linux runtime bootstrap. Offline mode never downloads anything.
+declare -F deployment_hash >/dev/null 2>&1 || source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/deployment.sh"
+
 docker_runtime_service_exists() {
   command -v dockerd >/dev/null 2>&1 || [ -f /etc/systemd/system/docker.service ] || [ -f /usr/lib/systemd/system/docker.service ]
 }
@@ -41,11 +43,6 @@ docker_buildx_ready() {
   [ "$major" -gt 0 ] || [ "$minor" -ge 17 ]
 }
 
-docker_runtime_hash() {
-  if command -v sha256sum >/dev/null 2>&1; then sha256sum "$1" | awk '{print $1}'
-  else shasum -a 256 "$1" | awk '{print $1}'; fi
-}
-
 docker_runtime_download() {
   local url="$1" path="$2"
   if command -v curl >/dev/null 2>&1; then
@@ -83,14 +80,12 @@ docker_runtime_pinned_hash() {
 # Downloads one pinned file and refuses it unless its SHA256 matches.
 docker_runtime_fetch_pinned() {
   local url="$1" directory="$2" name="$3" arch="$4" expected actual
-  # The deployment smoke test downloads mock files and supplies their hash.
-  expected="${IOT_TEST_DOCKER_RUNTIME_HASH:-}"
-  [ -n "$expected" ] || expected="$(docker_runtime_pinned_hash "$name" "$arch")" || { echo "没有 $name ($arch) 的固定校验值。" >&2; return 1; }
+  expected="$(docker_runtime_pinned_hash "$name" "$arch")" || { echo "没有 $name ($arch) 的固定校验值。" >&2; return 1; }
   docker_runtime_download "$url" "$directory/$name" || return 1
-  actual="$(docker_runtime_hash "$directory/$name")"
+  actual="$(deployment_hash "$directory/$name")"
   if [ "$actual" != "$expected" ]; then
     rm -f "$directory/$name"
-    echo "下载的 $name SHA256 与固定值不符（实际 $actual，应为 $expected），已删除：$url" >&2
+    echo "下载的 ${name} SHA256 与固定值不符（实际 ${actual}，应为 ${expected}），已删除：${url}" >&2
     return 1
   fi
   printf '%s\n' "$actual" > "$directory/$name.sha256"
@@ -114,7 +109,7 @@ verify_docker_runtime_file() {
   local file="$1" expected actual
   [ -s "$file" ] && [ -f "$file.sha256" ] || { echo "离线包缺少 Docker 安装文件或校验值：${file}。请重新打包。" >&2; return 1; }
   expected="$(awk 'NR==1 {print tolower($1)}' "$file.sha256" | tr -d '\r')"
-  actual="$(docker_runtime_hash "$file")"
+  actual="$(deployment_hash "$file")"
   [ "$expected" = "$actual" ] || { echo "Docker 安装文件 SHA256 校验失败：$file" >&2; return 1; }
 }
 
@@ -183,7 +178,7 @@ docker_runtime_install_packages() {
   elif command -v yum >/dev/null 2>&1; then manager=yum
   else echo '离线 RPM 依赖需要 DNF 或 YUM 按包名解析；不支持直接批量 rpm 安装。' >&2; return 1; fi
   repo_dir="$(mktemp -d)" || return 1
-  cat > "$repo_dir/iot-offline.repo" <<REPO
+  cat > "$repo_dir/iot-offline.repo" <<REPO || status=$?
 [iot-offline]
 name=IoT offline system dependencies
 baseurl=file://$baseurl
@@ -195,8 +190,10 @@ skip_if_unavailable=0
 REPO
   # RPMs are candidates, not installation goals: keep existing boot packages and
   # let the solver select only dependencies required by the named roots.
-  docker_runtime_root "$manager" --setopt="reposdir=$repo_dir" --disablerepo='*' \
-    --enablerepo=iot-offline --setopt=install_weak_deps=False install -y "$@" || status=$?
+  if [ "$status" -eq 0 ]; then
+    docker_runtime_root "$manager" --setopt="reposdir=$repo_dir" --disablerepo='*' \
+      --enablerepo=iot-offline --setopt=install_weak_deps=False install -y "$@" || status=$?
+  fi
   rm -rf -- "$repo_dir"
   return "$status"
 }
@@ -275,8 +272,9 @@ docker_runtime_prerequisites() {
     docker_runtime_root env DEBIAN_FRONTEND=noninteractive apt-get install -y iptables xz-utils procps curl ca-certificates || return 1
   elif command -v yum >/dev/null 2>&1; then
     if [ -f /etc/centos-release ] && grep -q 'release 7\.' /etc/centos-release; then
-      repo="$(mktemp -d)"
-      cat > "$repo/centos7.repo" <<'REPO'
+      local status=0
+      repo="$(mktemp -d)" || return 1
+      cat > "$repo/centos7.repo" <<'REPO' || status=$?
 [iot-centos7]
 name=CentOS 7.9 archive for Docker prerequisites
 baseurl=https://vault.centos.org/7.9.2009/os/$basearch/
@@ -284,7 +282,11 @@ enabled=1
 gpgcheck=1
 gpgkey=file:///etc/pki/rpm-gpg/RPM-GPG-KEY-CentOS-7
 REPO
-      docker_runtime_root yum --setopt="reposdir=$repo" --disablerepo='*' --enablerepo=iot-centos7 install -y iptables xz procps-ng || return 1
+      if [ "$status" -eq 0 ]; then
+        docker_runtime_root yum --setopt="reposdir=$repo" --disablerepo='*' --enablerepo=iot-centos7 install -y iptables xz procps-ng || status=$?
+      fi
+      rm -rf -- "$repo"
+      [ "$status" -eq 0 ] || return "$status"
     else
       docker_runtime_root yum install -y iptables xz procps-ng || return 1
     fi
@@ -295,6 +297,14 @@ REPO
 }
 
 ensure_deployment_docker() {
+  local _docker_tmp_download='' _docker_tmp_stage='' status=0
+  _ensure_deployment_docker_run "$@" || status=$?
+  [ -z "$_docker_tmp_download" ] || rm -rf -- "$_docker_tmp_download"
+  [ -z "$_docker_tmp_stage" ] || rm -rf -- "$_docker_tmp_stage"
+  return "$status"
+}
+
+_ensure_deployment_docker_run() {
   local mode="${1:-online}" directory="${2:-}" need_engine=0 need_compose=0 need_buildx=0 arch version stage unit name attempt build_arch
   # Keep working installations completely untouched, including remote contexts.
   if command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1 && docker_compose_ready; then
@@ -316,8 +326,9 @@ ensure_deployment_docker() {
   case "$(uname -r)" in 3.*|4.*) version=24.0.9;; esac
   if [ "$need_engine" -eq 1 ] || [ "$need_compose" -eq 1 ] || [ "$need_buildx" -eq 1 ]; then
     if [ "$mode" = online ]; then
-      directory="$(mktemp -d)"
-      printf '%s\n' "$arch" > "$directory/architecture"
+      _docker_tmp_download="$(mktemp -d)" || return 1
+      directory="$_docker_tmp_download"
+      printf '%s\n' "$arch" > "$directory/architecture" || return 1
       if [ "$need_engine" -eq 1 ]; then
         docker_runtime_fetch_pinned "https://download.docker.com/linux/static/stable/$arch/docker-$version.tgz" "$directory" "docker-$version.tgz" "$arch" || return 1
       fi
@@ -348,7 +359,8 @@ ensure_deployment_docker() {
     fi
     docker_runtime_prerequisites "$mode" "$directory" || return 1
     docker_runtime_selinux "$mode" "$directory" prerequisites || return 1
-    stage="$(mktemp -d)"
+    _docker_tmp_stage="$(mktemp -d)" || return 1
+    stage="$_docker_tmp_stage"
     # Only regular files under docker/ may be installed; never extract links
     # or arbitrary paths from a transported archive.
     tar -tzf "$directory/docker-$version.tgz" > "$stage/entries" || return 1
@@ -369,7 +381,7 @@ ensure_deployment_docker() {
     docker_runtime_root install -m 0755 "$stage"/docker/* /usr/local/lib/iot-docker/ || return 1
     docker_runtime_root ln -s /usr/local/lib/iot-docker/docker /usr/local/bin/docker || return 1
     unit="$stage/docker.service"
-    cat > "$unit" <<'UNIT'
+    cat > "$unit" <<'UNIT' || return 1
 [Unit]
 Description=Docker Engine (IoT deployment)
 After=network-online.target

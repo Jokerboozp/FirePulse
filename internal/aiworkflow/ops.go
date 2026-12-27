@@ -4,8 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"iot-platform/internal/aiprompt"
 
+	"iot-platform/internal/aiprompt"
+	"iot-platform/internal/idgen"
 	"iot-platform/internal/model"
 	"iot-platform/internal/ports"
 )
@@ -14,12 +15,10 @@ import (
 // workflow. The data is gathered through repository ports; the model never
 // receives SQL access.
 func (e *Service) GenerateReport(ctx context.Context, tenantID, period string, start, end int64) (string, error) {
-	if e.Authorizer != nil {
-		var err error
-		ctx, err = e.authorize(ctx, tenantID, WorkflowOpsReport)
-		if err != nil {
-			return "", err
-		}
+	var err error
+	ctx, err = e.authorize(ctx, tenantID, WorkflowOpsReport)
+	if err != nil {
+		return "", err
 	}
 	if start <= 0 || end <= start {
 		return "", fmt.Errorf("valid start/end are required")
@@ -75,7 +74,7 @@ func (e *Service) GenerateReport(ctx context.Context, tenantID, period string, s
 		alarmTypes = append(alarmTypes, boundedText(a.AlarmType, 80))
 	}
 	result, err := e.runBusinessWorkflow(ctx, tenantID, WorkflowOpsReport, aiprompt.OpsReportVersion, prompt, retrievalQuery("消防物联网运维 告警处置建议", alarmTypes), []string{"query_device_latest", "query_alarm_list", "query_property_history", "query_similar_alarms", "query_knowledge_base"}, 8192)
-	e.engine.RecordAudit(ctx, model.AuditLog{TenantID: tenantID, Actor: "ai-report-generator", Action: "ai.report", TargetType: "report", TargetID: id("report"), Details: map[string]any{"period": period, "start": start, "end": end, "runId": result.RunID, "success": err == nil}, CreatedAt: e.engine.Clock.Now().UnixMilli()})
+	e.engine.RecordAudit(ctx, model.AuditLog{TenantID: tenantID, Actor: "ai-report-generator", Action: "ai.report", TargetType: "report", TargetID: idgen.Prefixed("report"), Details: map[string]any{"period": period, "start": start, "end": end, "runId": result.RunID, "success": err == nil}, CreatedAt: e.engine.Clock.Now().UnixMilli()})
 	return result.Answer, err
 }
 

@@ -34,7 +34,7 @@ const (
 // requests use one cache. An engine built without one (in tests) gets a
 // separate service; alarms then carry no location.
 func siteService(engine *core.Engine) *sites.Service {
-	if svc, ok := engine.Locator.(*sites.Service); ok {
+	if svc := engine.Locator; svc != nil {
 		return svc
 	}
 	return sites.New(engine.Repo)
@@ -563,12 +563,10 @@ func (s *Server) floorMonitor(w http.ResponseWriter, r *http.Request) {
 		groups, alarmErr = s.engine.Repo.OpenPointAlarms(r.Context(), tenant, allIDs)
 	}()
 	wg.Wait()
-	if err := errors.Join(devErr, stErr, alarmErr); err != nil {
-		for _, first := range []error{devErr, stErr, alarmErr} {
-			if first != nil {
-				s.siteError(w, r, first)
-				return
-			}
+	for _, first := range []error{devErr, stErr, alarmErr} {
+		if first != nil {
+			s.siteError(w, r, first)
+			return
 		}
 	}
 	// Batch-load any parent gateways referenced by floor devices so disabled

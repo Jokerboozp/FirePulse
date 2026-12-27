@@ -74,5 +74,3 @@ func (c DeviceCommand) ObservedOutcome(now int64) DeviceCommand {
 	}
 	return c
 }
-
-func (c DeviceCommand) Public() DeviceCommand { return c }

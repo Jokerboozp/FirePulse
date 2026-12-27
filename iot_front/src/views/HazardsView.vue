@@ -396,7 +396,7 @@ onBeforeUnmount(() => {
             <ui-tag size="small" round :type="actionTagTypes[statusOf(row)] || 'info'">{{ actionLabels[statusOf(row)] }}</ui-tag>
             <div class="hazard-card__actions">
               <ui-button v-if="row.actions?.length" size="small" @click="openHistory(row)">记录({{ row.actions.length }})</ui-button>
-              <template v-permission="'POST /api/v1/ai/health-inspection/reports/:jobId/actions'">
+              <template v-if="sessionStore.can('POST /api/v1/ai/health-inspection/reports/:jobId/actions')">
                 <ui-button
                   v-for="act in nextActionsOf(row)"
                   :key="act.status"

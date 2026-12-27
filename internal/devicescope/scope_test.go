@@ -8,16 +8,28 @@ import (
 
 	"iot-platform/internal/adapters/memory"
 	"iot-platform/internal/model"
+	"iot-platform/internal/ports"
 )
 
 func TestScopeCoversGrantedDevicesAndUnits(t *testing.T) {
 	state := model.SiteState{
-		Units:  []model.SiteUnit{{SiteRecord: model.SiteRecord{ID: "unit"}}},
-		Points: []model.SitePoint{{SiteRecord: model.SiteRecord{ID: "point"}, UnitID: "unit", DeviceID: "placed"}},
+		Units: []model.SiteUnit{
+			{SiteRecord: model.SiteRecord{ID: "unit"}},
+			{SiteRecord: model.SiteRecord{ID: "denied-unit"}},
+		},
+		Points: []model.SitePoint{
+			{SiteRecord: model.SiteRecord{ID: "point"}, UnitID: "unit", DeviceID: "placed"},
+			{SiteRecord: model.SiteRecord{ID: "point-denied"}, UnitID: "denied-unit", DeviceID: "denied-placed"},
+		},
 	}
-	scope := Scope{Tenant: "t", IDs: map[string]bool{"granted": true}, Units: map[string]bool{"unit": true}, Sites: NewUnitIndex(state)}
+	scope := Scope{
+		Tenant: "t",
+		IDs:    map[string]bool{"granted": true, "denied-id": false},
+		Units:  map[string]bool{"unit": true, "denied-unit": false},
+		Sites:  NewUnitIndex(state),
+	}
 	ctx := With(context.Background(), scope)
-	for id, want := range map[string]bool{"granted": true, "placed": true, "other": false} {
+	for id, want := range map[string]bool{"granted": true, "placed": true, "denied-id": false, "denied-placed": false, "other": false} {
 		if got := Allowed(ctx, "t", id); got != want {
 			t.Errorf("Allowed(%s) = %v, want %v", id, got, want)
 		}
@@ -52,9 +64,9 @@ func TestWrapIsIdempotentAndHidesOtherDevices(t *testing.T) {
 	if _, err := repo.GetManagedDevice(limited, "t", "theirs"); !errors.Is(err, ErrDenied) {
 		t.Fatalf("GetManagedDevice outside the scope = %v, want ErrDenied", err)
 	}
-	rows, total, err := repo.ListManagedDevicesPage(limited, "t", 20, 0)
+	rows, total, err := repo.ListManagedDevicesFiltered(limited, ports.DeviceFilter{TenantID: "t"}, 20, 0)
 	if err != nil || total != 1 || rows[0].ID != "mine" {
-		t.Fatalf("ListManagedDevicesPage = %v %d %v", rows, total, err)
+		t.Fatalf("ListManagedDevicesFiltered = %v %d %v", rows, total, err)
 	}
 }
 
@@ -89,5 +101,43 @@ func TestListManagedDevicesBeyond100AndGatewayAndDashboardIsolation(t *testing.T
 	counts, err := repo.DashboardCounts(limited, "other-tenant", 0, 1000)
 	if err != nil || len(counts) != 0 {
 		t.Fatalf("DashboardCounts leaked cross-tenant data: %+v err=%v", counts, err)
+	}
+}
+
+func TestInspectionWholeTenantAndFilterScoping(t *testing.T) {
+	base := memory.NewRepository()
+	ctx := context.Background()
+	repo := Wrap(base)
+
+	limited := With(ctx, Scope{Tenant: "t", IDs: map[string]bool{"mine": true}})
+	otherAll := With(ctx, Scope{Tenant: "other", All: true})
+	sameAll := With(ctx, Scope{Tenant: "t", All: true})
+
+	for name, tc := range map[string]context.Context{"limited": limited, "other-tenant-all": otherAll} {
+		if _, err := repo.InspectionHistory(tc, "t", 10, 0); !errors.Is(err, ErrDenied) {
+			t.Fatalf("%s InspectionHistory = %v, want ErrDenied", name, err)
+		}
+		if err := repo.DeleteHealthInspectionReport(tc, "t", "r1"); !errors.Is(err, ErrDenied) {
+			t.Fatalf("%s DeleteHealthInspectionReport = %v, want ErrDenied", name, err)
+		}
+		if _, err := repo.AppendInspectionAction(tc, "t", "r1", 0, "mine", 1, model.InspectionAction{}); !errors.Is(err, ErrDenied) {
+			t.Fatalf("%s AppendInspectionAction = %v, want ErrDenied", name, err)
+		}
+		if _, _, err := repo.TransitionHealthInspectionJob(tc, model.HealthInspectionJob{TenantID: "t"}, "RUNNING", 1); !errors.Is(err, ErrDenied) {
+			t.Fatalf("%s TransitionHealthInspectionJob = %v, want ErrDenied", name, err)
+		}
+	}
+	if _, err := repo.InspectionHistory(sameAll, "t", 10, 0); err != nil {
+		t.Fatalf("same-tenant All InspectionHistory = %v", err)
+	}
+	if _, err := repo.InspectionHistory(ctx, "t", 10, 0); err != nil {
+		t.Fatalf("unscoped InspectionHistory = %v", err)
+	}
+
+	if alarms, err := repo.ListAlarms(limited, ports.AlarmFilter{TenantID: "t", DeviceID: "theirs"}); err != nil || len(alarms) != 0 {
+		t.Fatalf("out-of-scope ListAlarms = %v %v", alarms, err)
+	}
+	if n, err := repo.CountRawIndexes(limited, ports.RawFilter{TenantID: "t", DeviceID: "theirs"}); err != nil || n != 0 {
+		t.Fatalf("out-of-scope CountRawIndexes = %d %v", n, err)
 	}
 }

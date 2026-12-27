@@ -43,7 +43,7 @@ func (s *Server) deleteProtocolRelease(w http.ResponseWriter, r *http.Request) {
 	case err != nil:
 		s.fail(w, r, err, "delete protocol version failed")
 	default:
-		if err := s.removeProtocolReleaseArtifacts(tenant, id, version); err != nil {
+		if err := s.removeProtocolArtifactPath(tenant, id, version); err != nil {
 			s.fail(w, r, err, "protocol version deleted but artifact cleanup failed")
 			return
 		}
@@ -64,7 +64,7 @@ func (s *Server) deleteResource(kind string) endpointHandler {
 				problem(w, http.StatusForbidden, "预编译 Go 协议包仅限平台管理员删除")
 				return
 			}
-			if !protocolSegmentV2.MatchString(id) || id == "." || id == ".." {
+			if !protocolSegmentV2.MatchString(id) {
 				problem(w, http.StatusBadRequest, "invalid protocol id")
 				return
 			}
@@ -95,8 +95,8 @@ func (s *Server) deleteResource(kind string) endpointHandler {
 			s.fail(w, r, err, "delete failed")
 		default:
 			if kind == "protocol" {
-				s.engine.ProtocolsChanged(claims(r).TenantID)
-				if err := s.removeProtocolArtifacts(claims(r).TenantID, id); err != nil {
+				s.engine.ProtocolsChanged(tenant)
+				if err := s.removeProtocolArtifactPath(tenant, id); err != nil {
 					s.fail(w, r, err, "protocol deleted but artifact cleanup failed")
 					return
 				}
@@ -109,14 +109,6 @@ func (s *Server) deleteResource(kind string) endpointHandler {
 			write(w, http.StatusOK, map[string]any{"deleted": true, "id": id})
 		}
 	}
-}
-
-func (s *Server) removeProtocolArtifacts(tenant, id string) error {
-	return s.removeProtocolArtifactPath(tenant, id)
-}
-
-func (s *Server) removeProtocolReleaseArtifacts(tenant, id, version string) error {
-	return s.removeProtocolArtifactPath(tenant, id, version)
 }
 
 func (s *Server) removeProtocolArtifactPath(tenant, id string, version ...string) error {

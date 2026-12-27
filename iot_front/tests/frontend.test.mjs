@@ -3,7 +3,9 @@ import { readFile } from 'node:fs/promises'
 import test from 'node:test'
 import vm from 'node:vm'
 import { computed, effectScope, nextTick, reactive, ref, watch } from 'vue'
-import { errorMessage, formatLabel, statusLabel, toolName, transportLabel } from '../src/presentation.js'
+import { errorMessage, formatLabel, providerLabel, statusLabel, toolName, transportLabel } from '../src/presentation.js'
+import { uploadWithProgress } from '../src/transfer.ts'
+import { parseDeviceRows } from '../src/onboardingPlan.js'
 import { consumeSSE } from '../src/sse.ts'
 import { createClientId } from '../src/clientId.js'
 import { clearAIHistory, loadAIHistory } from '../src/aiHistory.js'
@@ -12,6 +14,15 @@ import { setupScript } from './helpers/vue.mjs'
 import { loadAllPages } from '../src/listPagination.js'
 
 const root = new URL('..', import.meta.url)
+
+test('已取消上传在创建网络请求前结束', async () => {
+  await assert.rejects(uploadWithProgress('/upload', new FormData(), undefined, AbortSignal.abort()), { name: 'AbortError' })
+})
+
+test('批量接入空站号沿用默认值，显式零不被覆盖', () => {
+  const rows = parseDeviceRows('a,A,,host,502,\nb,B,,host,502,0', 'poll')
+  assert.deepEqual(rows.map(row => row.connection.unitId), [1, 0])
+})
 
 test('alarm levels normalize lowercase and missing values', async () => {
   const labels = await import('../src/labels.js')
@@ -191,12 +202,7 @@ test('AI conversation history survives view recreation and stays tenant scoped',
 
 test('AI conversations are isolated by workflow and legacy history stays readable', async () => {
   const { loadAIHistory, saveAIHistory } = await import('../src/aiHistory.js')
-  const values = new Map()
-  const storage = {
-    getItem: key => values.get(key) ?? null,
-    setItem: (key, value) => values.set(key, value),
-    removeItem: key => values.delete(key)
-  }
+  const storage = memoryStorage()
   const session = { tenant: 'tenant-a', user: 'alice' }
   const state = (workflow, text) => ({
     conversationId: `conversation-${workflow}`,
@@ -278,7 +284,7 @@ function mountAiView(identity, storage, stream) {
     onBeforeUnmount: fn => hooks.beforeUnmount.push(fn),
     defineEmits: () => () => {},
     can: () => true,
-    providerOptions: [],
+    providerLabel,
     capabilityName: value => value,
     reconcileRuleDraftMessages: () => 0,
     UiMessage: { info() {}, success() {}, warning() {}, error() {} },
@@ -440,12 +446,7 @@ test('component alarm popup identifies the actual part and location', async () =
 
 test('AI history cannot restore data from a previous authorization scope', async () => {
   const { loadAIHistory, saveAIHistory } = await import('../src/aiHistory.js')
-  const values = new Map()
-  const storage = {
-    getItem: key => values.get(key) ?? null,
-    setItem: (key, value) => values.set(key, value),
-    removeItem: key => values.delete(key)
-  }
+  const storage = memoryStorage()
   const identity = { tenant: 'tenant-a', user: 'alice' }
   const previous = { ...identity, accessVersion: 'all-devices' }
   const current = { ...identity, accessVersion: 'device-a-only' }

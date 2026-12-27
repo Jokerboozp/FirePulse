@@ -173,26 +173,8 @@ func (r *Repository) OpenPointAlarms(ctx context.Context, tenant string, ids []s
 
 // GetAlarmsByIDs batch-fetches alarm summaries by ID within a tenant.
 func (r *Repository) GetAlarmsByIDs(ctx context.Context, tenant string, ids []string) (map[string]model.Alarm, error) {
-	out := make(map[string]model.Alarm, len(ids))
 	if len(ids) == 0 {
-		return out, nil
+		return map[string]model.Alarm{}, nil
 	}
-	rows, err := r.pool.Query(ctx, `SELECT id, body - 'details' - 'cameras' FROM alarm_record WHERE tenant_id=$1 AND id = ANY($2::text[])`, tenant, ids)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var id string
-		var body []byte
-		if err := rows.Scan(&id, &body); err != nil {
-			return nil, err
-		}
-		var a model.Alarm
-		if err := json.Unmarshal(body, &a); err != nil {
-			return nil, err
-		}
-		out[id] = a
-	}
-	return out, rows.Err()
+	return queryJSONMap[model.Alarm](ctx, r.pool, len(ids), `SELECT id, body - 'details' - 'cameras' FROM alarm_record WHERE tenant_id=$1 AND id = ANY($2::text[])`, tenant, ids)
 }

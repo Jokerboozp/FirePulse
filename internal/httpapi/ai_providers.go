@@ -3,12 +3,11 @@ package httpapi
 import (
 	"context"
 	"errors"
-	"iot-platform/internal/netguard"
 	"net/http"
-	"net/url"
 	"strings"
 	"time"
 
+	"iot-platform/internal/adapters/ai/endpoint"
 	"iot-platform/internal/model"
 	"iot-platform/internal/ports"
 )
@@ -16,8 +15,8 @@ import (
 func (s *Server) aiProviders(w http.ResponseWriter, r *http.Request) {
 	pagination := parseListPagination(r)
 	items := []ports.AIPluginInfo{}
-	if s.engine.AIPlugins != nil {
-		items = s.engine.AIPlugins.List()
+	if s.AIPlugins != nil {
+		items = s.AIPlugins.List()
 	}
 	for index := range items {
 		if !s.canConfigureAI(r) {
@@ -92,8 +91,7 @@ func (s *Server) aiProviderConfig(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) updateAIProviderConfig(w http.ResponseWriter, r *http.Request) {
-	if !s.platformActionAllowed(r) {
-		problem(w, http.StatusForbidden, "模型、向量服务与智能体配置对全平台生效，只能由平台管理员或运维租户修改")
+	if !s.requirePlatformAIConfig(w, r) {
 		return
 	}
 	if s.aiProviderRuntime == nil {
@@ -146,8 +144,8 @@ func (s *Server) updateAIProviderConfig(w http.ResponseWriter, r *http.Request) 
 		if provider == current.Provider {
 			modelName = current.Model
 		}
-		if modelName == "" && s.engine.AIPlugins != nil {
-			for _, item := range s.engine.AIPlugins.List() {
+		if modelName == "" && s.AIPlugins != nil {
+			for _, item := range s.AIPlugins.List() {
 				if item.ID == provider {
 					modelName = item.DefaultModel
 					break
@@ -238,12 +236,12 @@ func (s *Server) rollbackAIProvider(previous ports.AIPluginConfig) {
 }
 
 func (s *Server) validateAIProviderURL(raw string) error {
-	u, err := url.Parse(raw)
-	if err != nil || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || (u.Scheme != "http" && u.Scheme != "https") {
-		return errors.New("baseUrl 必须是没有凭据、查询参数或片段的 HTTP(S) 地址")
-	}
-	if u.Scheme != "https" && !netguard.LocalHost(u.Hostname()) && !ports.LocalAIEndpoint(raw, s.cfg.LocalAIHosts) {
+	_, err := endpoint.ProviderURL(raw, s.cfg.LocalAIHosts)
+	if errors.Is(err, endpoint.ErrHTTPSRequired) {
 		return errors.New("公网模型接口须使用 HTTPS，明文 HTTP 只用于局域网内的模型服务")
+	}
+	if err != nil {
+		return errors.New("baseUrl 必须是没有凭据、查询参数或片段的 HTTP(S) 地址")
 	}
 	return nil
 }
@@ -265,8 +263,7 @@ func validAIModelName(value string) bool {
 }
 
 func (s *Server) testAIProvider(w http.ResponseWriter, r *http.Request) {
-	if !s.platformActionAllowed(r) {
-		problem(w, http.StatusForbidden, "模型、向量服务与智能体配置对全平台生效，只能由平台管理员或运维租户修改")
+	if !s.requirePlatformAIConfig(w, r) {
 		return
 	}
 	var in struct {
@@ -276,7 +273,7 @@ func (s *Server) testAIProvider(w http.ResponseWriter, r *http.Request) {
 	if decode(w, r, &in) != nil {
 		return
 	}
-	if s.engine.AIPlugins == nil {
+	if s.AIPlugins == nil {
 		problem(w, 503, "AI plugin registry is unavailable")
 		return
 	}
@@ -319,7 +316,7 @@ func (s *Server) testAIProvider(w http.ResponseWriter, r *http.Request) {
 		in.APIKey = current.APIKey
 	}
 	in.BaseURL = baseURL
-	client, err := s.engine.AIPlugins.Create(in.AIPluginConfig)
+	client, err := s.AIPlugins.Create(in.AIPluginConfig)
 	if err != nil {
 		problem(w, 422, err.Error())
 		return

@@ -78,7 +78,7 @@ func SummarizeAlarms(alarms []Alarm) AlarmDispositionStats {
 		if a.Disposition.Result == DispositionFalseAlarm {
 			d.FalseAlarms++
 		}
-		if a.Disposition.VerifiedAt >= a.FirstTriggeredAt {
+		if a.Disposition.VerifiedAt > 0 && a.Disposition.VerifiedAt >= a.FirstTriggeredAt {
 			verifies = append(verifies, a.Disposition.VerifiedAt-a.FirstTriggeredAt)
 		}
 	}

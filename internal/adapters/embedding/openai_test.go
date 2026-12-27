@@ -3,11 +3,14 @@ package embedding
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"iot-platform/internal/adapters/ai/endpoint"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -175,8 +178,8 @@ func TestOpenAIRetryPolicyByPurpose(t *testing.T) {
 // The bundled service may use plain HTTP and no key; any other plain-HTTP or
 // internal endpoint is still refused.
 func TestClientForConfigAcceptsOnlyTheBundledServiceWithoutHTTPS(t *testing.T) {
-	defer SetLocalHosts(getLocalHosts())
-	SetLocalHosts("embedding,reranker,192.168.10.0/24")
+	defer endpoint.SetLocalHosts(endpoint.LocalHosts())
+	endpoint.SetLocalHosts("embedding,reranker,192.168.10.0/24")
 	for url, ok := range map[string]bool{
 		"http://embedding:8080/v1":    true,
 		"http://192.168.10.5:8093/v1": true,
@@ -212,8 +215,8 @@ func TestRerankerNormalizesLogitsInDocumentOrder(t *testing.T) {
 		_, _ = w.Write([]byte(`{"results":[{"index":1,"relevance_score":2.3},{"index":0,"relevance_score":-10.8}]}`))
 	}))
 	defer server.Close()
-	defer SetLocalHosts(getLocalHosts())
-	SetLocalHosts("127.0.0.1")
+	defer endpoint.SetLocalHosts(endpoint.LocalHosts())
+	endpoint.SetLocalHosts("127.0.0.1")
 	r, err := NewReranker(server.URL, time.Second)
 	if err != nil {
 		t.Fatal(err)
@@ -228,22 +231,88 @@ func TestRerankerNormalizesLogitsInDocumentOrder(t *testing.T) {
 	if _, err = NewReranker("http://10.0.0.9/rerank", time.Second); err == nil {
 		t.Fatal("unlisted plain-HTTP reranker accepted")
 	}
-	for _, blocked := range []string{"https://10.1.2.3/v1", "https://localhost:8443/v1", "https://api.example.com/v1?x=1"} {
+	for _, blocked := range []string{
+		"https://10.1.2.3/v1",
+		"https://localhost:8443/v1",
+		"https://api.example.com/v1?x=1",
+		server.URL + "?x=1",
+		server.URL + "#part",
+	} {
 		if _, err = NewReranker(blocked, time.Second); err == nil {
 			t.Fatalf("blocked reranker URL accepted: %s", blocked)
 		}
 	}
 }
 
+func TestOpenAIEmbedDoesNotRetryRedirectOrContextCancel(t *testing.T) {
+	t.Run("redirect", func(t *testing.T) {
+		var calls atomic.Int32
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			calls.Add(1)
+			http.Redirect(w, r, "http://example.invalid/", http.StatusFound)
+		}))
+		defer server.Close()
+		client, err := NewOpenAI(Config{BaseURL: server.URL, Model: "m"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = client.Embed(context.Background(), []string{"a"}, ports.EmbedDocument)
+		if !errors.Is(err, errEmbeddingRedirectBlocked) {
+			t.Fatalf("err = %v, want %v", err, errEmbeddingRedirectBlocked)
+		}
+		if got := calls.Load(); got != 1 {
+			t.Fatalf("redirect retried: calls = %d, want 1", got)
+		}
+	})
+
+	t.Run("context cancel in flight", func(t *testing.T) {
+		var calls atomic.Int32
+		started := make(chan struct{}, 1)
+		release := make(chan struct{})
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			calls.Add(1)
+			select {
+			case started <- struct{}{}:
+			default:
+			}
+			select {
+			case <-r.Context().Done():
+			case <-release:
+			}
+		}))
+		defer server.Close()
+		defer close(release)
+		client, err := NewOpenAI(Config{BaseURL: server.URL, Model: "m"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ctx, cancel := context.WithCancel(context.Background())
+		done := make(chan error, 1)
+		go func() {
+			_, embedErr := client.Embed(ctx, []string{"a"}, ports.EmbedDocument)
+			done <- embedErr
+		}()
+		<-started
+		cancel()
+		err = <-done
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("err = %v, want context.Canceled", err)
+		}
+		if got := calls.Load(); got != 1 {
+			t.Fatalf("canceled request retried: calls = %d, want 1", got)
+		}
+	})
+}
+
 func TestSetLocalHostsConcurrentWithIsLocal(t *testing.T) {
-	defer SetLocalHosts(getLocalHosts())
+	defer endpoint.SetLocalHosts(endpoint.LocalHosts())
 	var wg sync.WaitGroup
 	for i := 0; i < 4; i++ {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
 			for range 50 {
-				SetLocalHosts("embedding,reranker,ai.internal")
+				endpoint.SetLocalHosts("embedding,reranker,ai.internal")
 				_ = IsLocal(ports.EmbeddingConfig{BaseURL: "http://ai.internal/v1"})
 			}
 		}()
@@ -252,8 +321,8 @@ func TestSetLocalHostsConcurrentWithIsLocal(t *testing.T) {
 }
 
 func TestClientForConfigUsesNetguardTransports(t *testing.T) {
-	defer SetLocalHosts(getLocalHosts())
-	SetLocalHosts("embedding")
+	defer endpoint.SetLocalHosts(endpoint.LocalHosts())
+	endpoint.SetLocalHosts("embedding")
 	localClient, err := ClientForConfig(ports.EmbeddingConfig{BaseURL: "http://embedding/v1", Model: "bge-m3", Dimensions: 1024})
 	if err != nil || localClient.http.Transport != netguard.Direct() {
 		t.Fatalf("local embedding transport=%v err=%v", localClient, err)

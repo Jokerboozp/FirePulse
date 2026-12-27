@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 
 	"iot-platform/internal/model"
 	"iot-platform/internal/protocolworker"
@@ -34,7 +35,8 @@ func storeProtocolVariants(root, directory string, artifact map[string]any, entr
 		if platform == "" || platform != target {
 			return created, errors.New("unsupported protocol artifact platform")
 		}
-		data := entries[entry]
+		cleanEntry := filepath.ToSlash(filepath.Clean(strings.TrimSpace(entry)))
+		data := entries[cleanEntry]
 		total += len(data)
 		if len(data) == 0 || len(data) > 64<<20 || total > 128<<20 {
 			return created, errors.New("protocol artifact exceeds per-platform or total size limits")

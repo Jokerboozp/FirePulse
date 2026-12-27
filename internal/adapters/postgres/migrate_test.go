@@ -129,3 +129,29 @@ func TestInvalidConcurrentIndexIsRebuilt(t *testing.T) {
 		t.Fatalf("index valid=%v err=%v", valid, err)
 	}
 }
+
+func TestMigrateEnsuresPgBigmIndexAfter0031(t *testing.T) {
+	ctx := context.Background()
+	pool := testPool(t)
+	var available bool
+	if err := pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM pg_available_extensions WHERE name = 'pg_bigm')`).Scan(&available); err != nil {
+		t.Fatal(err)
+	}
+	if !available {
+		t.Skip("pg_bigm extension is not installed on test PostgreSQL")
+	}
+	if err := migrate(ctx, pool); err != nil {
+		t.Fatal(err)
+	}
+	// Simulate a database where 0031 ran before pg_bigm was installed so the index is absent.
+	if _, err := pool.Exec(ctx, `DROP INDEX IF EXISTS idx_ai_knowledge_chunk_content_bigm`); err != nil {
+		t.Fatal(err)
+	}
+	if err := migrate(ctx, pool); err != nil {
+		t.Fatal(err)
+	}
+	var valid bool
+	if err := pool.QueryRow(ctx, `SELECT i.indisvalid FROM pg_index i JOIN pg_class c ON c.oid=i.indexrelid WHERE c.relname='idx_ai_knowledge_chunk_content_bigm' AND c.relnamespace=current_schema()::regnamespace`).Scan(&valid); err != nil || !valid {
+		t.Fatalf("pg_bigm index was not recreated as valid: valid=%v err=%v", valid, err)
+	}
+}

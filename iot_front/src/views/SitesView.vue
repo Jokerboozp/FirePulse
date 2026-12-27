@@ -43,12 +43,6 @@ function isUnitOpen(id) {
 function isBuildingOpen(id) {
   return expandedBuildings.value.has(id)
 }
-const toggleUnit = id => {
-  expandedUnits.value = toggleSetValue(expandedUnits.value, id)
-}
-const toggleBuilding = id => {
-  expandedBuildings.value = toggleSetValue(expandedBuildings.value, id)
-}
 function collapseAllTree() {
   expandedUnits.value = new Set()
   expandedBuildings.value = new Set()
@@ -96,6 +90,7 @@ const placedOnPlan = computed(() => floorPoints.value.filter(point => point.x !=
 // 摄像头平面图标注（仅在 cameras 插件启用时加载）
 const camerasEnabled = computed(() => permissionState.menuEnabled('cameras'))
 const allCameras = ref([])
+const camerasLoadError = ref('')
 const floorCameras = computed(() => (floor.value ? allCameras.value.filter(c => c.floorId === floor.value.id) : []))
 const placedCamerasOnPlan = computed(() => floorCameras.value.filter(c => c.x != null && c.y != null))
 const placingCamera = ref(null)
@@ -106,13 +101,17 @@ const draggingCamera = reactive({ id: '', x: 0, y: 0 })
 async function loadCameras() {
   if (!camerasEnabled.value) {
     allCameras.value = []
+    camerasLoadError.value = ''
     return
   }
   try {
     const res = await api('/api/v1/cameras')
     allCameras.value = res.items || []
-  } catch {
-    allCameras.value = []
+    camerasLoadError.value = ''
+  } catch (error) {
+    if (isAbort(error)) return
+    camerasLoadError.value = errorMessage(error) || '读取摄像头列表失败'
+    notifyError(error)
   }
 }
 
@@ -127,11 +126,6 @@ function cameraSavePayload(cam, overrides = {}) {
     streamUrl: '',
     subStreamUrl: '',
     vendor: cam.vendor || '',
-    siteId: cam.siteId || unit.value?.id || '',
-    buildingId: cam.buildingId || building.value?.id || '',
-    floorId: cam.floorId || '',
-    x: cam.x ?? null,
-    y: cam.y ?? null,
     enabled: cam.enabled,
     ...overrides
   }
@@ -161,6 +155,10 @@ async function saveCameraPosition(cam, floorId, x, y) {
 
 function startPlaceCamera() {
   if (!floor.value || !planUrl.value) return
+  if (camerasLoadError.value && !allCameras.value.length) {
+    UiMessage.error(`摄像头列表加载失败：${camerasLoadError.value}，请刷新重试`)
+    return
+  }
   if (!allCameras.value.length) {
     UiMessage.warning('暂无可标注的摄像头，请先在「视频监控」中登记摄像头')
     return
@@ -181,7 +179,7 @@ function confirmPickCamera() {
 const loader = useListLoader(loading)
 async function load() {
   loadError.value = ''
-  if (camerasEnabled.value) void loadCameras()
+  void loadCameras()
   try {
     const result = await loader.run(signal => api('/api/v1/sites', { signal }))
     Object.assign(data, {
@@ -203,11 +201,11 @@ function select(kind, id) {
   placing.value = null
   placingCamera.value = null
   if (kind === 'unit') {
-    toggleUnit(id)
+    expandedUnits.value = toggleSetValue(expandedUnits.value, id)
   } else if (kind === 'building') {
     const b = data.buildings.find(item => item.id === id)
     if (b?.unitId && !expandedUnits.value.has(b.unitId)) expandedUnits.value = new Set([...expandedUnits.value, b.unitId])
-    toggleBuilding(id)
+    expandedBuildings.value = toggleSetValue(expandedBuildings.value, id)
   }
 }
 
@@ -429,13 +427,11 @@ const planMarkerStyle = (item, dragState) => {
     y = dragState.id === item.id ? dragState.y : item.y
   return { left: `${x * 100}%`, top: `${y * 100}%` }
 }
-const markerStyle = point => planMarkerStyle(point, dragging)
 function startDragCamera(event, cam) {
   if (!can('PUT /api/v1/cameras/:id') || !floor.value) return
   const floorId = floor.value.id
   beginPlanDrag(event, cam, draggingCamera, (x, y) => void saveCameraPosition(cam, floorId, x, y))
 }
-const cameraMarkerStyle = cam => planMarkerStyle(cam, draggingCamera)
 
 // 批量导入
 const importing = reactive({ visible: false, running: false, file: null, result: null, error: '' })
@@ -684,7 +680,7 @@ onBeforeUnmount(() => {
               type="button"
               class="site-marker"
               :class="{ dragging: dragging.id === point.id }"
-              :style="markerStyle(point)"
+              :style="planMarkerStyle(point, dragging)"
               :title="`${point.name || point.deviceName || point.deviceId}${point.componentId ? ' · 部件 ' + point.componentId : ''}`"
               @pointerdown="startDrag($event, point)"
               @click.stop
@@ -697,7 +693,7 @@ onBeforeUnmount(() => {
               type="button"
               class="site-marker site-marker--camera"
               :class="{ dragging: draggingCamera.id === cam.id }"
-              :style="cameraMarkerStyle(cam)"
+              :style="planMarkerStyle(cam, draggingCamera)"
               :title="`摄像头：${cam.name}（拖动调整位置）`"
               @pointerdown="startDragCamera($event, cam)"
               @click.stop

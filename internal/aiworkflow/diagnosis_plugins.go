@@ -202,6 +202,47 @@ func (p *protocolFaultCodesProvider) Collect(ctx context.Context, req plugin.Dia
 	return plugin.EvidenceBlock{Key: "protocolSemantics", Title: p.Name(), Data: data}, nil
 }
 
+// scanAlarmWindow scans alarms matching filter (forced to Summary=true) within
+// [filter.Start, filter.End], excluding excludeAlarmID, stopping after at most
+// maxScan inspected records or when fn returns false. truncated reports whether
+// the scan hit maxScan.
+func scanAlarmWindow(ctx context.Context, repo ports.Repository, filter ports.AlarmFilter, excludeAlarmID string, maxScan int, fn func(model.Alarm) bool) (bool, error) {
+	filter.Summary = true
+	scanned := 0
+	truncated := false
+	err := repo.EachAlarm(ctx, filter, func(a model.Alarm) error {
+		if maxScan > 0 && scanned >= maxScan {
+			truncated = true
+			return errAlarmScanLimit
+		}
+		scanned++
+		if excludeAlarmID != "" && a.ID == excludeAlarmID {
+			return nil
+		}
+		if filter.Start > 0 && a.LastTriggeredAt < filter.Start {
+			return nil
+		}
+		if filter.End > 0 && a.LastTriggeredAt > filter.End {
+			return nil
+		}
+		if !fn(a) {
+			return errAlarmScanLimit
+		}
+		return nil
+	})
+	if errors.Is(err, errAlarmScanLimit) {
+		return truncated, nil
+	}
+	return false, err
+}
+
+func diagnosisNow(triggeredAt int64) int64 {
+	if triggeredAt <= 0 {
+		return time.Now().UnixMilli()
+	}
+	return triggeredAt
+}
+
 // 2. verified_root_cause_memory: retrieves past human-verified root causes for
 // the same device or alarm type so AI learns from real on-site confirmations.
 type verifiedRootCauseMemoryProvider struct{ engine *core.Engine }
@@ -213,10 +254,7 @@ func (p *verifiedRootCauseMemoryProvider) Match(req plugin.DiagnosisRequest) boo
 }
 
 func (p *verifiedRootCauseMemoryProvider) Collect(ctx context.Context, req plugin.DiagnosisRequest) (plugin.EvidenceBlock, error) {
-	now := req.TriggeredAt
-	if now == 0 {
-		now = time.Now().UnixMilli()
-	}
+	now := diagnosisNow(req.TriggeredAt)
 	since := now - int64(180*24*time.Hour/time.Millisecond)
 	var cases []map[string]any
 	categoryCounts := map[string]int{}
@@ -224,21 +262,13 @@ func (p *verifiedRootCauseMemoryProvider) Collect(ctx context.Context, req plugi
 	collect := func(filter ports.AlarmFilter, scope string) error {
 		const maxCases = 8
 		const maxScanned = 500
-		scanned := 0
-		err := p.engine.Repo.EachAlarm(ctx, filter, func(a model.Alarm) error {
-			scanned++
-			if a.ID == req.AlarmID || seen[a.ID] || a.Disposition == nil || a.LastTriggeredAt < since || a.LastTriggeredAt > now {
-				if scanned >= maxScanned {
-					return errAlarmScanLimit
-				}
-				return nil
+		_, err := scanAlarmWindow(ctx, p.engine.Repo, filter, req.AlarmID, maxScanned, func(a model.Alarm) bool {
+			if seen[a.ID] || a.Disposition == nil {
+				return true
 			}
 			d := a.Disposition
 			if d.RootCauseCategory == "" && d.RootCauseDetail == "" && d.Notes == "" {
-				if scanned >= maxScanned {
-					return errAlarmScanLimit
-				}
-				return nil
+				return true
 			}
 			seen[a.ID] = true
 			if d.RootCauseCategory != "" {
@@ -264,21 +294,15 @@ func (p *verifiedRootCauseMemoryProvider) Collect(ctx context.Context, req plugi
 				}
 				cases = append(cases, item)
 			}
-			if len(cases) >= maxCases || scanned >= maxScanned {
-				return errAlarmScanLimit
-			}
-			return nil
+			return len(cases) < maxCases
 		})
-		if errors.Is(err, errAlarmScanLimit) {
-			return nil
-		}
 		return err
 	}
-	if err := collect(ports.AlarmFilter{TenantID: req.TenantID, DeviceID: req.DeviceID, Start: since, End: now, Summary: true}, "same_device"); err != nil {
+	if err := collect(ports.AlarmFilter{TenantID: req.TenantID, DeviceID: req.DeviceID, Start: since, End: now}, "same_device"); err != nil {
 		return plugin.EvidenceBlock{}, err
 	}
 	if len(cases) < 8 && req.AlarmType != "" {
-		if err := collect(ports.AlarmFilter{TenantID: req.TenantID, AlarmType: req.AlarmType, Start: since, End: now, Summary: true}, "same_alarm_type"); err != nil {
+		if err := collect(ports.AlarmFilter{TenantID: req.TenantID, AlarmType: req.AlarmType, Start: since, End: now}, "same_alarm_type"); err != nil {
 			return plugin.EvidenceBlock{}, err
 		}
 	}
@@ -307,20 +331,10 @@ func (p *smokeFalseAlarmProvider) Match(req plugin.DiagnosisRequest) bool {
 	return strings.Contains(cat, "smoke") || strings.Contains(at, "SMOKE") || strings.Contains(at, "FIRE")
 }
 func (p *smokeFalseAlarmProvider) Collect(ctx context.Context, req plugin.DiagnosisRequest) (plugin.EvidenceBlock, error) {
-	now := req.TriggeredAt
-	if now == 0 {
-		now = time.Now().UnixMilli()
-	}
+	now := diagnosisNow(req.TriggeredAt)
 	since30d := now - int64(30*24*time.Hour/time.Millisecond)
-	total30d, false30d, real30d, scanned := 0, 0, 0, 0
-	err := p.engine.Repo.EachAlarm(ctx, ports.AlarmFilter{TenantID: req.TenantID, DeviceID: req.DeviceID, Start: since30d, End: now, Summary: true}, func(a model.Alarm) error {
-		if scanned >= alarmContextHistoryScan {
-			return errAlarmScanLimit
-		}
-		scanned++
-		if a.ID == req.AlarmID || a.LastTriggeredAt < since30d || a.LastTriggeredAt > now {
-			return nil
-		}
+	total30d, false30d, real30d := 0, 0, 0
+	_, err := scanAlarmWindow(ctx, p.engine.Repo, ports.AlarmFilter{TenantID: req.TenantID, DeviceID: req.DeviceID, Start: since30d, End: now}, req.AlarmID, alarmContextHistoryScan, func(a model.Alarm) bool {
 		total30d++
 		if a.Disposition != nil {
 			switch a.Disposition.Result {
@@ -330,9 +344,9 @@ func (p *smokeFalseAlarmProvider) Collect(ctx context.Context, req plugin.Diagno
 				real30d++
 			}
 		}
-		return nil
+		return true
 	})
-	if err != nil && !errors.Is(err, errAlarmScanLimit) {
+	if err != nil {
 		return plugin.EvidenceBlock{}, err
 	}
 	hour := time.UnixMilli(now).In(model.ReportZone).Hour()
@@ -366,29 +380,22 @@ func (p *waterSystemCorrelationProvider) Match(req plugin.DiagnosisRequest) bool
 	return strings.Contains(cat, "water") || strings.Contains(at, "PRESSURE") || strings.Contains(at, "WATER")
 }
 func (p *waterSystemCorrelationProvider) Collect(ctx context.Context, req plugin.DiagnosisRequest) (plugin.EvidenceBlock, error) {
-	now := req.TriggeredAt
-	if now == 0 {
-		now = time.Now().UnixMilli()
-	}
+	now := diagnosisNow(req.TriggeredAt)
 	since2h := now - 2*60*60*1000
 	var peerAlarms []map[string]any
-	sameBuildingCount, peerCount, scanned := 0, 0, 0
-	err := p.engine.Repo.EachAlarm(ctx, ports.AlarmFilter{TenantID: req.TenantID, Start: since2h, End: now, Summary: true}, func(a model.Alarm) error {
-		if scanned >= alarmContextHistoryScan {
-			return errAlarmScanLimit
-		}
-		scanned++
-		if a.ID == req.AlarmID || a.DeviceID == req.DeviceID || a.LastTriggeredAt < since2h || a.LastTriggeredAt > now {
-			return nil
+	sameBuildingCount, peerCount := 0, 0
+	_, err := scanAlarmWindow(ctx, p.engine.Repo, ports.AlarmFilter{TenantID: req.TenantID, Start: since2h, End: now}, req.AlarmID, alarmContextHistoryScan, func(a model.Alarm) bool {
+		if a.DeviceID == req.DeviceID {
+			return true
 		}
 		at := strings.ToUpper(a.AlarmType)
 		if strings.Contains(at, "PRESSURE") || strings.Contains(at, "WATER") || strings.Contains(at, "PUMP") {
 			sameBuilding := req.BuildingID != "" && a.Location != nil && a.Location.BuildingID == req.BuildingID
 			if req.BuildingID != "" && !sameBuilding {
-				return nil
+				return true
 			}
 			if req.SiteID != "" && (a.Location == nil || a.Location.UnitID != req.SiteID) {
-				return nil
+				return true
 			}
 			peerCount++
 			if sameBuilding {
@@ -406,9 +413,9 @@ func (p *waterSystemCorrelationProvider) Collect(ctx context.Context, req plugin
 				})
 			}
 		}
-		return nil
+		return true
 	})
-	if err != nil && !errors.Is(err, errAlarmScanLimit) {
+	if err != nil {
 		return plugin.EvidenceBlock{}, err
 	}
 	return plugin.EvidenceBlock{
@@ -507,33 +514,22 @@ func (p *spatialStormCorrelationProvider) Match(req plugin.DiagnosisRequest) boo
 	return req.BuildingID != "" || req.SiteID != ""
 }
 func (p *spatialStormCorrelationProvider) Collect(ctx context.Context, req plugin.DiagnosisRequest) (plugin.EvidenceBlock, error) {
-	now := req.TriggeredAt
-	if now <= 0 {
-		now = time.Now().UnixMilli()
-	}
+	now := diagnosisNow(req.TriggeredAt)
 	since10m := now - 10*60*1000
 	var peers []map[string]any
 	deviceSeen := map[string]bool{req.DeviceID: true}
 	alarmTypes := map[string]int{}
 	sameFloorCount := 0
 	sameBuildingCount := 0
-	scanned := 0
-	err := p.engine.Repo.EachAlarm(ctx, ports.AlarmFilter{TenantID: req.TenantID, Start: since10m, End: now, Summary: true}, func(a model.Alarm) error {
-		if scanned >= alarmContextHistoryScan {
-			return errAlarmScanLimit
-		}
-		scanned++
-		if a.ID == req.AlarmID || a.LastTriggeredAt < since10m || a.LastTriggeredAt > now {
-			return nil
-		}
+	_, err := scanAlarmWindow(ctx, p.engine.Repo, ports.AlarmFilter{TenantID: req.TenantID, Start: since10m, End: now}, req.AlarmID, alarmContextHistoryScan, func(a model.Alarm) bool {
 		if a.Location == nil {
-			return nil
+			return true
 		}
 		if req.BuildingID != "" && a.Location.BuildingID != req.BuildingID {
-			return nil
+			return true
 		}
 		if req.SiteID != "" && a.Location.UnitID != req.SiteID {
-			return nil
+			return true
 		}
 		sameBuildingCount++
 		sameFloor := req.FloorID != "" && a.Location.FloorID == req.FloorID
@@ -554,9 +550,9 @@ func (p *spatialStormCorrelationProvider) Collect(ctx context.Context, req plugi
 				"at":         a.LastTriggeredAt,
 			})
 		}
-		return nil
+		return true
 	})
-	if err != nil && !errors.Is(err, errAlarmScanLimit) {
+	if err != nil {
 		return plugin.EvidenceBlock{}, err
 	}
 	if sameBuildingCount == 0 {

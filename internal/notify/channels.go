@@ -80,17 +80,16 @@ func (c *Cipher) Open(tenant, channel, value string) (ChannelSecret, error) {
 
 // Message is one rendered notification.
 type Message struct {
-	Title        string
-	Text         string
-	Link         string
-	Emails       []string
-	Mobiles      []string
-	AlarmTitle   string
-	DeviceName   string
-	Location     string
-	Level        string
-	Content      string
-	HasSnapshots bool
+	Title      string
+	Text       string
+	Link       string
+	Emails     []string
+	Mobiles    []string
+	AlarmTitle string
+	DeviceName string
+	Location   string
+	Level      string
+	Content    string
 	// Event is the structured payload of signed webhooks.
 	Event map[string]any
 }

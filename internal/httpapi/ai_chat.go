@@ -16,6 +16,7 @@ import (
 	"iot-platform/internal/aiworkflow"
 	"iot-platform/internal/auth"
 	"iot-platform/internal/core"
+	"iot-platform/internal/logctx"
 	"iot-platform/internal/model"
 	"iot-platform/internal/ports"
 )
@@ -119,7 +120,8 @@ func (s *Server) aiChatStream(w http.ResponseWriter, r *http.Request) {
 		if event.Type == "run.completed" {
 			terminal = true
 		}
-		if err := stream.event(sanitizeWorkflowEvent(event)); err != nil {
+		event.Data = sanitizeWorkflowData(event.Data)
+		if err := stream.event(event); err != nil {
 			return err
 		}
 		return r.Context().Err()
@@ -217,11 +219,6 @@ func (s *Server) runAIWorkflow(ctx context.Context, c auth.Claims, question, wor
 		}
 	}
 	return s.ai.RunChat(aiRunContext(ctx, c), aiworkflow.ChatRequest{TenantID: c.TenantID, WorkflowID: workflowID, ConversationID: conversationID, Question: question, Model: modelName, MaxTokens: maxTokens}, emit)
-}
-
-func sanitizeWorkflowEvent(event ports.AIWorkflowEvent) ports.AIWorkflowEvent {
-	event.Data = sanitizeWorkflowData(event.Data)
-	return event
 }
 
 func sanitizeWorkflowData(data map[string]any) map[string]any {
@@ -388,7 +385,7 @@ func (s *Server) aiFailureOf(r *http.Request, err error) aiFailure {
 	case errors.Is(err, context.DeadlineExceeded):
 		return aiFailure{status: http.StatusGatewayTimeout, code: "AI_TIMEOUT", message: "AI 工作流处理超时，请稍后重试", retryable: true}
 	}
-	reference := requestIDFrom(r.Context())
+	reference := logctx.RequestID(r.Context())
 	if reference == "" {
 		reference = randomHex(6)
 	}

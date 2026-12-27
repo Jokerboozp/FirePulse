@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"iot-platform/internal/model"
+	"strings"
 )
 
 func (r *Repository) SaveOnboarding(_ context.Context, b model.OnboardingBundle) error {
@@ -18,6 +19,12 @@ func (r *Repository) SaveOnboarding(_ context.Context, b model.OnboardingBundle)
 	if b.Product != nil {
 		if _, ok := r.products[pk]; ok {
 			return errors.New("product already exists")
+		}
+		if b.Product.Status != "ENABLED" {
+			return errors.New("product is disabled")
+		}
+		if b.Release == nil {
+			return errors.New("protocol release is required")
 		}
 	} else if p, ok := r.products[pk]; !ok || p.Status != "ENABLED" {
 		return errors.New("product is disabled")
@@ -49,9 +56,16 @@ func (r *Repository) SaveOnboarding(_ context.Context, b model.OnboardingBundle)
 		if binding.ProtocolID != v.ProtocolID || binding.Version != v.ProtocolVersion {
 			return errors.New("product binding changed; test again")
 		}
-		for _, p := range r.accessProfiles {
-			if v.ConnectionMode != "dial" && p.ConnectionMode != "dial" && !b.ReuseProfile && p.Enabled && p.Mode == "listener" && v.Mode == "listener" && p.Network == v.Network && p.Port == v.Port {
-				return errors.New("listener port is already reserved")
+		if v.ConnectionMode != "dial" && v.Mode == "listener" && !b.ReuseProfile {
+			for _, p := range r.accessProfiles {
+				if p.ConnectionMode != "dial" && p.Enabled && p.Mode == "listener" && strings.EqualFold(p.Network, v.Network) && p.Port == v.Port {
+					return errors.New("listener port is already reserved")
+				}
+			}
+			for _, product := range r.products {
+				if p, ok := product.ListenerProfile(); ok && strings.EqualFold(p.Network, v.Network) && p.Port == v.Port {
+					return errors.New("listener port is already reserved")
+				}
 			}
 		}
 	}
@@ -82,8 +96,6 @@ func (r *Repository) SaveOnboarding(_ context.Context, b model.OnboardingBundle)
 	if v := b.Profile; v != nil && !b.ReuseProfile {
 		r.accessProfiles[key(v.TenantID, v.ID)] = clone(*v)
 	}
-	saved := clone(d)
-	saved.SecretHash = d.SecretHash
-	r.devices[k] = saved
+	r.devices[k] = cloneManaged(d)
 	return nil
 }

@@ -138,7 +138,6 @@ onBeforeUnmount(() => {
       <ui-upload
         ref="uploadRef"
         drag
-        :auto-upload="false"
         :disabled="!canUpload || uploading"
         :limit="1"
         accept=".pdf,.docx,.pptx,.xlsx,.odt,.odp,.ods,.txt,.md,.csv,.json,.html,.htm,.xml"

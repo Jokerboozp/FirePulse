@@ -415,22 +415,42 @@ func (k *KnowledgeRuntime) Search(ctx context.Context, t, q string, n int) ([]st
 }
 func (k *KnowledgeRuntime) Health(ctx context.Context) error { return k.current().Health(ctx) }
 func (k *KnowledgeRuntime) IndexKnowledge(ctx context.Context, in ports.KnowledgeIndexInput) error {
-	return k.current().(ports.FilteredKnowledgeBase).IndexKnowledge(ctx, in)
+	kb, ok := k.current().(ports.FilteredKnowledgeBase)
+	if !ok {
+		return errors.New("knowledge base does not support filtered indexing")
+	}
+	return kb.IndexKnowledge(ctx, in)
 }
 func (k *KnowledgeRuntime) IndexKnowledgeBatch(ctx context.Context, in []ports.KnowledgeIndexInput) error {
-	return k.current().(ports.BatchKnowledgeBase).IndexKnowledgeBatch(ctx, in)
+	kb, ok := k.current().(ports.BatchKnowledgeBase)
+	if !ok {
+		return errors.New("knowledge base does not support batch indexing")
+	}
+	return kb.IndexKnowledgeBatch(ctx, in)
 }
 func (k *KnowledgeRuntime) SearchKnowledge(ctx context.Context, in ports.KnowledgeSearchRequest) ([]ports.KnowledgeHit, error) {
 	if strings.TrimSpace(in.WorkflowID) == "" {
 		return nil, errors.New("knowledge search requires the workflow the documents are bound to")
 	}
-	return k.current().(ports.FilteredKnowledgeBase).SearchKnowledge(ctx, in)
+	kb, ok := k.current().(ports.FilteredKnowledgeBase)
+	if !ok {
+		return nil, errors.New("knowledge base does not support filtered search")
+	}
+	return kb.SearchKnowledge(ctx, in)
 }
 func (k *KnowledgeRuntime) ListKnowledgeChunks(ctx context.Context, t, id string) ([]model.KnowledgeChunk, error) {
-	return k.current().(ports.InspectableKnowledgeBase).ListKnowledgeChunks(ctx, t, id)
+	kb, ok := k.current().(ports.InspectableKnowledgeBase)
+	if !ok {
+		return nil, errors.New("knowledge base does not support chunk inspection")
+	}
+	return kb.ListKnowledgeChunks(ctx, t, id)
 }
 func (k *KnowledgeRuntime) DeleteKnowledgeDocument(ctx context.Context, t, id, w string) error {
-	return k.current().(ports.KnowledgeDocumentDeleter).DeleteKnowledgeDocument(ctx, t, id, w)
+	kb, ok := k.current().(ports.KnowledgeDocumentDeleter)
+	if !ok {
+		return errors.New("knowledge base does not support document deletion")
+	}
+	return kb.DeleteKnowledgeDocument(ctx, t, id, w)
 }
 func (k *KnowledgeRuntime) EmbeddingModel() string {
 	if index, ok := k.current().(interface{ EmbeddingModel() string }); ok {

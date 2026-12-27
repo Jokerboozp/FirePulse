@@ -20,20 +20,9 @@ func (r *Repository) listChildren(ctx context.Context, tenant, parent string, re
 	if err := r.pool.QueryRow(ctx, `SELECT count(*) FROM device_registry WHERE tenant_id=$1 AND body->>'gatewayId'=$2 AND (NOT $3::boolean OR id=ANY($4::text[]))`, tenant, parent, restrict, ids).Scan(&total); err != nil {
 		return nil, 0, err
 	}
-	rows, err := r.pool.Query(ctx, `SELECT body,secret_hash FROM device_registry WHERE tenant_id=$1 AND body->>'gatewayId'=$2 AND (NOT $3::boolean OR id=ANY($4::text[])) ORDER BY id LIMIT $5 OFFSET $6`, tenant, parent, restrict, ids, max(1, min(limit, 100)), max(0, offset))
-	if err != nil {
-		return nil, 0, err
-	}
-	defer rows.Close()
-	items := []model.ManagedDevice{}
-	for rows.Next() {
-		d, e := r.scanManagedDevice(rows)
-		if e != nil {
-			return nil, 0, e
-		}
-		items = append(items, d)
-	}
-	return items, total, rows.Err()
+	limit = max(1, min(limit, 100))
+	items, err := r.queryManagedDevices(ctx, limit, `SELECT body,secret_hash FROM device_registry WHERE tenant_id=$1 AND body->>'gatewayId'=$2 AND (NOT $3::boolean OR id=ANY($4::text[])) ORDER BY id LIMIT $5 OFFSET $6`, tenant, parent, restrict, ids, limit, max(0, offset))
+	return items, total, err
 }
 
 func (r *Repository) RegisterProtocolChild(ctx context.Context, expected model.DeviceAccessProfile, parentID string, identity model.ChildIdentity) (model.ManagedDevice, bool, error) {

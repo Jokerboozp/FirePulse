@@ -33,8 +33,8 @@ const aiUsageCacheTTL = 30 * time.Second
 func (q *aiQuota) AdmitAIRun(ctx context.Context, tenantID string) error {
 	cfg := q.server.cfg
 	if cfg.AIRunsPerMinute > 0 && q.server.onboarding != nil {
-		allowed, err := q.server.onboarding.Limiter.Allow(ctx, "ai-runs\x00"+tenantID, int(cfg.AIRunsPerMinute), time.Minute)
-		if err == nil && !allowed {
+		allowed := q.server.onboarding.Limiter.Allow("ai-runs\x00"+tenantID, int(cfg.AIRunsPerMinute), time.Minute)
+		if !allowed {
 			return ports.AIRejected(http.StatusTooManyRequests, fmt.Sprintf("本租户每分钟最多发起 %d 次 AI 任务，请稍后重试", cfg.AIRunsPerMinute))
 		}
 	}

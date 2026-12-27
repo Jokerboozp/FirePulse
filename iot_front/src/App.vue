@@ -40,7 +40,6 @@ import { useMediaQuery } from './composables/useMediaQuery'
 
 const sessionStore = useSessionStore()
 const { authenticated, identity } = storeToRefs(sessionStore)
-// 退出登录时由会话仓库统一清理：直播状态缓存与后台运行的智能助手对话。
 const unbindAIReset = onSessionReset(resetAIConversation)
 onBeforeUnmount(() => {
   unbindAIReset?.()
@@ -309,7 +308,6 @@ function passwordChanged(data) {
 
 function logout() {
   stopRealtime()
-  // 先关闭直播弹窗（卸载时释放播放会话），再清除身份与直播状态缓存。
   const currentIdentity = {
     tenant: identity.value.tenant || session.tenant,
     user: identity.value.user || session.user

@@ -264,8 +264,6 @@ func (s *Server) Serve(ctx context.Context, socket string) error {
 	return err
 }
 
-// Client is the platform side; it is installed into the parser and the
-// builder so every protocol execution goes through the runner.
 type Client struct {
 	http *http.Client
 }
@@ -348,7 +346,6 @@ func (c *Client) upload(ctx context.Context, sha string, binary []byte) error {
 	return nil
 }
 
-// Build implements the remote builder.
 func (c *Client) Health(ctx context.Context) error {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://runner/health", nil)
 	if err != nil {

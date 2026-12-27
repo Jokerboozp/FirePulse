@@ -18,6 +18,22 @@ import (
 	"iot-platform/internal/model"
 )
 
+func (t *consumerTracker) Error(group string) error {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.errors[group]
+}
+
+func (t *consumerTracker) Progress(group string) (busGroupProgress, bool) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	p := t.progress[group]
+	if p == nil {
+		return busGroupProgress{}, false
+	}
+	return *p, true
+}
+
 type memoryBusStore struct {
 	mu      sync.Mutex
 	nextID  int64
@@ -391,10 +407,25 @@ func TestPostgresBusCompactionDrainsMultipleBatchesAndPreservesUnread(t *testing
  INSERT INTO event_bus_message(topic, payload, created_at)
  SELECT topic, ''::bytea, now() - interval '2 hours'
  FROM unnest(ARRAY['subscribed','unsubscribed','test.dlq','unread']) topic, generate_series(1, 6001);
- INSERT INTO event_bus_offset VALUES ('fast','subscribed',100000,now()), ('slow','subscribed',100000,now()), ('slow','unread',0,now()), ('fast','unread',100000,now());
+ INSERT INTO event_bus_message(topic, payload, created_at)
+ SELECT topic, ''::bytea, now() - interval '2 hours'
+ FROM unnest(ARRAY['iot.dlq.parser','iot.dlq.subscribed','subscribed.dlq']) topic, generate_series(1, 10);
+ INSERT INTO event_bus_offset VALUES
+   ('fast','subscribed',100000,now()),
+   ('slow','subscribed',100000,now()),
+   ('slow','unread',0,now()),
+   ('fast','unread',100000,now()),
+   ('dlq-reader','iot.dlq.subscribed',1000000,now()),
+   ('dlq-reader','subscribed.dlq',1000000,now());
  INSERT INTO event_bus_message(topic,payload) VALUES ('subscribed',''), ('unsubscribed','');`)
 	if err != nil {
 		t.Fatal(err)
+	}
+	// compactRemainingSQL must count only eligible non-DLQ rows, excluding both
+	// iot.dlq.% and %.dlq whether subscribed or unsubscribed.
+	var remainingBefore int64
+	if err = pool.QueryRow(ctx, compactRemainingSQL).Scan(&remainingBefore); err != nil || remainingBefore != 12002 {
+		t.Fatalf("remaining before compaction=%d want=12002 err=%v", remainingBefore, err)
 	}
 	bus := newBusWithStore(&pgBusStore{pool: pool})
 	registry := metrics.New()
@@ -402,11 +433,23 @@ func TestPostgresBusCompactionDrainsMultipleBatchesAndPreservesUnread(t *testing
 	if err = bus.compact(ctx); err != nil {
 		t.Fatal(err)
 	}
-	for topic, want := range map[string]int{"subscribed": 1, "unsubscribed": 1, "test.dlq": 6001, "unread": 6001} {
+	for topic, want := range map[string]int{
+		"subscribed":         1,
+		"unsubscribed":       1,
+		"test.dlq":           6001,
+		"iot.dlq.parser":     10,
+		"iot.dlq.subscribed": 10,
+		"subscribed.dlq":     10,
+		"unread":             6001,
+	} {
 		var count int
 		if err = pool.QueryRow(ctx, `SELECT count(*) FROM event_bus_message WHERE topic=$1`, topic).Scan(&count); err != nil || count != want {
 			t.Fatalf("topic %s remaining=%d want=%d err=%v", topic, count, want, err)
 		}
+	}
+	var remainingAfter int64
+	if err = pool.QueryRow(ctx, compactRemainingSQL).Scan(&remainingAfter); err != nil || remainingAfter != 0 {
+		t.Fatalf("remaining after compaction=%d want=0 err=%v", remainingAfter, err)
 	}
 	if !strings.Contains(registry.Prometheus(), "postgres_bus_compaction_pending 0") {
 		t.Fatal("missing compaction backlog metric")
@@ -490,18 +533,6 @@ func TestPostgresBusCancelSubscriptionDrainsInFlightAndDedupesLag(t *testing.T) 
 	}
 }
 
-func TestPostgresBusCompactionSQLProtectsAllDLQTopics(t *testing.T) {
-	for name, sql := range map[string]string{
-		"subscribed":   compactSubscribedSQL,
-		"unsubscribed": compactUnsubscribedSQL,
-		"remaining":    compactRemainingSQL,
-	} {
-		if !strings.Contains(sql, "NOT LIKE 'iot.dlq.%'") || !strings.Contains(sql, "NOT LIKE '%.dlq'") {
-			t.Fatalf("%s compaction SQL missing DLQ guard: %s", name, sql)
-		}
-	}
-}
-
 func TestConsumerTrackerLifecycleAndDedup(t *testing.T) {
 	tr := newConsumerTracker()
 	id1 := tr.AddSubscription("topic-a", "g1")
@@ -537,12 +568,11 @@ func TestConsumerTrackerLifecycleAndDedup(t *testing.T) {
 }
 
 func TestSuperviseClearsErrorOnCancellation(t *testing.T) {
-	tr := newConsumerTracker()
+	bus := newBusWithStore(newMemoryBusStore())
+	bus.SetLogger(slog.New(slog.NewTextHandler(io.Discard, nil)))
 	ctx, cancel := context.WithCancel(context.Background())
 	attempts := 0
-	busSupervise(ctx, "t", "g", time.Second, func() *slog.Logger {
-		return slog.New(slog.NewTextHandler(io.Discard, nil))
-	}, "test", func() bool { return false }, tr, func() error {
+	bus.supervise(ctx, "t", "g", time.Second, func() error {
 		attempts++
 		cancel()
 		return errors.New("boom")
@@ -550,7 +580,7 @@ func TestSuperviseClearsErrorOnCancellation(t *testing.T) {
 	if attempts != 1 {
 		t.Fatalf("attempts=%d, want 1", attempts)
 	}
-	if err := tr.Error("g"); err != nil {
+	if err := bus.state.Error("g"); err != nil {
 		t.Fatalf("expected error cleared after supervise exit, got %v", err)
 	}
 }

@@ -3,6 +3,8 @@ package protocolworker
 import (
 	"strings"
 	"testing"
+
+	"iot-platform/internal/model"
 )
 
 func TestIngressResponseCannotConsumeOrAcknowledgeIncompleteFrames(t *testing.T) {
@@ -31,11 +33,11 @@ func TestIngressResponseCannotConsumeOrAcknowledgeIncompleteFrames(t *testing.T)
 
 func TestDeviceIdentityIsSafeAndStable(t *testing.T) {
 	for _, id := range []string{"", " device", "device ", "a/b", "a\\b", "a\x00b", "a\nb", strings.Repeat("a", 129)} {
-		if ValidDeviceID(id) {
+		if model.ValidProtocolDeviceID(id) {
 			t.Fatalf("accepted %q", id)
 		}
 	}
-	if !ValidDeviceID("tcp_dev_123456789012") {
+	if !model.ValidProtocolDeviceID("tcp_dev_123456789012") {
 		t.Fatal("valid address rejected")
 	}
 }

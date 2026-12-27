@@ -5,6 +5,7 @@ import (
 	"errors"
 	"time"
 
+	"iot-platform/internal/auth"
 	"iot-platform/internal/model"
 	"iot-platform/internal/ports"
 )
@@ -19,9 +20,8 @@ type Deps struct {
 	TelemetryStats       ports.DeviceTelemetryStats
 	SignalOptions        DeviceSignalOptions
 	AI                   ports.AIClient
-	AIPlugins            ports.AIPluginRegistry
 	AIWorkflows          ports.AIWorkflowRuntime
-	MCPTokens            ports.MCPTokenIssuer
+	MCPTokens            *auth.Manager
 	BusinessRunTimeout   time.Duration
 	ChatRunTimeout       time.Duration
 	KB                   ports.KnowledgeBase
@@ -45,7 +45,7 @@ func (e *Engine) Install(d Deps) error {
 	e.Metrics = d.Metrics
 	e.AIRuns, e.AIConversations = d.AIRuns, d.AIConversations
 	e.DeviceSignals, e.TelemetryStats, e.SignalOptions = d.DeviceSignals, d.TelemetryStats, d.SignalOptions
-	e.AI, e.AIPlugins, e.AIWorkflows = d.AI, d.AIPlugins, d.AIWorkflows
+	e.AI, e.AIWorkflows = d.AI, d.AIWorkflows
 	e.MCPTokens = d.MCPTokens
 	e.BusinessRunTimeout, e.ChatRunTimeout = d.BusinessRunTimeout, d.ChatRunTimeout
 	e.KB, e.KnowledgeReindex = d.KB, d.KnowledgeReindex

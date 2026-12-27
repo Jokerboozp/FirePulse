@@ -18,11 +18,11 @@ while (( $# )); do
   shift
 done
 if [[ -f "$dump.sha256" ]]; then
-  actual=$(digest "$dump")
+  actual=$(deployment_hash "$dump")
   [[ "$actual" == "$(head -n 1 "$dump.sha256")" ]] || { echo "数据库备份校验失败" >&2; exit 1; }
   files=$(sed -n '2p' "$dump.sha256")
   if [[ -n "$files" ]]; then
-    [[ -f "$dump.files.tar" && "$files" == "$(digest "$dump.files.tar")" ]] || { echo "文件卷校验失败" >&2; exit 1; }
+    [[ -f "$dump.files.tar" && "$files" == "$(deployment_hash "$dump.files.tar")" ]] || { echo "文件卷校验失败" >&2; exit 1; }
     tar -tf "$dump.files.tar" >/dev/null
   fi
 else

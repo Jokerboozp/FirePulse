@@ -18,7 +18,7 @@ function stored() {
   }
 }
 
-export const themeMode = ref(stored())
+const themeMode = ref(stored())
 export const isDark = computed(() => themeMode.value === 'dark' || (themeMode.value === 'system' && systemDark.value))
 
 function apply() {

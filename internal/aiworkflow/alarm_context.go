@@ -424,8 +424,8 @@ func alarmSummary(a model.Alarm, details bool) map[string]any {
 // alarmsNearby lists alarms of other devices on the same floor (or building)
 // within two hours before the alarm, newest first.
 func (e *Service) alarmsNearby(ctx context.Context, alarm model.Alarm) map[string]any {
-	locator, ok := e.engine.Locator.(ports.NearbyDeviceLocator)
-	if !ok {
+	locator := e.engine.Locator
+	if locator == nil {
 		return nil
 	}
 	devices := locator.DevicesNear(ctx, alarm.TenantID, *alarm.Location, alarm.DeviceID)
@@ -464,26 +464,23 @@ var errAlarmScanLimit = errors.New("alarm scan limit")
 func (e *Service) alarmDispositionHistory(ctx context.Context, alarm model.Alarm) map[string]any {
 	since := time.UnixMilli(alarm.LastTriggeredAt).Add(-alarmContextHistoryWindow).UnixMilli()
 	results := map[string]int{}
-	total, verified, scanned := 0, 0, 0
-	err := e.engine.Repo.EachAlarm(ctx, ports.AlarmFilter{TenantID: alarm.TenantID, DeviceID: alarm.DeviceID, Start: since, End: alarm.LastTriggeredAt, Summary: true}, func(a model.Alarm) error {
-		if scanned++; scanned > alarmContextHistoryScan {
-			return errAlarmScanLimit
-		}
-		if a.ID == alarm.ID || a.AlarmType != alarm.AlarmType {
-			return nil
+	total, verified := 0, 0
+	truncated, err := scanAlarmWindow(ctx, e.engine.Repo, ports.AlarmFilter{TenantID: alarm.TenantID, DeviceID: alarm.DeviceID, Start: since, End: alarm.LastTriggeredAt}, alarm.ID, alarmContextHistoryScan, func(a model.Alarm) bool {
+		if a.AlarmType != alarm.AlarmType {
+			return true
 		}
 		total++
 		if a.Disposition != nil && a.Disposition.Result != "" {
 			verified++
 			results[a.Disposition.Result]++
 		}
-		return nil
+		return true
 	})
-	if err != nil && !errors.Is(err, errAlarmScanLimit) {
+	if err != nil {
 		return nil
 	}
 	out := map[string]any{"windowDays": int(alarmContextHistoryWindow.Hours() / 24), "sameTypeAlarms": total, "verified": verified, "byResult": results}
-	if errors.Is(err, errAlarmScanLimit) {
+	if truncated {
 		out["partial"] = fmt.Sprintf("仅统计最近 %d 条告警", alarmContextHistoryScan)
 	}
 	return out

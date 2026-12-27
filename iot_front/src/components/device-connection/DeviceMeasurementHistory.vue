@@ -150,7 +150,10 @@ function onChartMove(event) {
   const svg = event.currentTarget
   const rect = svg.getBoundingClientRect()
   if (!rect.width) return
-  const svgX = ((event.clientX - rect.left) / rect.width) * CHART.width
+  const scale = rect.height ? Math.min(rect.width / CHART.width, rect.height / CHART.height) : rect.width / CHART.width
+  if (!scale) return
+  const offsetX = (rect.width - CHART.width * scale) / 2
+  const svgX = (event.clientX - rect.left - offsetX) / scale
   let best = 0
   let bestDist = Infinity
   for (let i = 0; i < series.value.nodes.length; i++) {
@@ -263,7 +266,6 @@ function onChartLeave() {
         :current-page="page"
         :total="total"
         :page-size="pageSize"
-        layout="prev, pager, next"
         @current-change="load"
       />
     </template>

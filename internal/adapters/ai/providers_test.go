@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"iot-platform/internal/adapters/ai/endpoint"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -196,14 +197,14 @@ func TestRuntimeAllowsInitialDeepSeekWithoutKeyButRejectsActivation(t *testing.T
 }
 
 func TestSetLocalHostsConcurrentWithNewOpenAICompatible(t *testing.T) {
-	defer SetLocalHosts(getLocalHosts())
+	defer endpoint.SetLocalHosts(endpoint.LocalHosts())
 	var wg sync.WaitGroup
 	for i := 0; i < 4; i++ {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
 			for range 50 {
-				SetLocalHosts("embedding,reranker,model.internal")
+				endpoint.SetLocalHosts("embedding,reranker,model.internal")
 				_, _ = NewOpenAICompatible("custom", "Custom", "http://model.internal:8000/v1", "m", "")
 			}
 		}()

@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"iot-platform/internal/idgen"
 	"iot-platform/internal/model"
 	"iot-platform/internal/ports"
 )
@@ -98,7 +99,7 @@ func (e *Engine) StartReplay(ctx context.Context, req model.ReplayRequest) (mode
 	if req.RatePerSecond > MaxReplayRatePerSecond {
 		return req, fmt.Errorf("ratePerSecond must not exceed %d", MaxReplayRatePerSecond)
 	}
-	req.ID = id("replay")
+	req.ID = idgen.Prefixed("replay")
 	req.Status = "PENDING"
 	req.Owner = e.Identity()
 	req.CreatedAt = e.Clock.Now().UnixMilli()
@@ -220,7 +221,9 @@ func (e *Engine) runReplay(ctx context.Context, req model.ReplayRequest) {
 				req.Status = "CANCELLED"
 				break
 			}
-			e.Log.Error("list replay archive indexes", "replayId", req.ID, "error", err)
+			if e.Log != nil {
+				e.Log.Error("list replay archive indexes", "replayId", req.ID, "error", err)
+			}
 			req.Status = "FAILED"
 			req.Failed++
 			break
@@ -237,6 +240,10 @@ func (e *Engine) runReplay(ctx context.Context, req model.ReplayRequest) {
 				rawIDs[i] = item.MessageID
 			}
 			prevByRaw, prevBatchErr = e.Repo.GetStandardMessagesByRawIDs(ctx, req.TenantID, rawIDs)
+			if prevBatchErr != nil && ctx.Err() != nil {
+				req.Status = "CANCELLED"
+				break
+			}
 		}
 		cancelled := false
 		for _, idx := range indexes {
@@ -278,7 +285,9 @@ func (e *Engine) runReplay(ctx context.Context, req model.ReplayRequest) {
 					cancelled = true
 					break
 				}
-				e.Log.Error("read replay archive", "replayId", req.ID, "messageId", idx.MessageID, "bucket", idx.ObjectBucket, "key", idx.ObjectKey, "error", err)
+				if e.Log != nil {
+					e.Log.Error("read replay archive", "replayId", req.ID, "messageId", idx.MessageID, "bucket", idx.ObjectBucket, "key", idx.ObjectKey, "error", err)
+				}
 				req.Failed++
 				continue
 			}
@@ -290,7 +299,7 @@ func (e *Engine) runReplay(ctx context.Context, req model.ReplayRequest) {
 					cancelled = true
 					break
 				}
-				raw, _, err = e.prepareReplayRaw(ctx, raw, req.ParserVersion)
+				raw, _, _, err = e.prepareReplayRaw(ctx, raw, req.ParserVersion)
 				if err == nil && hasReset {
 					err = rawResetter.ResetStandardMessagesByRaw(ctx, raw.TenantID, raw.MessageID)
 				}
@@ -306,12 +315,20 @@ func (e *Engine) runReplay(ctx context.Context, req model.ReplayRequest) {
 			case "DIFF":
 				var current *model.StandardMessage
 				current, err = e.parseReplay(ctx, raw, req.ParserVersion)
+				if err != nil && ctx.Err() != nil {
+					cancelled = true
+					break
+				}
 				diff := model.ReplayDiff{RawMessageID: raw.MessageID, Current: current}
 				if err == nil {
 					var previous model.StandardMessage
 					var previousErr error
 					if prevBatchErr != nil {
 						previous, previousErr = e.Repo.GetStandardMessageByRaw(ctx, req.TenantID, raw.MessageID)
+						if previousErr != nil && ctx.Err() != nil {
+							cancelled = true
+							break
+						}
 					} else if prev, ok := prevByRaw[raw.MessageID]; ok {
 						previous = prev
 					} else {
@@ -340,11 +357,14 @@ func (e *Engine) runReplay(ctx context.Context, req model.ReplayRequest) {
 					req.Diffs = append(req.Diffs, diff)
 				}
 			}
-			if cancelled {
+			if cancelled || (err != nil && ctx.Err() != nil) {
+				cancelled = true
 				break
 			}
 			if err != nil {
-				e.Log.Error("process replay message", "replayId", req.ID, "messageId", idx.MessageID, "mode", req.Mode, "error", err)
+				if e.Log != nil {
+					e.Log.Error("process replay message", "replayId", req.ID, "messageId", idx.MessageID, "mode", req.Mode, "error", err)
+				}
 				req.Failed++
 			} else {
 				req.Processed++
@@ -392,22 +412,33 @@ func (e *Engine) waitIngestResumed(ctx context.Context, checkCancel func() bool)
 }
 
 func (e *Engine) parseReplay(ctx context.Context, raw model.RawMessage, version string) (*model.StandardMessage, error) {
-	raw, release, err := e.prepareReplayRaw(ctx, raw, version)
+	raw, release, product, err := e.prepareReplayRaw(ctx, raw, version)
 	if err != nil {
 		return nil, err
 	}
 	if release != nil {
 		return e.Parsers.ParseVersionWithConfigContext(ctx, release.ParserType, "", release.Config, raw)
 	}
-	product, err := e.Repo.GetProduct(ctx, raw.TenantID, raw.ProductID)
-	if err == nil && product.ProtocolPackageID != "" {
+	if product == nil {
+		p, prodErr := e.Repo.GetProduct(ctx, raw.TenantID, raw.ProductID)
+		if prodErr != nil && !errors.Is(prodErr, model.ErrNotFound) {
+			return nil, prodErr
+		}
+		if prodErr == nil {
+			product = &p
+		}
+	}
+	if product != nil && product.ProtocolPackageID != "" {
 		pkg, pkgErr := e.Repo.GetProtocolPackage(ctx, raw.TenantID, product.ProtocolPackageID)
-		if pkgErr == nil {
+		if pkgErr != nil && !errors.Is(pkgErr, model.ErrNotFound) {
+			return nil, pkgErr
+		}
+		if pkgErr == nil && pkg.Status == "PUBLISHED" {
 			return e.Parsers.ParseVersionWithConfigContext(ctx, pkg.ParserType, raw.ParserVersion, pkg.Config, raw)
 		}
 	}
 	if version != "" {
-		return nil, fmt.Errorf("cannot select parser version %s without a product protocol package", version)
+		return nil, fmt.Errorf("cannot select parser version %s without a published product protocol package", version)
 	}
 	return e.Parsers.Parse(raw)
 }
@@ -415,11 +446,11 @@ func (e *Engine) parseReplay(ctx context.Context, raw model.RawMessage, version 
 // Both preview and reingest select the same immutable release. Only the
 // in-memory copy changes; archived bytes and the frame's protocolState remain
 // untouched. Without an override, keep the archived point-table snapshot.
-func (e *Engine) prepareReplayRaw(ctx context.Context, raw model.RawMessage, version string) (model.RawMessage, *model.ProtocolRelease, error) {
+func (e *Engine) prepareReplayRaw(ctx context.Context, raw model.RawMessage, version string) (model.RawMessage, *model.ProtocolRelease, *model.Product, error) {
 	if raw.ProtocolID == "" || raw.ProtocolVersion == "" {
 		binding, err := e.Repo.GetProductProtocolBinding(ctx, raw.TenantID, raw.ProductID)
 		if err != nil && !errors.Is(err, model.ErrNotFound) {
-			return raw, nil, err
+			return raw, nil, nil, err
 		}
 		if err == nil {
 			if raw.ProtocolID == "" {
@@ -439,23 +470,27 @@ func (e *Engine) prepareReplayRaw(ctx context.Context, raw model.RawMessage, ver
 	if raw.ProtocolID != "" && raw.ProtocolVersion != "" {
 		release, err := e.Repo.GetProtocolRelease(ctx, raw.TenantID, raw.ProtocolID, raw.ProtocolVersion)
 		if err != nil {
-			return raw, nil, err
+			return raw, nil, nil, err
 		}
 		if release.Status == "REVOKED" {
-			return raw, nil, fmt.Errorf("protocol release %s@%s is revoked", raw.ProtocolID, raw.ProtocolVersion)
+			return raw, nil, nil, fmt.Errorf("protocol release %s@%s is revoked", raw.ProtocolID, raw.ProtocolVersion)
 		}
 		if version != "" || raw.PointTableVersion == "" {
 			raw.PointTableVersion = release.PointTableVersion
 		}
-		return raw, &release, nil
+		return raw, &release, nil, nil
 	}
 	if version != "" {
 		product, err := e.Repo.GetProduct(ctx, raw.TenantID, raw.ProductID)
-		if err != nil || product.ProtocolPackageID == "" {
-			return raw, nil, fmt.Errorf("cannot select parser version %s without a product protocol package", version)
+		if err != nil && !errors.Is(err, model.ErrNotFound) {
+			return raw, nil, nil, err
 		}
+		if err != nil || product.ProtocolPackageID == "" {
+			return raw, nil, nil, fmt.Errorf("cannot select parser version %s without a product protocol package", version)
+		}
+		return raw, nil, &product, nil
 	}
-	return raw, nil, nil
+	return raw, nil, nil, nil
 }
 func equivalentMessage(a, b model.StandardMessage) bool {
 	return a.MessageType == b.MessageType && equivalentMap(a.Properties, b.Properties) && equivalentMap(a.Event, b.Event) && equivalentTags(a.Tags, b.Tags)

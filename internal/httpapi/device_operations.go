@@ -16,8 +16,8 @@ func (s *Server) SetDeviceOperations(publish func(context.Context, string, []byt
 	s.onboarding.RevokeUsername = revoke
 }
 
-// SetRateLimiter shares device, open API and login budgets across replicas.
-func (s *Server) SetRateLimiter(l ratelimit.Limiter) {
+// SetRateLimiter shares device, open API and login budgets within the process.
+func (s *Server) SetRateLimiter(l *ratelimit.Local) {
 	if s.onboarding != nil {
 		s.onboarding.Limiter = l
 	}
@@ -81,7 +81,7 @@ func (s *Server) listDeviceCommands(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	for i := range items {
-		items[i] = items[i].ObservedOutcome(time.Now().UnixMilli()).Public()
+		items[i] = items[i].ObservedOutcome(time.Now().UnixMilli())
 	}
 	write(w, 200, map[string]any{"items": items, "total": total})
 }
@@ -100,7 +100,7 @@ func (s *Server) sendDeviceCommand(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.audit(r, "device.command", "device", v.DeviceID, map[string]any{"commandId": v.ID, "status": v.Status})
-	write(w, 202, v.Public())
+	write(w, 202, v)
 }
 
 // deviceSignals lists a device's current health signals.

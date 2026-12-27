@@ -8,6 +8,7 @@ import (
 	"iot-platform/internal/devicescope"
 	"log/slog"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -48,19 +49,6 @@ func taskHTTPFixture(t *testing.T) (*Server, *memory.Repository, func(string, st
 	if err = repo.SaveProduct(ctx, model.Product{TenantID: "user-tenant", ID: "product", Name: "模板", Status: "ENABLED", ProtocolPackageID: onboarding.StandardPackageID, Transport: "HTTP"}); err != nil {
 		t.Fatal(err)
 	}
-	fp, err := api.onboarding.TemplateFingerprint(ctx, "user-tenant", "product")
-	if err != nil {
-		t.Fatal(err)
-	}
-	rec, prep, err := api.onboarding.TemplateRecord(ctx, "user-tenant", "product")
-	if err != nil {
-		t.Fatal(err)
-	}
-	prep.Fingerprint, prep.Status = fp, "READY"
-	prep.Verification = &model.DeviceVerification{Status: "VERIFIED", Fingerprint: fp}
-	if _, err = api.onboarding.SaveTemplateRecord(ctx, rec, prep); err != nil {
-		t.Fatal(err)
-	}
 	call := func(user, method, path string, body any) *httptest.ResponseRecorder {
 		var encoded []byte
 		if body != nil {
@@ -91,7 +79,10 @@ func TestOnboardingTaskHTTPIsolationAndLivePermissions(t *testing.T) {
 	if w = call("bob", "GET", "/api/v1/onboarding/drafts", nil); w.Code != 200 || !strings.Contains(w.Body.String(), `"total":0`) {
 		t.Fatal(w.Code, w.Body.String())
 	}
-	q := onboarding.BatchRequest{ID: "batch", ProductID: "product", Connection: onboarding.EnrollConnection{Mode: onboarding.ModeStandard, Transport: "HTTP"}, Rows: []onboarding.BatchInputRow{{Device: onboarding.EnrollDevice{ID: "batch-device", Name: "批量设备"}}}}
+	q := onboarding.BatchRequest{ID: "batch", ProductID: "product", Connection: onboarding.EnrollConnection{Mode: onboarding.ModeStandard, Transport: "HTTP"}, Rows: []onboarding.BatchInputRow{
+		{Device: onboarding.EnrollDevice{ID: "batch-device", Name: "批量设备"}},
+		{Device: onboarding.EnrollDevice{ID: "second-device", Name: "第二台设备"}},
+	}}
 	w = call("alice", "POST", "/api/v1/onboarding/batches/preflight", q)
 	if w.Code != 200 {
 		t.Fatal(w.Code, w.Body.String())
@@ -102,6 +93,13 @@ func TestOnboardingTaskHTTPIsolationAndLivePermissions(t *testing.T) {
 	w = call("alice", "POST", "/api/v1/onboarding/batches", q)
 	if w.Code != 202 {
 		t.Fatal(w.Code, w.Body.String())
+	}
+	for page, id := range []string{"batch-device", "second-device"} {
+		w = call("alice", "GET", "/api/v1/onboarding/batches/batch?pageSize=1&page="+strconv.Itoa(page+1), nil)
+		var result struct{ Rows []onboarding.BatchPublicRow }
+		if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &result) != nil || len(result.Rows) != 1 || !strings.Contains(w.Body.String(), id) {
+			t.Fatalf("unexpected batch page %d: %s", page+1, w.Body.String())
+		}
 	}
 	// Managed tenants outside AdminTenants are in the durable global queue.
 	jobs, err := repo.ListPendingOnboardingRecords(ctx, onboarding.BatchKind, 20)

@@ -1,7 +1,7 @@
 <script setup>
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { api, apiAll, parseJSON, pretty } from '../api'
-import { transportLabel } from '../presentation'
+import { statusLabel, transportLabel } from '../presentation'
 import { messageTypeLabel } from '../labels'
 import { can } from '../permissions'
 
@@ -48,7 +48,6 @@ let disposed = false,
   controller,
   rawController,
   rawGeneration = 0,
-  contextLoaded = false,
   applyingRaw = false
 const releases = computed(() =>
   protocols.value.flatMap(item =>
@@ -144,8 +143,7 @@ onBeforeUnmount(() => {
 })
 onMounted(async () => {
   await load()
-  if (!disposed && rawMessageId.value && !contextLoaded) {
-    contextLoaded = true
+  if (!disposed && rawMessageId.value) {
     await loadRaw()
   }
 })
@@ -289,7 +287,7 @@ async function preview() {
 </script>
 
 <template>
-  <ui-card shadow="never" class="protocol-preview-panel">
+  <ui-card class="protocol-preview-panel">
     <template #header
       ><div class="section-toolbar">
         <strong>协议样本工作台</strong><ui-button size="small" :loading="loading" @click="load">刷新列表</ui-button>

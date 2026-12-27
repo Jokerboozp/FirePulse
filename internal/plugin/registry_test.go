@@ -97,4 +97,13 @@ func TestRegistryToggleModesAndCapabilities(t *testing.T) {
 	if slices.Contains(caps.EnabledMenus, "notifications") || slices.Contains(caps.EnabledMenus, "knowledge") {
 		t.Fatalf("non-allowlisted menus leaked: %v", caps.EnabledMenus)
 	}
+
+	var nilReg *Registry
+	nilCaps := nilReg.Capabilities()
+	if nilCaps.Modules == nil || nilCaps.EnabledMenus == nil || nilCaps.DiagnosisProviders == nil || nilCaps.InspectionCheckers == nil {
+		t.Fatalf("nil Registry.Capabilities returned nil slices: %+v", nilCaps)
+	}
+	if len(nilCaps.Modules) != 0 || len(nilCaps.EnabledMenus) != 0 {
+		t.Fatalf("nil Registry.Capabilities should be empty: %+v", nilCaps)
+	}
 }

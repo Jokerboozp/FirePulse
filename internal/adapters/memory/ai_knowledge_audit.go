@@ -224,9 +224,6 @@ func (r *Repository) SaveReplay(_ context.Context, v model.ReplayRequest) error 
 	r.replays[v.ID] = clone(v)
 	return nil
 }
-func (r *Repository) UpdateReplay(ctx context.Context, v model.ReplayRequest) error {
-	return r.SaveReplay(ctx, v)
-}
 func (r *Repository) ReserveReplay(_ context.Context, req model.ReplayRequest, maxPerTenant, maxTotal int, now, staleBefore int64) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -506,40 +503,6 @@ func (r *Repository) MarkRawParseResult(_ context.Context, tenant, id string, _,
 	return nil
 }
 
-// UpdateDeviceAccessStatus never writes back a stale configuration snapshot.
-func (r *Repository) UpdateDeviceAccessStatus(_ context.Context, expected model.DeviceAccessProfile, status, message string, at int64) (bool, error) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	k := key(expected.TenantID, expected.ID)
-	current, ok := r.accessProfiles[k]
-	if !ok || current.Configuration() != expected.Configuration() {
-		return false, nil
-	}
-	current.RuntimeStatus, current.LastError = status, message
-	if status == "ONLINE" || (status == "LISTENING" && at > 0) {
-		current.LastSuccessAt = at
-	} else if status == "ERROR" {
-		current.LastErrorAt = at
-	}
-	r.accessProfiles[k] = current
-	return true, nil
-}
-
-func (r *Repository) ListDeviceStatesForDevicesPage(ctx context.Context, tenant string, ids []string, limit, offset int) ([]model.DeviceState, int, error) {
-	rows, err := r.ListDeviceStates(ctx, tenant)
-	allowed := map[string]bool{}
-	for _, id := range ids {
-		allowed[id] = true
-	}
-	out := []model.DeviceState{}
-	for _, v := range rows {
-		if ids == nil || allowed[v.DeviceID] {
-			out = append(out, v)
-		}
-	}
-	return page(out, offset, limit), len(out), err
-}
-
 func (r *Repository) LoadDeviceStateWithAlarms(ctx context.Context, tenant, device string) (model.DeviceState, bool, error) {
 	open, err := r.HasOpenAlarm(ctx, tenant, device)
 	if err != nil {
@@ -600,6 +563,9 @@ func (r *Repository) EnqueueObjectCleanup(_ context.Context, bucket, key string)
 }
 
 func (r *Repository) PendingObjectCleanups(_ context.Context, limit int) ([]model.ObjectRef, error) {
+	if limit <= 0 {
+		return nil, nil
+	}
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	return slices.Clone(r.objectCleanups[:min(limit, len(r.objectCleanups))]), nil

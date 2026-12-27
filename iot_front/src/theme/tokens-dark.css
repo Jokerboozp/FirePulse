@@ -4,20 +4,10 @@
 :root[data-theme='dark'] {
   color-scheme: dark;
 
-  --gray-0: #1e293b;
-  --gray-25: #172033;
   --gray-50: #0f172a;
-  --gray-75: #151e2e;
-  --gray-100: #243247;
-  --gray-150: #2c3a4f;
-  --gray-200: #364761;
   --gray-300: #4b5f7d;
   --gray-400: #7c8ea8;
   --gray-500: #94a3b8;
-  --gray-600: #cbd5e1;
-  --gray-700: #e2e8f0;
-  --gray-800: #f1f5f9;
-  --gray-900: #f8fafc;
   --text-inverse: #ffffff;
 
   --bg: #0b1120;
@@ -56,7 +46,6 @@
   --primary-text: #93b4ff;
 
   --flame: #fb923c;
-  --flame-soft: rgba(249, 115, 22, 0.16);
   --flame-border: rgba(251, 146, 60, 0.42);
   --flame-text: #fdba74;
 
@@ -90,16 +79,8 @@
   --offline-border: rgba(148, 163, 184, 0.36);
   --neutral-dot: #94a3b8;
 
-  --chart-1: #5b82ff;
-  --chart-2: #22c55e;
-  --chart-3: #facc15;
-  --chart-4: #f87171;
   --chart-5: #38bdf8;
-  --chart-6: #a78bfa;
-  --chart-7: #2dd4bf;
   --chart-8: #94a3b8;
-  --chart-9: #f472b6;
-  --chart-10: #fb923c;
   --chart-grid: #293954;
   --chart-axis: #9eb0c9;
 

@@ -48,9 +48,6 @@ func newEventSnapshots() *eventSnapshots {
 	return &eventSnapshots{tenants: map[string]*eventSnapshot{}, now: time.Now, revisions: newEventRevisions()}
 }
 
-// get returns active alarms and device states using the supplied scoped repo.
-// One request per authorized view reloads an expired snapshot. The
-// returned slices are shared and must not be modified.
 // eventSnapshotStore reads the alarms and states of an event snapshot.
 type eventSnapshotStore interface {
 	ports.AlarmStore

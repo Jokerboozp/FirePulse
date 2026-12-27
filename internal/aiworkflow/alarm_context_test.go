@@ -15,7 +15,7 @@ import (
 )
 
 // alarmContextFixture places three devices on one floor and one in another
-// building, with a rule, verified history, cameras and a video event.
+// building, with a rule, neighbouring alarms and verified disposition history.
 func alarmContextFixture(t *testing.T) (*testEngine, model.Alarm) {
 	t.Helper()
 	e, repo, _ := newBusinessEngine(t, nil)
@@ -73,7 +73,7 @@ func alarmContextFixture(t *testing.T) (*testEngine, model.Alarm) {
 	return e, alarm
 }
 
-func TestAlarmContextCoversTheSiteRuleHistoryAndCameras(t *testing.T) {
+func TestAlarmContextCoversSiteRuleAndHistory(t *testing.T) {
 	e, alarm := alarmContextFixture(t)
 	c := e.buildAlarmContext(context.Background(), alarm)
 	for _, name := range []string{"alarm", "device", "location", "siteAlarms", "rule", "dispositionHistory", "similarAlarms"} {

@@ -188,6 +188,18 @@ function relatedAlarmsFor(items, kind, messageId, since) {
   })
 }
 
+const alarmPollDelays = [250, 500, 1000]
+async function loadRelatedAlarms(deviceId, kind, messageId, since, parsed) {
+  const shouldRetry = parsed && (kind === 'alarm' || kind === 'recovery')
+  const delays = shouldRetry ? alarmPollDelays : []
+  for (let attempt = 0; ; attempt += 1) {
+    const alarmData = await api(`/api/v1/alarms?deviceId=${encodeURIComponent(deviceId)}&limit=20`)
+    const matched = relatedAlarmsFor(alarmData.items, kind, messageId, since)
+    if (matched.length || attempt >= delays.length) return matched
+    await wait(delays[attempt])
+  }
+}
+
 async function sendTemplate(kind) {
   if (sending.value || loading.value) return
   if (!device.value) return UiMessage.warning('测试设备还没有准备好')
@@ -232,16 +244,17 @@ async function sendTemplate(kind) {
       alarms = [],
       note = ''
     try {
-      const [detail, alarmData] = await Promise.all([
-        loadRawDetail(messageId),
-        api(`/api/v1/alarms?deviceId=${encodeURIComponent(device.value.id)}&limit=20`)
-      ])
-      rawDetail = detail
-      alarms = relatedAlarmsFor(alarmData.items, kind, messageId, since)
+      rawDetail = await loadRawDetail(messageId)
     } catch (error) {
       note = error?.message || String(error)
     }
     const state = parseOutcome(rawDetail)
+    try {
+      alarms = await loadRelatedAlarms(device.value.id, kind, messageId, since, state === 'parsed')
+    } catch (error) {
+      const msg = error?.message || String(error)
+      note = note ? `${note}；${msg}` : msg
+    }
     const finished = {
       ...record,
       state,
@@ -277,7 +290,7 @@ function parseStateText(value) {
 }
 
 function resultDetail(value) {
-  return value?.rawDetail || value?.response || { error: value?.error || '暂无结果' }
+  return value?.rawDetail || value?.response
 }
 
 onMounted(() => {
@@ -324,7 +337,7 @@ onMounted(() => {
 
     <div v-if="device" class="test-device-layout">
       <section class="test-device-workbench">
-        <ui-card shadow="never" class="surface-card">
+        <ui-card class="surface-card">
           <template #header>
             <div class="card-header">
               <strong>测试设备 · {{ device.name }}</strong>
@@ -349,7 +362,7 @@ onMounted(() => {
           </div>
         </ui-card>
 
-        <ui-card shadow="never" class="surface-card template-card">
+        <ui-card class="surface-card template-card">
           <template #header>
             <div class="card-header">
               <div>
@@ -391,7 +404,7 @@ onMounted(() => {
       </section>
 
       <aside class="test-device-side">
-        <ui-card shadow="never" class="surface-card quick-send-card">
+        <ui-card class="surface-card quick-send-card">
           <template #header
             ><div class="card-header">
               <strong>快捷发送</strong><small>一键验证典型链路</small>
@@ -437,11 +450,11 @@ onMounted(() => {
           </div>
         </ui-card>
 
-        <ui-card shadow="never" class="surface-card">
+        <ui-card class="surface-card">
           <template #header
             ><div class="card-header"><strong>最近发送</strong><small>本次打开页面的记录</small></div></template
           >
-          <ui-empty v-if="!history.length" description="还没有发送记录" :image-size="58" />
+          <ui-empty v-if="!history.length" description="还没有发送记录" />
           <div v-for="item in history" :key="item.id" class="send-history-item">
             <div>
               <strong>{{ templateNames[item.kind] }}</strong
@@ -451,13 +464,13 @@ onMounted(() => {
           </div>
         </ui-card>
 
-        <ui-card v-if="result" shadow="never" class="surface-card result-card">
+        <ui-card v-if="result" class="surface-card result-card">
           <template #header
             ><div class="card-header">
               <strong>最近一次结果</strong><ui-tag v-if="result.kind" effect="plain" round>{{ templateNames[result.kind] }}</ui-tag>
             </div></template
           >
-          <ui-alert v-if="result.error" title="发送失败" :description="result.error" type="error" :closable="false" show-icon />
+          <ui-alert v-if="result.error" title="发送失败" :description="result.error" type="error" :closable="false" />
           <template v-else>
             <ui-descriptions :column="1" border>
               <ui-descriptions-item label="消息编号"
@@ -488,7 +501,7 @@ onMounted(() => {
       </aside>
     </div>
 
-    <ui-card v-else v-loading="loading" shadow="never" class="surface-card loading-card"
+    <ui-card v-else v-loading="loading" class="surface-card loading-card"
       ><ui-empty :description="loading ? '正在准备当前租户的测试设备…' : '尚未准备模拟资源，点击“准备测试设备”后开始平台标准协议调试。'"
     /></ui-card>
   </div>

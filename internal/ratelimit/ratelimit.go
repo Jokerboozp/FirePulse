@@ -2,20 +2,9 @@
 package ratelimit
 
 import (
-	"context"
 	"sync"
 	"time"
 )
-
-// Limiter is a fixed-window counter keyed by budget name.
-type Limiter interface {
-	// Allow consumes one unit of key's budget of limit per window.
-	Allow(ctx context.Context, key string, limit int, window time.Duration) (bool, error)
-	// Hits reports the units used in key's current window and when it resets.
-	Hits(ctx context.Context, key string, window time.Duration) (int, time.Duration, error)
-	// Reset clears key's current window.
-	Reset(ctx context.Context, key string, window time.Duration) error
-}
 
 // tableLimit bounds tracked keys; expired windows are swept first.
 const tableLimit = 100000
@@ -44,13 +33,13 @@ func (l *Local) current(key string, d time.Duration, now time.Time) window {
 	return w
 }
 
-func (l *Local) Allow(_ context.Context, key string, limit int, d time.Duration) (bool, error) {
+func (l *Local) Allow(key string, limit int, d time.Duration) bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	now := l.Now()
 	w := l.current(key, d, now)
 	if w.count >= limit {
-		return false, nil
+		return false
 	}
 	if _, tracked := l.keys[key]; !tracked && len(l.keys) >= tableLimit {
 		if now.Sub(l.lastSweep) >= time.Second {
@@ -63,25 +52,25 @@ func (l *Local) Allow(_ context.Context, key string, limit int, d time.Duration)
 			l.lastSweep = now
 		}
 		if len(l.keys) >= tableLimit {
-			return false, nil
+			return false
 		}
 	}
 	w.count++
 	l.keys[key] = w
-	return true, nil
+	return true
 }
 
-func (l *Local) Hits(_ context.Context, key string, d time.Duration) (int, time.Duration, error) {
+func (l *Local) Hits(key string, d time.Duration) (int, time.Duration) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	now := l.Now()
 	w := l.current(key, d, now)
-	return w.count, w.start.Add(d).Sub(now), nil
+	return w.count, w.start.Add(d).Sub(now)
 }
 
-func (l *Local) Reset(_ context.Context, key string, _ time.Duration) error {
+func (l *Local) Reset(key string) {
 	l.mu.Lock()
 	delete(l.keys, key)
 	l.mu.Unlock()
-	return nil
+
 }

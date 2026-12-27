@@ -4,6 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strconv"
+	"strings"
+
 	"iot-platform/internal/model"
 )
 
@@ -28,10 +31,11 @@ func (r *Repository) SaveOnboarding(ctx context.Context, b model.OnboardingBundl
 		if err = exec(`INSERT INTO iot_product(tenant_id,id,status,protocol_package_id,body) VALUES($1,$2,$3,$4,$5)`, p.TenantID, p.ID, p.Status, p.ProtocolPackageID, body(p)); err != nil {
 			return err
 		}
-		v := b.Release
-		pkg := model.ProtocolPackage{TenantID: v.TenantID, ID: p.ProtocolPackageID, Name: v.ProtocolID, Version: v.Version, Protocol: v.ProtocolID, Transport: v.Transport, PayloadFormat: v.PayloadFormat, ParserType: v.ParserType, Status: v.Status, Config: v.Config, CreatedAt: v.CreatedAt, UpdatedAt: v.CreatedAt}
-		if err = exec(`INSERT INTO protocol_package(tenant_id,id,status,parser_type,body) VALUES($1,$2,$3,$4,$5) ON CONFLICT DO NOTHING`, pkg.TenantID, pkg.ID, pkg.Status, pkg.ParserType, body(pkg)); err != nil {
-			return err
+		if v := b.Release; v != nil {
+			pkg := model.ProtocolPackage{TenantID: v.TenantID, ID: p.ProtocolPackageID, Name: v.ProtocolID, Version: v.Version, Protocol: v.ProtocolID, Transport: v.Transport, PayloadFormat: v.PayloadFormat, ParserType: v.ParserType, Status: v.Status, Config: v.Config, CreatedAt: v.CreatedAt, UpdatedAt: v.CreatedAt}
+			if err = exec(`INSERT INTO protocol_package(tenant_id,id,status,parser_type,body) VALUES($1,$2,$3,$4,$5) ON CONFLICT DO NOTHING`, pkg.TenantID, pkg.ID, pkg.Status, pkg.ParserType, body(pkg)); err != nil {
+				return err
+			}
 		}
 	}
 	// A shared lock keeps the product from being disabled until commit without
@@ -90,7 +94,16 @@ func (r *Repository) SaveOnboarding(ctx context.Context, b model.OnboardingBundl
 		}
 		if v.ConnectionMode != "dial" && v.Mode == "listener" && !b.ReuseProfile {
 			var used bool
-			if err = tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM device_access_profile WHERE enabled AND COALESCE(body->>'connectionMode','')!='dial' AND body->>'mode'='listener' AND body->>'network'=$1 AND (body->>'port')::int=$2)`, v.Network, v.Port).Scan(&used); err != nil {
+			if err = tx.QueryRow(ctx, `SELECT EXISTS(
+				SELECT 1 FROM device_access_profile
+				WHERE enabled AND COALESCE(body->>'connectionMode','')!='dial' AND body->>'mode'='listener'
+				  AND LOWER(COALESCE(body->>'network',''))=$1 AND body->>'port'=$2
+				UNION ALL
+				SELECT 1 FROM iot_product
+				WHERE status='ENABLED' AND body->'listener'->>'enabled'='true'
+				  AND LOWER(COALESCE(NULLIF(BTRIM(body->'listener'->>'network'),''), CASE WHEN UPPER(COALESCE(body->>'transport',''))='UDP' THEN 'udp' ELSE 'tcp' END))=$1
+				  AND body->'listener'->>'port'=$2
+			)`, strings.ToLower(strings.TrimSpace(v.Network)), strconv.Itoa(v.Port)).Scan(&used); err != nil {
 				return err
 			}
 			if used {

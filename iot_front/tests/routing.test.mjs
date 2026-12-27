@@ -127,7 +127,6 @@ test('list filters persist in the address and per-user session storage', async (
     usePageState('opsMetrics', { range })
     assert.deepEqual({ ...range.value }, { from: 'now-6h', to: 'now' })
 
-    // 刷新改写地址时保留页面状态参数。
   } finally {
     delete globalThis.window
     delete globalThis.sessionStorage

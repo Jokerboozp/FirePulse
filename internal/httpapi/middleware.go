@@ -52,14 +52,14 @@ func (s *Server) authorize(role string) routerHandler {
 		}
 		allowed := claimsValue.Role == "admin" || claimsValue.Role == role || role == "viewer" && (claimsValue.Role == "operator" || claimsValue.Role == "viewer")
 		if claimsValue.TokenUse == "user" {
-			user, permissions, err := s.managedIdentity(c.Request.Context(), claimsValue)
+			user, permissions, access, err := s.managedIdentity(c.Request.Context(), claimsValue)
 			if err != nil {
 				ginProblem(c, 401, "账户已停用或会话已失效，请重新登录")
 				c.Abort()
 				return
 			}
 			allowed = allowsRoute(permissions, c.Request.Method, c.FullPath())
-			scope := s.scopeFor(user, permissions, claimsValue.TenantID)
+			scope := access.scopeFor(user, permissions, claimsValue.TenantID)
 			c.Request = c.Request.WithContext(devicescope.With(c.Request.Context(), scope))
 			c.Request = c.Request.WithContext(context.WithValue(c.Request.Context(), permissionsKey{}, permissions))
 			if allowed {
@@ -115,7 +115,7 @@ func (s *Server) authorizeWorkflowMCP() routerHandler {
 			}
 		}
 		if claimsValue.ManagedUser {
-			user, permissions, err := s.managedIdentity(c.Request.Context(), claimsValue)
+			user, permissions, access, err := s.managedIdentity(c.Request.Context(), claimsValue)
 			if err != nil {
 				ginProblem(c, http.StatusUnauthorized, "账户已停用或会话已失效，请重新登录")
 				c.Abort()
@@ -132,9 +132,8 @@ func (s *Server) authorizeWorkflowMCP() routerHandler {
 				c.Abort()
 				return
 			}
-			ctx := devicescope.With(c.Request.Context(), s.scopeFor(user, permissions, claimsValue.TenantID))
+			ctx := devicescope.With(c.Request.Context(), access.scopeFor(user, permissions, claimsValue.TenantID))
 			ctx = context.WithValue(ctx, permissionsKey{}, permissions)
-			claimsValue.Scopes = intersectScopes(claimsValue.Scopes, workflowScopes(ctx))
 			claimsValue.Permissions = permissionList(permissions)
 			c.Request = c.Request.WithContext(ctx)
 		}
@@ -212,8 +211,6 @@ func requestID() routerHandler {
 	}
 }
 
-func requestIDFrom(ctx context.Context) string { return logctx.RequestID(ctx) }
-
 func (s *Server) accessLog() routerHandler {
 	return func(c *routerContext) {
 		start := time.Now()
@@ -255,7 +252,7 @@ func (s *Server) recovery() routerHandler {
 			if recovered == http.ErrAbortHandler {
 				panic(recovered)
 			}
-			reference := requestIDFrom(c.Request.Context())
+			reference := logctx.RequestID(c.Request.Context())
 			if reference == "" {
 				reference = randomHex(6)
 			}

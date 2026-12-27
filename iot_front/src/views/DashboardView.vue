@@ -119,7 +119,7 @@ onBeforeUnmount(() => {
 
 <template>
   <div class="dashboard-page" :aria-busy="loading">
-    <ui-alert v-if="loadError" class="dashboard-error" :title="loadError" type="error" :closable="false" show-icon />
+    <ui-alert v-if="loadError" class="dashboard-error" :title="loadError" type="error" :closable="false" />
     <div class="dashboard-toolbar">
       <span>当前运行快照</span>
       <div>
@@ -160,17 +160,17 @@ onBeforeUnmount(() => {
         </div>
       </div>
       <div class="dashboard-primary">
-        <ui-card shadow="never" class="surface-card trend-card"
+        <ui-card class="surface-card trend-card"
           ><template #header
             ><div class="card-header">
               <strong>告警趋势</strong><span class="chart-meta">近 {{ stats.days || days }} 天</span>
             </div></template
           >
           <DashboardTrend v-if="data" :items="data.trend" /><ui-skeleton v-else :rows="5" :loading="loading" animated
-            ><ui-empty description="尚未获取趋势数据" :image-size="76"
+            ><ui-empty description="尚未获取趋势数据"
           /></ui-skeleton>
         </ui-card>
-        <ui-card shadow="never" class="surface-card recent-alarms"
+        <ui-card class="surface-card recent-alarms"
           ><template #header
             ><div class="card-header">
               <strong>最新活动告警</strong
@@ -181,7 +181,6 @@ onBeforeUnmount(() => {
           <ui-empty
             v-if="!alarms.length"
             :description="data ? '暂无活动告警' : loading ? '正在读取告警' : '尚未获取告警数据'"
-            :image-size="65"
           />
           <div v-else class="alarm-list" tabindex="0" role="region" aria-label="最新活动告警列表">
             <article v-for="alarm in alarms" :key="alarm.alarmId" class="alarm-row">
@@ -209,7 +208,7 @@ onBeforeUnmount(() => {
         </ui-card>
       </div>
       <div class="dashboard-grid">
-        <ui-card shadow="never" class="surface-card level-card"
+        <ui-card class="surface-card level-card"
           ><template #header
             ><div class="card-header">
               <strong>活动告警等级</strong
@@ -228,9 +227,9 @@ onBeforeUnmount(() => {
               <div class="bar-track"><i :style="{ width: `${(item.count / stats.activeAlarms) * 100}%`, background: item.color }" /></div>
             </div>
           </div>
-          <ui-empty v-else :description="data ? '暂无活动告警' : loading ? '正在读取告警' : '尚未获取告警数据'" :image-size="65" />
+          <ui-empty v-else :description="data ? '暂无活动告警' : loading ? '正在读取告警' : '尚未获取告警数据'" />
         </ui-card>
-        <ui-card v-for="chart in alarmDistributions" :key="chart.key" shadow="never" class="surface-card insight-card">
+        <ui-card v-for="chart in alarmDistributions" :key="chart.key" class="surface-card insight-card">
           <template #header
             ><div class="card-header">
               <strong>{{ chart.title }}</strong
@@ -258,7 +257,7 @@ onBeforeUnmount(() => {
         <span class="chart-meta">当前快照</span>
       </div>
       <div class="dashboard-grid">
-        <ui-card shadow="never" class="surface-card"
+        <ui-card class="surface-card"
           ><template #header
             ><div class="card-header">
               <strong>设备状态</strong
@@ -299,9 +298,9 @@ onBeforeUnmount(() => {
               </div>
             </div>
           </div>
-          <ui-empty v-else :description="data ? '暂无已登记设备' : loading ? '正在读取设备' : '尚未获取设备数据'" :image-size="76" />
+          <ui-empty v-else :description="data ? '暂无已登记设备' : loading ? '正在读取设备' : '尚未获取设备数据'" />
         </ui-card>
-        <ui-card v-for="chart in deviceDistributions" :key="chart.key" shadow="never" class="surface-card insight-card">
+        <ui-card v-for="chart in deviceDistributions" :key="chart.key" class="surface-card insight-card">
           <template #header
             ><div class="card-header">
               <strong>{{ chart.title }}</strong
@@ -319,7 +318,7 @@ onBeforeUnmount(() => {
           />
         </ui-card>
       </div>
-      <ui-card shadow="never" class="surface-card product-card"
+      <ui-card class="surface-card product-card"
         ><template #header
           ><div class="card-header">
             <strong>设备模板分布</strong
@@ -335,7 +334,7 @@ onBeforeUnmount(() => {
             <div class="bar-track"><i :style="{ width: `${(item.count / productMax) * 100}%`, background: item.color }" /></div>
           </div>
         </div>
-        <ui-empty v-else :description="data ? '暂无设备分布' : loading ? '正在读取设备模板' : '尚未获取设备模板数据'" :image-size="65" />
+        <ui-empty v-else :description="data ? '暂无设备分布' : loading ? '正在读取设备模板' : '尚未获取设备模板数据'" />
       </ui-card>
     </section>
     <ui-dialog v-model="detailVisible" title="告警详情" width="min(680px, 94vw)"

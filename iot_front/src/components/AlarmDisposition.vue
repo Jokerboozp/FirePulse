@@ -99,7 +99,7 @@ async function save() {
 </script>
 
 <template>
-  <ui-card shadow="never" class="top-gap">
+  <ui-card class="top-gap">
     <template #header>
       <div class="card-header">
         <strong>核实处置与根因沉淀</strong>
@@ -139,7 +139,7 @@ async function save() {
       }}</ui-descriptions-item>
       <ui-descriptions-item v-if="alarm.disposition.notes" label="处置说明">{{ alarm.disposition.notes }}</ui-descriptions-item>
     </ui-descriptions>
-    <ui-empty v-else-if="!editing" description="未填写核实结论" :image-size="48" />
+    <ui-empty v-else-if="!editing" description="未填写核实结论" />
     <ui-form v-else label-position="top" :disabled="saving">
       <ui-alert v-if="error" type="error" :title="error" :closable="false" class="disposition-gap" />
       <ui-form-item label="核实结论" required>

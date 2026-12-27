@@ -3,9 +3,11 @@ package httpapi
 import (
 	"context"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"io"
 	"iot-platform/internal/devicescope"
+	"iot-platform/internal/ports"
 	"log/slog"
 	"net/http/httptest"
 	"strings"
@@ -200,4 +202,62 @@ func TestForgedAPIKeysDoNotGrowAccessCaches(t *testing.T) {
 	if cached != 0 {
 		t.Fatalf("forged tenants were cached: %d entries", cached)
 	}
+}
+
+type failingCatalogRepo struct {
+	*memory.Repository
+	failDevices  error
+	failProducts error
+}
+
+func (r *failingCatalogRepo) ListManagedDevicesFiltered(ctx context.Context, f ports.DeviceFilter, limit, offset int) ([]model.ManagedDevice, int, error) {
+	if r.failDevices != nil {
+		return nil, 0, r.failDevices
+	}
+	return r.Repository.ListManagedDevicesFiltered(ctx, f, limit, offset)
+}
+
+func (r *failingCatalogRepo) GetProductsByIDs(ctx context.Context, tenant string, ids []string) (map[string]model.Product, error) {
+	if r.failProducts != nil {
+		return nil, r.failProducts
+	}
+	return r.Repository.GetProductsByIDs(ctx, tenant, ids)
+}
+
+func TestOpenReportMessagesFailsOnCatalogStorageError(t *testing.T) {
+	ctx := context.Background()
+	root := t.TempDir()
+	base := memory.NewRepository()
+	repo := &failingCatalogRepo{Repository: base}
+	archive, err := local.NewArchive(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	engine := core.New(devicescope.Wrap(repo), archive, local.NewBus(), local.NewRealtime(), parser.NewPlatformRegistry(root), log)
+	const tenant = "tenant_a"
+	_ = base.SaveProduct(ctx, model.Product{TenantID: tenant, ID: "detector", Name: "烟感", Status: "ENABLED"})
+	_ = base.SaveManagedDevice(ctx, model.ManagedDevice{TenantID: tenant, ProductID: "detector", ID: "dev_a", Name: "烟感", Status: "ENABLED", AccessKey: "k"})
+	cfg := config.Load()
+	cfg.AdminUser, cfg.AdminPassword, cfg.AdminTenants = "root", "root-password-test", []string{tenant}
+	cfg.JWTSecret = "test-only-secret-for-open-api-at-least-32"
+	cfg.DataDir = root
+	server := httptest.NewServer(New(cfg, engine, metrics.New(), log).Handler())
+	defer server.Close()
+	req := func(method, path, token string, body any, status int) map[string]any {
+		t.Helper()
+		return requestJSON(t, server.Client(), method, server.URL+path, token, body, status)
+	}
+	admin := req("POST", "/api/v1/auth/login", "", map[string]any{"username": "root", "password": cfg.AdminPassword, "tenantId": tenant}, 200)["accessToken"].(string)
+	req("POST", "/api/v1/access/users", admin, map[string]any{"username": "reporter", "password": "reporter-password-test", "enabled": true, "permissions": []string{"menu:devices"}, "deviceScope": "all"}, 200)
+	key := req("POST", "/api/v1/access/api-keys", admin, map[string]any{"name": "上报", "username": "reporter", "capabilities": []string{model.APICapabilityMessagesReport}}, 201)["apiKey"].(string)
+
+	payload := map[string]any{"messages": []map[string]any{{"deviceId": "dev_a", "kind": "property", "id": "m1", "timestamp": time.Now().UnixMilli(), "data": map[string]any{"temp": 25}}}}
+
+	repo.failDevices = errors.New("db devices unavailable")
+	req("POST", "/api/open/v1/device-messages", key, payload, 500)
+
+	repo.failDevices = nil
+	repo.failProducts = errors.New("db products unavailable")
+	req("POST", "/api/open/v1/device-messages", key, payload, 500)
 }

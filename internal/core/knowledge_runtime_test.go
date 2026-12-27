@@ -140,3 +140,35 @@ func (k *KnowledgeRuntime) processDocument(ctx context.Context) error {
 	_, err := k.processNextDocument(ctx, true)
 	return err
 }
+
+type minimalKnowledgeBase struct{}
+
+func (minimalKnowledgeBase) Index(context.Context, string, string, string, []byte) error { return nil }
+func (minimalKnowledgeBase) Search(context.Context, string, string, int) ([]string, error) {
+	return nil, nil
+}
+func (minimalKnowledgeBase) Health(context.Context) error { return nil }
+
+func TestKnowledgeRuntimeOptionalInterfaceErrorsInsteadOfPanic(t *testing.T) {
+	ctx := context.Background()
+	factory := func(ports.EmbeddingConfig) (ports.KnowledgeBase, error) { return minimalKnowledgeBase{}, nil }
+	runtime, err := NewKnowledgeRuntime(ports.EmbeddingConfig{}, ports.EmbeddingConfig{}, factory, nil, nil, nil, nil, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := runtime.IndexKnowledge(ctx, ports.KnowledgeIndexInput{}); err == nil {
+		t.Fatal("expected error for unsupported IndexKnowledge")
+	}
+	if err := runtime.IndexKnowledgeBatch(ctx, nil); err == nil {
+		t.Fatal("expected error for unsupported IndexKnowledgeBatch")
+	}
+	if _, err := runtime.SearchKnowledge(ctx, ports.KnowledgeSearchRequest{WorkflowID: "ops-assistant"}); err == nil {
+		t.Fatal("expected error for unsupported SearchKnowledge")
+	}
+	if _, err := runtime.ListKnowledgeChunks(ctx, "t1", "d1"); err == nil {
+		t.Fatal("expected error for unsupported ListKnowledgeChunks")
+	}
+	if err := runtime.DeleteKnowledgeDocument(ctx, "t1", "d1", "ops-assistant"); err == nil {
+		t.Fatal("expected error for unsupported DeleteKnowledgeDocument")
+	}
+}

@@ -5,6 +5,7 @@ import (
 	_ "embed"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"time"
@@ -27,7 +28,7 @@ func queryJSONOne[T any](ctx context.Context, q pgxQuerier, sql string, args ...
 	var b []byte
 	err := q.QueryRow(ctx, sql, args...).Scan(&b)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return v, ErrNotFound
+		return v, model.ErrNotFound
 	}
 	if err == nil {
 		err = json.Unmarshal(b, &v)
@@ -56,10 +57,38 @@ func queryJSON[T any](ctx context.Context, q pgxQuerier, capHint int, sql string
 	return out, rows.Err()
 }
 
+func scanJSONKeyed[T any](ctx context.Context, q pgxQuerier, sql string, args []any, add func(string, T)) error {
+	rows, err := q.Query(ctx, sql, args...)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var key string
+		var b []byte
+		var v T
+		if err = rows.Scan(&key, &b); err != nil {
+			return err
+		}
+		if err = json.Unmarshal(b, &v); err != nil {
+			return err
+		}
+		add(key, v)
+	}
+	return rows.Err()
+}
+
+func queryJSONMap[T any](ctx context.Context, q pgxQuerier, capHint int, sql string, args ...any) (map[string]T, error) {
+	out := make(map[string]T, max(0, capHint))
+	err := scanJSONKeyed(ctx, q, sql, args, func(k string, v T) { out[k] = v })
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 //go:embed schema.sql
 var schema string
-
-var ErrNotFound = model.ErrNotFound
 
 // PoolOptions tune the PostgreSQL connection pool.
 type PoolOptions struct {
@@ -93,12 +122,20 @@ type Repository struct {
 }
 
 // standardColumns encodes the stored body, properties, event and tags.
-func (r *Repository) standardColumns(v model.StandardMessage) (body, props, event, tags []byte) {
-	props, _ = json.Marshal(v.Properties)
-	body, _ = json.Marshal(v)
-	event, _ = json.Marshal(v.Event)
-	tags, _ = json.Marshal(v.Tags)
-	return body, props, event, tags
+func (r *Repository) standardColumns(v model.StandardMessage) (body, props, event, tags []byte, err error) {
+	if props, err = json.Marshal(v.Properties); err != nil {
+		return nil, nil, nil, nil, fmt.Errorf("marshal standard message properties: %w", err)
+	}
+	if body, err = json.Marshal(v); err != nil {
+		return nil, nil, nil, nil, fmt.Errorf("marshal standard message body: %w", err)
+	}
+	if event, err = json.Marshal(v.Event); err != nil {
+		return nil, nil, nil, nil, fmt.Errorf("marshal standard message event: %w", err)
+	}
+	if tags, err = json.Marshal(v.Tags); err != nil {
+		return nil, nil, nil, nil, fmt.Errorf("marshal standard message tags: %w", err)
+	}
+	return body, props, event, tags, nil
 }
 
 const countManagedDeviceChildrenSQL = `SELECT body->>'gatewayId' AS gateway_id,count(*) FROM device_registry WHERE tenant_id=$1 AND body->>'gatewayId' = ANY($2::text[]) AND ($3::text[] IS NULL OR id = ANY($3::text[])) GROUP BY body->>'gatewayId'`
@@ -116,6 +153,26 @@ func normalizePage(limit, offset int) (int, int) {
 	return limit, offset
 }
 
+const recentUIActionsSQL = `
+SELECT payload
+FROM event_bus_message
+WHERE topic=$1 AND created_at>=$2
+  AND CASE
+    WHEN pg_input_is_valid(convert_from(payload, 'UTF8'), 'jsonb') THEN
+      CASE
+        WHEN (convert_from(payload, 'UTF8')::jsonb)->>'tenantId' = $3 THEN
+          CASE
+            WHEN pg_input_is_valid((convert_from(payload, 'UTF8')::jsonb)->>'triggeredAt', 'bigint')
+            THEN ((convert_from(payload, 'UTF8')::jsonb)->>'triggeredAt')::bigint >= $4
+            ELSE false
+          END
+        ELSE false
+      END
+    ELSE false
+  END
+ORDER BY id DESC
+LIMIT $5`
+
 // RecentUIActions reads recent rule UI actions from the durable PG event bus
 // so split worker/api processes share OPEN_PAGE linkages without extra storage.
 func (r *Repository) RecentUIActions(ctx context.Context, tenant string, sinceMs int64, limit int) ([]model.UIActionEvent, error) {
@@ -123,7 +180,7 @@ func (r *Repository) RecentUIActions(ctx context.Context, tenant string, sinceMs
 		limit = 20
 	}
 	since := time.UnixMilli(sinceMs)
-	rows, err := r.pool.Query(ctx, `SELECT payload FROM event_bus_message WHERE topic=$1 AND created_at>=$2 ORDER BY id DESC LIMIT 200`, model.TopicUIAction, since)
+	rows, err := r.pool.Query(ctx, recentUIActionsSQL, model.TopicUIAction, since, tenant, sinceMs, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -145,10 +202,6 @@ func (r *Repository) RecentUIActions(ctx context.Context, tenant string, sinceMs
 	}
 	slices.Reverse(out)
 	return out, rows.Err()
-}
-
-func New(ctx context.Context, dsn string) (*Repository, error) {
-	return NewWithOptions(ctx, dsn, PoolOptions{})
 }
 
 func NewWithOptions(ctx context.Context, dsn string, o PoolOptions) (*Repository, error) {

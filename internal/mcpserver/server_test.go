@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -65,7 +66,7 @@ func TestWorkflowCreateRuleDraftPersistsDisabledRule(t *testing.T) {
 	engine := &core.Engine{Repo: repo}
 	handler := NewWorkflow(engine)
 	claims := auth.Claims{Username: "alice", TenantID: "tenant-a", TokenUse: auth.TokenWorkflowMCP, RunID: "run-draft", Scopes: []string{auth.ScopeCreateRuleDraft}, RegisteredClaims: jwt.RegisteredClaims{Audience: jwt.ClaimStrings{auth.MCPAudience}}}
-	body := `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"create_rule_draft","arguments":{"inputText":"如果 temperature 超过 80，打开告警中心","ruleJson":"{\"name\":\"高温\",\"alarmType\":\"HIGH_TEMPERATURE\",\"level\":\"HIGH\",\"match\":\"all\",\"conditions\":[{\"field\":\"temperature\",\"operator\":\"gt\",\"value\":80}],\"actions\":[{\"type\":\"OPEN_PAGE\",\"page\":\"alarms\"}]}"}}}`
+	body := `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"create_rule_draft","arguments":{"inputText":"如果 temperature 超过 80，打开告警中心","ruleJson":"{\"name\":\"高温\",\"id\":\"existing\",\"version\":42,\"alarmType\":\"HIGH_TEMPERATURE\",\"level\":\"HIGH\",\"match\":\"all\",\"conditions\":[{\"field\":\"temperature\",\"operator\":\"gt\",\"value\":80}],\"actions\":[{\"type\":\"OPEN_PAGE\",\"page\":\"alarms\"}]}"}}}`
 	req := httptest.NewRequest(http.MethodPost, "http://localhost/mcp/workflow", strings.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
 	req = req.WithContext(auth.ContextWithClaims(context.Background(), claims))
@@ -75,7 +76,7 @@ func TestWorkflowCreateRuleDraftPersistsDisabledRule(t *testing.T) {
 		t.Fatalf("draft was not returned as persisted: status=%d body=%s", response.Code, response.Body.String())
 	}
 	rules, err := repo.ListRules(context.Background(), "tenant-a")
-	if err != nil || len(rules) != 1 || rules[0].Enabled || rules[0].Actions[0].Page != "alarms" {
+	if err != nil || len(rules) != 1 || rules[0].ID == "existing" || rules[0].Version != 1 || rules[0].Enabled || rules[0].Actions[0].Page != "alarms" {
 		t.Fatalf("disabled draft was not saved to tenant rules: rules=%#v err=%v", rules, err)
 	}
 }
@@ -245,5 +246,15 @@ func TestAuditOutputSummarisesLargeResults(t *testing.T) {
 	got, ok := aitools.AuditOutput(map[string]any{"items": items, "total": 900}).(map[string]any)
 	if !ok || got["truncated"] != true || got["items"] != 200 || string(got["total"].(json.RawMessage)) != "900" {
 		t.Fatalf("large result not summarised: %#v", got)
+	}
+}
+
+func TestResultReportsMarshalError(t *testing.T) {
+	res, err := result(map[string]any{"bad": math.NaN()}, nil)
+	if err != nil {
+		t.Fatalf("unexpected transport error: %v", err)
+	}
+	if res == nil || !res.IsError {
+		t.Fatalf("expected tool error for unmarshalable result, got %+v", res)
 	}
 }

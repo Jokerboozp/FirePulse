@@ -50,7 +50,7 @@ func (r *Repository) RegisterProtocolDevice(ctx context.Context, expected model.
 	if !created {
 		// 无仲裁列的 DO NOTHING 同时吸收主键与 access_key 冲突；并发注册同一设备时两者都可能先被检测到。
 		d, err = r.scanManagedDevice(tx.QueryRow(ctx, `SELECT body,secret_hash FROM device_registry WHERE tenant_id=$1 AND id=$2 FOR SHARE`, d.TenantID, d.ID))
-		if errors.Is(err, ErrNotFound) {
+		if errors.Is(err, model.ErrNotFound) {
 			return empty, false, fmt.Errorf("%w: access key is already assigned to another device", model.ErrProtocolRegistration)
 		}
 		if err != nil {

@@ -24,6 +24,7 @@ import (
 
 	aiadapter "iot-platform/internal/adapters/ai"
 	einoruntime "iot-platform/internal/adapters/ai/eino"
+	"iot-platform/internal/adapters/ai/endpoint"
 	"iot-platform/internal/adapters/embedding"
 	"iot-platform/internal/adapters/knowledge"
 	"iot-platform/internal/adapters/local"
@@ -45,7 +46,6 @@ import (
 	"iot-platform/internal/parser"
 	"iot-platform/internal/plugin"
 	"iot-platform/internal/ports"
-
 	"iot-platform/internal/protocolrunner"
 	"iot-platform/internal/protocolruntime"
 	"iot-platform/internal/ratelimit"
@@ -127,8 +127,7 @@ func Run() {
 	a.plugins = plugin.NewRegistry(cfg.EnabledPlugins)
 	a.engine.Plugins = a.plugins
 	aiworkflow.RegisterDefaultPlugins(a.plugins, a.engine)
-	embedding.SetLocalHosts(cfg.LocalAIHosts)
-	aiadapter.SetLocalHosts(cfg.LocalAIHosts)
+	endpoint.SetLocalHosts(cfg.LocalAIHosts)
 	if a.plugins.Enabled("ai-diagnosis") || a.plugins.Enabled("ai-inspection") {
 		a.startAI()
 	}
@@ -157,11 +156,6 @@ func Run() {
 	a.serve()
 }
 
-type lagReporter interface {
-	ConsumerLag(context.Context) (map[string]int64, error)
-	GroupLag(context.Context, string, ...string) (int64, error)
-}
-
 // app holds what one platform process opened and started; Run builds it in
 // order: storage, messaging, engine, AI, knowledge, API, access, jobs, then
 // serves HTTP until a shutdown signal.
@@ -180,7 +174,6 @@ type app struct {
 
 	bus         ports.EventBus
 	postgresBus *postgres.Bus
-	lagBus      lagReporter
 	realtime    ports.RealtimePublisher
 	registry    *metrics.Registry
 	mqttClient  *mqttadapter.Client
@@ -189,6 +182,7 @@ type app struct {
 	parsers           *parser.Registry
 	engine            *core.Engine
 	deps              core.Deps
+	aiPlugins         *aiadapter.ProviderRegistry
 	runtimeAI         *aiadapter.RuntimeProvider
 	einoRuntime       *einoruntime.Runtime
 	mcpTokens         *auth.Manager
@@ -257,7 +251,7 @@ func (a *app) openMessaging() {
 		pgBus.SetLogger(log)
 		pgBus.SetConsumerConcurrency(positiveOr(cfg.ConsumerConcurrency, 16))
 		pgBus.SetMaxBlock(cfg.ConsumerMaxBlock)
-		a.postgresBus, a.bus, a.lagBus = pgBus, pgBus, pgBus
+		a.postgresBus, a.bus = pgBus, pgBus
 		log.Info("event bus enabled", "adapter", "postgres")
 	}
 	discard := local.NewDiscardRealtime()
@@ -266,11 +260,9 @@ func (a *app) openMessaging() {
 	a.every(15*time.Second, func() { a.registry.Set("realtime_dropped_total", float64(discard.Dropped.Load())) })
 	if a.postgresBus != nil {
 		a.postgresBus.SetMetrics(a.registry)
-	}
-	if a.lagBus != nil {
 		a.every(15*time.Second, func() {
 			sampleCtx, cancel := context.WithTimeout(a.ctx, 10*time.Second)
-			lags, err := a.lagBus.ConsumerLag(sampleCtx)
+			lags, err := a.postgresBus.ConsumerLag(sampleCtx)
 			cancel()
 			if err != nil {
 				log.Warn("sample consumer lag", "error", err)
@@ -370,11 +362,11 @@ func (a *app) buildEngine() {
 	a.deps.MCPTokens = a.mcpTokens
 	a.registry.SetProcessInfo("combined", cfg.InstanceID, version.Version)
 	log.Info("platform build", "version", version.Version, "revision", version.Commit())
-	if a.lagBus != nil && cfg.IngestMaxBacklog > 0 {
+	if a.postgresBus != nil && cfg.IngestMaxBacklog > 0 {
 		a.watchBacklog()
 	}
-	var legacyRaw ports.RawMessageReader
-	if reader, ok := a.archive.(ports.RawMessageReader); ok {
+	var legacyRaw ports.RawMessageStore
+	if reader, ok := a.archive.(ports.RawMessageStore); ok {
 		legacyRaw = reader
 	}
 	a.deps.RawStore = &rawMessageStore{
@@ -398,12 +390,12 @@ func (a *app) watchBacklog() {
 	a.every(15*time.Second, func() {
 		sampleCtx, cancel := context.WithTimeout(a.ctx, 10*time.Second)
 		defer cancel()
-		parserLag, err := a.lagBus.GroupLag(sampleCtx, model.GroupParser, model.TopicRaw)
+		parserLag, err := a.postgresBus.GroupLag(sampleCtx, model.GroupParser, model.TopicRaw)
 		if err != nil {
 			failed(err)
 			return
 		}
-		processorLag, err := a.lagBus.GroupLag(sampleCtx, core.GroupProcessor, model.TopicDeviceBusiness)
+		processorLag, err := a.postgresBus.GroupLag(sampleCtx, model.GroupProcessor, model.TopicDeviceBusiness)
 		if err != nil {
 			failed(err)
 			return
@@ -432,8 +424,7 @@ func (a *app) watchBacklog() {
 
 func (a *app) startAI() {
 	cfg, log := a.cfg, a.log
-	aiPlugins := aiadapter.NewProviderRegistry()
-	a.deps.AIPlugins = aiPlugins
+	a.aiPlugins = aiadapter.NewProviderRegistry()
 	providerID := cfg.AIProvider
 	if providerID == "" {
 		providerID = "deepseek"
@@ -458,7 +449,7 @@ func (a *app) startAI() {
 			}
 		}
 		if c.Model == "" {
-			for _, item := range aiPlugins.List() {
+			for _, item := range a.aiPlugins.List() {
 				if item.ID == "deepseek" {
 					c.Model = item.DefaultModel
 					break
@@ -472,11 +463,11 @@ func (a *app) startAI() {
 	}
 	providerConfig = completeProvider(providerConfig)
 	var err error
-	a.runtimeAI, err = aiadapter.NewRuntimeProvider(aiPlugins, providerConfig)
+	a.runtimeAI, err = aiadapter.NewRuntimeProvider(a.aiPlugins, providerConfig)
 	fatal(log, "initialize AI provider plugin", err)
 	a.deps.AI = a.runtimeAI
 
-	var activeRuns einoruntime.ActiveRunStore
+	var activeRuns *einoruntime.PostgresActiveRunStore
 	if a.postgresRepo != nil {
 		activeRuns = einoruntime.NewPostgresActiveRunStore(a.postgresRepo.Pool(), cfg.InstanceID, log)
 	}
@@ -489,8 +480,6 @@ func (a *app) startAI() {
 		ProviderConfig:    providerConfig,
 		LocalAIHosts:      cfg.LocalAIHosts,
 		DefaultTimeout:    cfg.AIChatTimeout,
-		Metrics:           a.registry,
-		Log:               log,
 	})
 	fatal(log, "initialize embedded Eino AI workflow runtime", err)
 	a.einoRuntime.StartStopListener(a.ctx)
@@ -521,7 +510,7 @@ func (a *app) startKnowledge() {
 	} else if found {
 		activeConfig = saved
 	}
-	var reranker ports.Reranker
+	var reranker *embedding.Reranker
 	if cfg.RerankURL != "" {
 		r, rerankErr := embedding.NewReranker(cfg.RerankURL, cfg.RerankTimeout)
 		fatal(log, "initialize knowledge reranker", rerankErr)
@@ -798,6 +787,7 @@ func (a *app) wireAPI() {
 	if a.mqttClient != nil {
 		api.SetMQTTHealth(a.mqttClient.Probe)
 	}
+	api.AIPlugins = a.aiPlugins
 	api.SetAIProviderRuntime(a.runtimeAI)
 	if a.knowledgeRuntime != nil {
 		api.SetEmbeddingRuntime(a.knowledgeRuntime)

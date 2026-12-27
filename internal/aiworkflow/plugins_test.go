@@ -98,14 +98,35 @@ func TestTwoStageInspectionCheckersScanFullFleet(t *testing.T) {
 			Disposition: &model.AlarmDisposition{Result: model.DispositionFalseAlarm, VerifiedAt: now},
 		})
 	}
+	// Both sides of the 30-day boundary count as stale, but only the
+	// alarm exactly on the boundary belongs to the noise statistics.
+	for i, id := range []string{"boundary", "older"} {
+		at := now - 30*86_400_000 - int64(i)
+		if _, _, err := repo.UpsertAlarm(ctx, model.Alarm{
+			ID: id, TenantID: "t1", RuleID: id, DeviceID: "d-low", Status: "ACTIVE",
+			FirstTriggeredAt: at, LastTriggeredAt: at,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
 
 	findings, err := e.RunDeterministicCheckers(ctx, plugin.InspectionRequest{TenantID: "t1", Now: now})
 	if err != nil {
 		t.Fatal(err)
 	}
 	seen := map[string]bool{}
+	var stale, total int
 	for _, f := range findings {
 		seen[f.CheckerID] = true
+		if n, ok := f.Evidence["staleActiveAlarms"].(int); ok {
+			stale += n
+		}
+		if n, ok := f.Evidence["totalAlarms30d"].(int); ok {
+			total += n
+		}
+	}
+	if stale != 2 || total != 4 {
+		t.Fatalf("stale alarms = %d, last 30 days = %d, want 2 and 4", stale, total)
 	}
 	for _, want := range []string{"offline_comm", "degradation_trend", "alarm_noise"} {
 		if !seen[want] {
@@ -163,7 +184,7 @@ func TestInspectionTargetsAndPartialFailures(t *testing.T) {
 	}
 	points := []model.SitePoint{}
 	for i, id := range []string{"selected", "elsewhere"} {
-		if err := repo.SaveManagedDevice(ctx, model.ManagedDevice{TenantID: "t", ID: id, ProductID: "p", Status: "ENABLED", AccessKey: id}); err != nil {
+		if err := repo.SaveManagedDevice(ctx, model.ManagedDevice{TenantID: "t", ID: id, Name: "压力表-" + id, ProductID: "p", Status: "ENABLED", AccessKey: id}); err != nil {
 			t.Fatal(err)
 		}
 		points = append(points, model.SitePoint{SiteRecord: model.SiteRecord{ID: id}, DeviceID: id, UnitID: "unit", BuildingID: []string{"one", "two"}[i]})
@@ -186,9 +207,15 @@ func TestInspectionTargetsAndPartialFailures(t *testing.T) {
 		t.Fatal(err)
 	}
 	req := plugin.InspectionRequest{TenantID: "t", SiteID: "unit", BuildingID: "one", DeviceCategory: "water_pressure", Now: now, Checkers: []string{"offline_comm", "sensor_stuck"}}
-	got, err := e.scanHealth(ctx, req, nil)
+	var findings []plugin.InspectionFinding
+	got, err := e.scanHealth(ctx, req, &findings)
 	if err != nil || len(got.Items) != 1 || got.Items[0].DeviceID != "selected" || len(got.Items[0].Evidence) != 2 {
 		t.Fatalf("targeted report %+v, %v", got, err)
+	}
+	for _, f := range findings {
+		if f.DeviceName != "压力表-selected" {
+			t.Errorf("%s missing device name: %+v", f.Category, f)
+		}
 	}
 	req.Checkers = []string{"failed"}
 	got, err = e.scanHealth(ctx, req, nil)

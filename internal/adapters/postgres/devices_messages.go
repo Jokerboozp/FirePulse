@@ -23,7 +23,7 @@ func (r *Repository) scanManagedDevice(row pgx.Row) (model.ManagedDevice, error)
 	var hash string
 	err := row.Scan(&b, &hash)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return v, ErrNotFound
+		return v, model.ErrNotFound
 	}
 	if err != nil {
 		return v, err
@@ -38,50 +38,24 @@ func (r *Repository) GetManagedDevice(ctx context.Context, tenant, id string) (m
 func (r *Repository) GetManagedDeviceByAccessKey(ctx context.Context, accessKey string) (model.ManagedDevice, error) {
 	return r.scanManagedDevice(r.pool.QueryRow(ctx, `SELECT body,secret_hash FROM device_registry WHERE access_key=$1`, accessKey))
 }
-func (r *Repository) ListManagedDevices(ctx context.Context, tenant string) ([]model.ManagedDevice, error) {
-	rows, err := r.pool.Query(ctx, `SELECT body,secret_hash FROM device_registry WHERE tenant_id=$1 ORDER BY updated_at DESC,id DESC`, tenant)
+func (r *Repository) queryManagedDevices(ctx context.Context, capHint int, sql string, args ...any) ([]model.ManagedDevice, error) {
+	rows, err := r.pool.Query(ctx, sql, args...)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	out := []model.ManagedDevice{}
+	out := make([]model.ManagedDevice, 0, max(0, capHint))
 	for rows.Next() {
-		var v model.ManagedDevice
-		var b []byte
-		if err = rows.Scan(&b, &v.SecretHash); err != nil {
-			return nil, err
-		}
-		if err = json.Unmarshal(b, &v); err != nil {
+		v, err := r.scanManagedDevice(rows)
+		if err != nil {
 			return nil, err
 		}
 		out = append(out, v)
 	}
 	return out, rows.Err()
 }
-func (r *Repository) ListManagedDevicesPage(ctx context.Context, tenant string, limit, offset int) ([]model.ManagedDevice, int, error) {
-	limit, offset = normalizePage(limit, offset)
-	var total int
-	if err := r.pool.QueryRow(ctx, `SELECT count(*) FROM device_registry WHERE tenant_id=$1`, tenant).Scan(&total); err != nil {
-		return nil, 0, err
-	}
-	rows, err := r.pool.Query(ctx, `SELECT body,secret_hash FROM device_registry WHERE tenant_id=$1 ORDER BY updated_at DESC,id DESC LIMIT $2 OFFSET $3`, tenant, limit, offset)
-	if err != nil {
-		return nil, 0, err
-	}
-	defer rows.Close()
-	items := make([]model.ManagedDevice, 0, limit)
-	for rows.Next() {
-		var item model.ManagedDevice
-		var body []byte
-		if err = rows.Scan(&body, &item.SecretHash); err != nil {
-			return nil, 0, err
-		}
-		if err = json.Unmarshal(body, &item); err != nil {
-			return nil, 0, err
-		}
-		items = append(items, item)
-	}
-	return items, total, rows.Err()
+func (r *Repository) ListManagedDevices(ctx context.Context, tenant string) ([]model.ManagedDevice, error) {
+	return r.queryManagedDevices(ctx, 0, `SELECT body,secret_hash FROM device_registry WHERE tenant_id=$1 ORDER BY updated_at DESC,id DESC`, tenant)
 }
 func (r *Repository) CountManagedDeviceChildren(ctx context.Context, tenant string, ids []string) (map[string]int, error) {
 	return r.CountManagedDeviceChildrenForDevices(ctx, tenant, ids, nil)
@@ -183,7 +157,7 @@ func (r *Repository) GetRawIndex(ctx context.Context, tenant, messageID string) 
 	var v model.RawArchiveIndex
 	err := scanRawIndex(r.pool.QueryRow(ctx, `SELECT message_id,tenant_id,product_id,device_id,protocol,payload_format,object_bucket,object_key,object_offset,payload_hash,payload_size,received_at,archived_at,published_at,publish_attempts,last_publish_error,parse_attempted_at,parse_error FROM raw_archive_index WHERE tenant_id=$1 AND message_id=$2`, tenant, messageID), &v)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return v, ErrNotFound
+		return v, model.ErrNotFound
 	}
 	return v, err
 }
@@ -272,7 +246,10 @@ func (r *Repository) SaveStandardMessage(ctx context.Context, v model.StandardMe
 	return err
 }
 func (r *Repository) SaveStandardMessageIfAbsent(ctx context.Context, v model.StandardMessage) (bool, error) {
-	body, props, event, tags := r.standardColumns(v)
+	body, props, event, tags, err := r.standardColumns(v)
+	if err != nil {
+		return false, err
+	}
 	tag, err := r.pool.Exec(ctx, `WITH k AS (`+standardKey+`)
 INSERT INTO standard_message(tenant_id,message_id,raw_message_id,product_id,device_id,message_type,ts,properties,event,tags,body,created_at)
 SELECT $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,k.created_at FROM k`, v.TenantID, v.MessageID, v.RawMessageID, v.ProductID, v.DeviceID, v.MessageType, v.Timestamp, props, event, tags, body)
@@ -292,9 +269,12 @@ ON CONFLICT DO NOTHING RETURNING created_at`
 func (r *Repository) ClaimStandardMessage(ctx context.Context, v model.StandardMessage, owner string, lease time.Duration) (model.StandardClaim, error) {
 	// A new message is stored and claimed by one statement; only a
 	// redelivered message needs the separate claim below.
-	body, props, event, tags := r.standardColumns(v)
+	body, props, event, tags, err := r.standardColumns(v)
+	if err != nil {
+		return model.StandardClaim{}, err
+	}
 	var token int64
-	err := r.pool.QueryRow(ctx, `WITH k AS (`+standardKey+`)
+	err = r.pool.QueryRow(ctx, `WITH k AS (`+standardKey+`)
 INSERT INTO standard_message(tenant_id,message_id,raw_message_id,product_id,device_id,message_type,ts,properties,event,tags,body,claim_owner,claim_token,claim_expires_at,attempts,created_at)
 SELECT $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,1,`+nowMS+`+$13,1,k.created_at FROM k RETURNING claim_token`,
 		v.TenantID, v.MessageID, v.RawMessageID, v.ProductID, v.DeviceID, v.MessageType, v.Timestamp, props, event, tags, body, owner, lease.Milliseconds()).Scan(&token)
@@ -319,7 +299,7 @@ SELECT $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,1,`+nowMS+`+$13,1,k.created_at FRO
 	var holder string
 	err = r.pool.QueryRow(ctx, `SELECT processed_at,claim_owner,claim_expires_at-`+nowMS+` FROM standard_message WHERE tenant_id=$1 AND message_id=$2`, v.TenantID, v.MessageID).Scan(&processed, &holder, &remaining)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return model.StandardClaim{}, ErrNotFound
+		return model.StandardClaim{}, model.ErrNotFound
 	}
 	if err != nil || processed > 0 {
 		return model.StandardClaim{Created: created}, err
@@ -336,20 +316,17 @@ func (r *Repository) MarkStandardMessageProcessed(ctx context.Context, tenant, m
 	}
 	var current int64
 	if err = r.pool.QueryRow(ctx, `SELECT claim_token FROM standard_message WHERE tenant_id=$1 AND message_id=$2`, tenant, messageID).Scan(&current); errors.Is(err, pgx.ErrNoRows) {
-		return ErrNotFound
+		return model.ErrNotFound
 	} else if err != nil {
 		return err
 	}
 	return model.ErrStaleClaim
 }
-func (r *Repository) getStandard(ctx context.Context, query string, args ...any) (model.StandardMessage, error) {
-	return queryJSONOne[model.StandardMessage](ctx, r.pool, query, args...)
-}
 func (r *Repository) GetStandardMessageByRaw(ctx context.Context, tenant, rawID string) (model.StandardMessage, error) {
-	return r.getStandard(ctx, `SELECT body FROM standard_message WHERE tenant_id=$1 AND raw_message_id=$2 ORDER BY ts DESC LIMIT 1`, tenant, rawID)
+	return queryJSONOne[model.StandardMessage](ctx, r.pool, `SELECT body FROM standard_message WHERE tenant_id=$1 AND raw_message_id=$2 ORDER BY ts DESC LIMIT 1`, tenant, rawID)
 }
 func (r *Repository) GetLatestMessage(ctx context.Context, tenant, device string) (model.StandardMessage, error) {
-	return r.getStandard(ctx, `SELECT body FROM standard_message WHERE tenant_id=$1 AND device_id=$2 ORDER BY ts DESC LIMIT 1`, tenant, device)
+	return queryJSONOne[model.StandardMessage](ctx, r.pool, `SELECT body FROM standard_message WHERE tenant_id=$1 AND device_id=$2 ORDER BY ts DESC LIMIT 1`, tenant, device)
 }
 func (r *Repository) PropertyHistory(ctx context.Context, tenant, device, property string, start, end int64, limit int) ([]map[string]any, error) {
 	if limit <= 0 {
@@ -432,7 +409,7 @@ func (r *Repository) GetDeviceState(ctx context.Context, tenant, device string) 
 	var version int64
 	err := r.pool.QueryRow(ctx, `SELECT body,version FROM device_state WHERE tenant_id=$1 AND device_id=$2`, tenant, device).Scan(&b, &version)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return v, ErrNotFound
+		return v, model.ErrNotFound
 	}
 	if err == nil {
 		err = json.Unmarshal(b, &v)

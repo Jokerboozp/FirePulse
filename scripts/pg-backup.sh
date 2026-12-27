@@ -18,7 +18,7 @@ tmp=$(mktemp -d "$out.tmp.XXXXXX")
 trap 'rm -f "$tmp/db" "$tmp/files" "$tmp/check"; rmdir "$tmp"' EXIT
 pg_tool pg_dump -Fc --no-owner --no-acl "${database[@]}" > "$tmp/db"
 pg_tool pg_restore --list < "$tmp/db" >/dev/null
-digest "$tmp/db" > "$tmp/check"
+deployment_hash "$tmp/db" > "$tmp/check"
 if [[ $# -eq 1 ]]; then
   if [[ -n "${IOT_BACKUP_DATA_DIR:-}" ]]; then
     tar -C "$IOT_BACKUP_DATA_DIR" -cf "$tmp/files" .
@@ -29,7 +29,7 @@ if [[ $# -eq 1 ]]; then
     docker cp "$id:/app/data/." - > "$tmp/files"
   fi
   tar -tf "$tmp/files" >/dev/null
-  digest "$tmp/files" >> "$tmp/check"
+  deployment_hash "$tmp/files" >> "$tmp/check"
   ln "$tmp/files" "$out.files.tar"
 fi
 ln "$tmp/check" "$out.sha256"

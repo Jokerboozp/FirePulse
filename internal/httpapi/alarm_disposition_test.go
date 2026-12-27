@@ -313,3 +313,48 @@ func TestFireComplianceReportJSONCSVPDF(t *testing.T) {
 		t.Fatalf("expected valid CSV, status=%d", respCSV.StatusCode)
 	}
 }
+
+type failingAlarmUpdateRepo struct {
+	*memory.Repository
+	updateErr error
+}
+
+func (r *failingAlarmUpdateRepo) UpdateAlarmIf(ctx context.Context, a model.Alarm) (bool, error) {
+	if r.updateErr != nil {
+		return false, r.updateErr
+	}
+	return r.Repository.UpdateAlarmIf(ctx, a)
+}
+
+func TestAlarmActionMapsNotFoundAndStorageErrors(t *testing.T) {
+	base := memory.NewRepository()
+	repo := &failingAlarmUpdateRepo{Repository: base}
+	now := time.Now().UnixMilli()
+	_, _, err := base.UpsertAlarm(context.Background(), model.Alarm{
+		ID: "a-1", TenantID: "t", DeviceID: "d", RuleID: "r", AlarmType: "DEVICE_FAULT", AlarmLevel: "LOW", Status: "ACTIVE", FirstTriggeredAt: now, LastTriggeredAt: now, TriggerCount: 1,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := config.Load()
+	cfg.AdminUser, cfg.AdminPassword = "root", "alarm-action-root-test"
+	cfg.AdminTenants = []string{"t"}
+	cfg.JWTSecret = "alarm-action-test-secret-at-least-32-bytes"
+	cfg.DevMode = true
+	api := New(cfg, &core.Engine{Repo: devicescope.Wrap(repo), Clock: ports.RealClock{}, Bus: local.NewBus(), Realtime: local.NewRealtime()}, metrics.New(), slog.New(slog.NewTextHandler(io.Discard, nil)))
+	srv := httptest.NewServer(api.Handler())
+	defer srv.Close()
+	root := requestJSON(t, srv.Client(), "POST", srv.URL+"/api/v1/auth/login", "", map[string]any{"username": "root", "password": cfg.AdminPassword, "tenantId": "t"}, 200)["accessToken"].(string)
+
+	// Missing alarm returns 404, not 422.
+	requestJSON(t, srv.Client(), "POST", srv.URL+"/api/v1/alarms/missing/actions", root, map[string]any{"action": "ACKED"}, 404)
+	// Valid transition succeeds, repeated transition returns 422.
+	requestJSON(t, srv.Client(), "POST", srv.URL+"/api/v1/alarms/a-1/actions", root, map[string]any{"action": "ACKED"}, 200)
+	requestJSON(t, srv.Client(), "POST", srv.URL+"/api/v1/alarms/a-1/actions", root, map[string]any{"action": "ACKED"}, 422)
+	// Storage error returns 500 with traceId and does not leak raw DB error details.
+	repo.updateErr = errors.New("dial tcp 10.0.0.5:5432: secret-db-host refused")
+	body := requestJSON(t, srv.Client(), "POST", srv.URL+"/api/v1/alarms/a-1/actions", root, map[string]any{"action": "CLOSED"}, 500)
+	if detail, _ := body["detail"].(string); strings.Contains(detail, "secret-db-host") || body["traceId"] == "" {
+		t.Fatalf("storage error leaked or missing traceId: %+v", body)
+	}
+}

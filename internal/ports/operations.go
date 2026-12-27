@@ -28,7 +28,6 @@ type OperationsStore interface {
 	AcquireExecutionLease(context.Context, string, string, string, string, time.Duration) (model.ExecutionLease, bool, error)
 	ReleaseExecutionLease(context.Context, model.ExecutionLease) error
 	SaveReplay(context.Context, model.ReplayRequest) error
-	UpdateReplay(context.Context, model.ReplayRequest) error
 	ReserveReplay(context.Context, model.ReplayRequest, int, int, int64, int64) error
 	UpdateReplayProgress(context.Context, model.ReplayRequest) (bool, error)
 	RequestReplayCancel(context.Context, string, string, int64, int64) error

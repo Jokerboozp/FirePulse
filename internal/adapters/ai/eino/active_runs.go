@@ -8,17 +8,6 @@ import (
 	"iot-platform/internal/ports"
 )
 
-// ActiveRunStore tracks in-flight AI workflow runs across API replicas and
-// delivers stop signals. The default in-memory implementation handles single
-// instance / test runs; PostgresActiveRunStore coordinates multi-replica runs
-// through ai_workflow_active_run and LISTEN/NOTIFY.
-type ActiveRunStore interface {
-	Register(ctx context.Context, run ports.AIWorkflowRun) error
-	Unregister(ctx context.Context, runID string) error
-	ListByTenant(ctx context.Context, tenantID string) ([]ports.AIWorkflowRun, error)
-	RequestStop(ctx context.Context, tenantID, runID string) error
-}
-
 // localRunRegistry tracks cancel functions of runs executing inside this API
 // process so StopWorkflowRun or a PG NOTIFY cancels the exact run immediately.
 type localRunRegistry struct {

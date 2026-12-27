@@ -37,18 +37,19 @@ func (d notificationDirectory) DeviceProduct(ctx context.Context, tenant, device
 // UserContacts includes a user only while the account is enabled, may open
 // the alarm center and covers the alarm's device, so a notification never
 // reveals an alarm the recipient could not see in the console.
-func (d notificationDirectory) UserContacts(ctx context.Context, tenant, deviceID string, users, roles []string) ([]Contact, error) {
-	state, err := d.s.authorizationAccess(ctx, tenant)
+func (d notificationDirectory) UserContacts(ctx context.Context, tenant, deviceID string, users, roles []string) ([]notify.Contact, error) {
+	access, err := d.s.authorizationAccess(ctx, tenant)
+	state := access.state
 	if err != nil {
 		return nil, err
 	}
-	out := []Contact{}
+	out := []notify.Contact{}
 	for _, u := range state.Users {
 		if !u.Enabled || !(slices.Contains(users, u.Username) || slices.ContainsFunc(u.RoleIDs, func(r string) bool { return slices.Contains(roles, r) })) {
 			continue
 		}
 		permissions := effectivePermissions(state, u)
-		scope := d.s.scopeFor(resolveUserDeviceScope(state, u), permissions, tenant)
+		scope := access.scopeFor(resolveUserDeviceScope(state, u), permissions, tenant)
 		if !permissions["menu:alarms"] || !scope.Has(deviceID) {
 			continue
 		}
@@ -56,13 +57,10 @@ func (d notificationDirectory) UserContacts(ctx context.Context, tenant, deviceI
 		if name == "" {
 			name = u.Username
 		}
-		out = append(out, Contact{Name: name, Email: u.Email, Phone: u.Phone})
+		out = append(out, notify.Contact{Name: name, Email: u.Email, Phone: u.Phone})
 	}
 	return out, nil
 }
-
-// Contact aliases notify.Contact for readability in this file.
-type Contact = notify.Contact
 
 const notificationFailuresPath = "/api/v1/alarms/notifications/failed"
 const notificationRetryPath = "/api/v1/alarms/:id/notifications/:taskId/retry"
@@ -318,26 +316,26 @@ func (s *Server) deleteNotificationPolicy(w http.ResponseWriter, r *http.Request
 // notificationOptions lists the users and roles a policy can address,
 // without permissions or credentials.
 func (s *Server) notificationOptions(w http.ResponseWriter, r *http.Request) {
-	tenant := claims(r).TenantID
+	state, ok := s.accessState(w, r)
+	if !ok {
+		return
+	}
 	type option struct {
 		ID      string `json:"id"`
 		Name    string `json:"name"`
 		Contact bool   `json:"contact,omitempty"`
 	}
 	users, roles := []option{}, []option{}
-	if store, err := s.accessStore(); err == nil {
-		if state, err := store.LoadAccessState(r.Context(), tenant); err == nil {
-			for _, u := range state.Users {
-				name := u.DisplayName
-				if name == "" {
-					name = u.Username
-				}
-				users = append(users, option{ID: u.Username, Name: name, Contact: u.Email != "" || u.Phone != ""})
-			}
-			for _, role := range state.Roles {
-				roles = append(roles, option{ID: role.ID, Name: role.Name})
-			}
+
+	for _, u := range state.Users {
+		name := u.DisplayName
+		if name == "" {
+			name = u.Username
 		}
+		users = append(users, option{ID: u.Username, Name: name, Contact: u.Email != "" || u.Phone != ""})
+	}
+	for _, role := range state.Roles {
+		roles = append(roles, option{ID: role.ID, Name: role.Name})
 	}
 	write(w, 200, map[string]any{"users": users, "roles": roles})
 }

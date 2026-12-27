@@ -24,7 +24,7 @@ func verificationFixture(t *testing.T, rules model.VerificationRules) (*Service,
 		t.Fatal(err)
 	}
 	raws := map[string]model.RawMessage{}
-	s := New(repo, nil, "", nil)
+	s := New(repo, nil)
 	s.LoadRaw = func(_ context.Context, idx model.RawArchiveIndex) (model.RawMessage, error) {
 		raw, ok := raws[idx.MessageID]
 		if !ok {
@@ -188,5 +188,59 @@ func TestDeviceVerificationAcceptsStandardEventIdentifier(t *testing.T) {
 	result, err := s.VerifyDevice(ctx, "t", "d")
 	if err != nil || result.Status != "VERIFIED" {
 		t.Fatal("standard event identifier was not recognized", result, err)
+	}
+}
+
+type failNthBindingRepo struct {
+	Store
+	productID string
+	failOn    int
+	calls     int
+	err       error
+}
+
+func (r *failNthBindingRepo) GetProductProtocolBinding(ctx context.Context, tenant, productID string) (model.ProductProtocolBinding, error) {
+	if productID == r.productID {
+		r.calls++
+		if r.calls == r.failOn {
+			return model.ProductProtocolBinding{}, r.err
+		}
+	}
+	return r.Store.GetProductProtocolBinding(ctx, tenant, productID)
+}
+
+func TestVerifyParentEvidencePropagatesBindingError(t *testing.T) {
+	s, repo, raws := verificationFixture(t, model.VerificationRules{Mode: "child", MinMessages: 1, WindowSeconds: 86400})
+	ctx := context.Background()
+	now := time.Now().UnixMilli()
+	oldAt := now - 60_000
+	if err := repo.SaveProduct(ctx, model.Product{ID: "gw-prod", TenantID: "t", Name: "主机", Category: "gateway", Status: "ENABLED", Transport: "HTTP", ProtocolPackageID: StandardPackageID, CreatedAt: oldAt - 10_000}); err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.SaveProductProtocolBinding(ctx, model.ProductProtocolBinding{TenantID: "t", ProductID: "gw-prod", ProtocolID: parser.StandardProtocolID, Version: "1.0.0", UpdatedAt: now - 1000}); err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.SaveManagedDevice(ctx, model.ManagedDevice{TenantID: "t", ID: "gw", ProductID: "gw-prod", Name: "主机1", Status: "ENABLED", DeviceRole: "GATEWAY", Connector: "HTTP", AccessKey: "gw-key", CreatedAt: oldAt - 10_000, UpdatedAt: oldAt - 10_000}); err != nil {
+		t.Fatal(err)
+	}
+	// Archive an old parent frame from before the binding update.
+	raws["gw-old"] = model.RawMessage{TenantID: "t", ProductID: "gw-prod", DeviceID: "gw", MessageID: "gw-old", Source: "standard-http", ProtocolID: parser.StandardProtocolID, ProtocolVersion: "1.0.0"}
+	if _, err := repo.SaveRawIndex(ctx, model.RawArchiveIndex{TenantID: "t", ProductID: "gw-prod", DeviceID: "gw", MessageID: "gw-old", ReceivedAt: oldAt}); err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.SaveStandardMessage(ctx, model.StandardMessage{TenantID: "t", ProductID: "gw-prod", DeviceID: "gw", MessageID: "std-gw-old", RawMessageID: "gw-old", MessageType: model.PropertyReport, Timestamp: oldAt}); err != nil {
+		t.Fatal(err)
+	}
+	// Without the error, binding.UpdatedAt excludes gw-old.
+	ok, err := s.verifyParentEvidence(ctx, "t", "gw", oldAt-5000)
+	if err != nil || ok {
+		t.Fatalf("expected old frame excluded by binding.UpdatedAt, got ok=%v err=%v", ok, err)
+	}
+	// Simulate a transient error on the second binding lookup inside verifyParentEvidence
+	// (after productSnapshot/Plan succeeded). It must return the error rather than accept gw-old.
+	dbErr := errors.New("transient db error")
+	s.Repo = &failNthBindingRepo{Store: repo, productID: "gw-prod", failOn: 1, err: dbErr}
+	if ok, err := s.verifyParentEvidence(ctx, "t", "gw", oldAt-5000); ok || !errors.Is(err, dbErr) {
+		t.Fatalf("expected binding error propagated, got ok=%v err=%v", ok, err)
 	}
 }

@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 
+	"iot-platform/internal/idgen"
 	"iot-platform/internal/model"
 )
 
@@ -49,7 +50,7 @@ func (e *Engine) ApplyAlarmAction(ctx context.Context, tenant, alarmID, status, 
 		switch status {
 		case "ACKED":
 			if a.Status != "ACTIVE" {
-				return false, nil, fmt.Errorf("only active alarms can be acknowledged")
+				return false, nil, model.Invalid("only active alarms can be acknowledged")
 			}
 			a.Status = status
 			a.AckedAt = now
@@ -57,14 +58,14 @@ func (e *Engine) ApplyAlarmAction(ctx context.Context, tenant, alarmID, status, 
 			// An external system may assert recovery for alarm types that no
 			// clearing property describes.
 			if a.Status != "ACTIVE" && a.Status != "ACKED" {
-				return false, nil, fmt.Errorf("only active or acknowledged alarms can be recovered")
+				return false, nil, model.Invalid("only active or acknowledged alarms can be recovered")
 			}
 			a.Status = status
 			a.RecoveredAt = now
 			return true, []model.OutboxEvent{model.AlarmRecoveredEvent(*a)}, nil
 		case "CLOSED":
 			if a.Status == "CLOSED" {
-				return false, nil, fmt.Errorf("alarm is already closed")
+				return false, nil, model.Invalid("alarm is already closed")
 			}
 			if a.RequiresVerification() && a.Disposition == nil {
 				return false, nil, model.ErrDispositionRequired
@@ -75,11 +76,11 @@ func (e *Engine) ApplyAlarmAction(ctx context.Context, tenant, alarmID, status, 
 			// Suppression silences an open alarm; reopening a recovered or
 			// closed one as suppressed would rewrite its outcome.
 			if a.Status != "ACTIVE" && a.Status != "ACKED" {
-				return false, nil, fmt.Errorf("only active or acknowledged alarms can be suppressed")
+				return false, nil, model.Invalid("only active or acknowledged alarms can be suppressed")
 			}
 			a.Status = status
 		default:
-			return false, nil, fmt.Errorf("unsupported status %s", status)
+			return false, nil, model.Invalid("unsupported status " + status)
 		}
 		return true, nil, nil
 	})
@@ -196,7 +197,7 @@ func (e *Engine) AddAlarmAttachment(ctx context.Context, tenant, alarmID string,
 
 // NewAlarmAttachmentID reserves the identity of an attachment before its
 // file is stored, so the object key is known up front.
-func NewAlarmAttachmentID() string { return id("att") }
+func NewAlarmAttachmentID() string { return idgen.Prefixed("att") }
 
 // RemoveAlarmAttachment drops an attachment from an alarm that is not closed
 // yet and returns it, so the caller can delete the file.
@@ -215,11 +216,11 @@ func (e *Engine) RemoveAlarmAttachment(ctx context.Context, tenant, alarmID, att
 }
 
 func (e *Engine) changeAttachments(ctx context.Context, tenant, alarmID, actor, action string, att model.AlarmAttachment, change func(*model.Alarm) error) (model.Alarm, error) {
-	a, _, err := e.mutateAlarm(ctx, tenant, alarmID, func(a *model.Alarm) (bool, error) {
+	a, _, err := e.mutateAlarmWithOutbox(ctx, tenant, alarmID, func(a *model.Alarm) (bool, []model.OutboxEvent, error) {
 		if a.Status == "CLOSED" {
-			return false, model.ErrAlarmClosed
+			return false, nil, model.ErrAlarmClosed
 		}
-		return true, change(a)
+		return true, nil, change(a)
 	})
 	if err != nil {
 		return a, err

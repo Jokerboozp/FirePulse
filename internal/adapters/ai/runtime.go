@@ -13,12 +13,12 @@ import (
 // workflows use the selected configuration through Eino.
 type RuntimeProvider struct {
 	mu       sync.RWMutex
-	registry ports.AIPluginRegistry
+	registry *ProviderRegistry
 	client   ports.AIClient
 	config   ports.AIPluginConfig
 }
 
-func NewRuntimeProvider(registry ports.AIPluginRegistry, config ports.AIPluginConfig) (*RuntimeProvider, error) {
+func NewRuntimeProvider(registry *ProviderRegistry, config ports.AIPluginConfig) (*RuntimeProvider, error) {
 	// First installation must remain usable so an administrator can enter the key.
 	// Configure and registry.Create still require a valid key before activation.
 	if normalizeProvider(config.Provider) == "deepseek" && strings.TrimSpace(config.APIKey) == "" {

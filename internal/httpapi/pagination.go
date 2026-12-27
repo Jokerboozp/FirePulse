@@ -23,16 +23,20 @@ type listPagination struct {
 // so a caller cannot accidentally turn a list endpoint back into a full-table
 // query.
 func parseListPagination(r *http.Request) listPagination {
+	return boundedPagination(r, defaultPageSize, maxPageSize)
+}
+
+func boundedPagination(r *http.Request, defaultSize, maxSize int) listPagination {
 	query := r.URL.Query()
 	pageSize := intval(query.Get("pageSize"), 0)
 	if pageSize <= 0 {
-		pageSize = intval(query.Get("limit"), defaultPageSize)
+		pageSize = intval(query.Get("limit"), defaultSize)
 	}
 	if pageSize <= 0 {
-		pageSize = defaultPageSize
+		pageSize = defaultSize
 	}
-	if pageSize > maxPageSize {
-		pageSize = maxPageSize
+	if pageSize > maxSize {
+		pageSize = maxSize
 	}
 	// Leave room for offset + pageSize and offset/pageSize + 1. Oversized
 	// pages remain out-of-range pages instead of wrapping back to the start.

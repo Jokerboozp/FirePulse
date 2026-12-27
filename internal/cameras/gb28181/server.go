@@ -136,9 +136,7 @@ func NewServer(cfg Config, cb Callbacks, log *slog.Logger) (*Server, error) {
 	}
 	srv.OnRegister(s.handleRegister)
 	srv.OnMessage(s.handleMessage)
-	srv.OnBye(func(req *sip.Request, tx sip.ServerTransaction) {
-		_ = tx.Respond(sip.NewResponseFromRequest(req, sip.StatusOK, "OK", nil))
-	})
+	srv.OnBye(s.handleBye)
 	return s, nil
 }
 
@@ -169,12 +167,54 @@ func (s *Server) Close() {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
+	var wg sync.WaitGroup
 	for _, id := range ids {
-		_ = s.StopPlay(ctx, id)
+		wg.Add(1)
+		go func(streamID string) {
+			defer wg.Done()
+			_ = s.StopPlay(ctx, streamID)
+		}(id)
 	}
+	wg.Wait()
 	_ = s.client.Close()
 	_ = s.srv.Close()
 	_ = s.ua.Close()
+}
+
+func (s *Server) handleBye(req *sip.Request, tx sip.ServerTransaction) {
+	if callIDHdr := req.CallID(); callIDHdr != nil {
+		var remoteTag, localTag string
+		if fromHdr := req.From(); fromHdr != nil && fromHdr.Params != nil {
+			remoteTag, _ = fromHdr.Params.Get("tag")
+		}
+		if toHdr := req.To(); toHdr != nil && toHdr.Params != nil {
+			localTag, _ = toHdr.Params.Get("tag")
+		}
+		s.removeDialogByBye(strings.TrimSpace(callIDHdr.Value()), strings.TrimSpace(remoteTag), strings.TrimSpace(localTag))
+	}
+	if tx != nil {
+		_ = tx.Respond(sip.NewResponseFromRequest(req, sip.StatusOK, "OK", nil))
+	}
+}
+
+func (s *Server) removeDialogByBye(callID, remoteTag, localTag string) {
+	if callID == "" {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for streamID, dlg := range s.dialogs {
+		if dlg.CallID != callID {
+			continue
+		}
+		if localTag != "" && dlg.FromTag != "" && localTag != dlg.FromTag {
+			continue
+		}
+		if remoteTag != "" && dlg.ToTag != "" && remoteTag != dlg.ToTag {
+			continue
+		}
+		delete(s.dialogs, streamID)
+	}
 }
 
 const maxPendingNonces = 4096
@@ -542,9 +582,7 @@ func (s *Server) startInvite(ctx context.Context, streamID, gbDeviceID, gbChanne
 		case <-ctx.Done():
 			return "", fmt.Errorf("等待国标点播响应超时: %w", ctx.Err())
 		case <-tx.Done():
-			if finalRes == nil {
-				return "", errors.New("国标点播事务提前结束")
-			}
+			return "", errors.New("国标点播事务提前结束")
 		case res := <-tx.Responses():
 			if res == nil {
 				return "", errors.New("未收到国标点播响应")

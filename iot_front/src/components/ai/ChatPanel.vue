@@ -70,7 +70,7 @@ defineExpose({ follow, scheduleScroll })
 </script>
 
 <template>
-  <ui-card shadow="never" class="surface-card chat-card ai-chat-card">
+  <ui-card class="surface-card chat-card ai-chat-card">
     <template #header>
       <div class="card-header chat-header">
         <div class="chat-workflow">
@@ -90,7 +90,7 @@ defineExpose({ follow, scheduleScroll })
         </div>
       </div>
     </template>
-    <ui-alert v-if="workflowError" class="chat-workflow-error" :title="workflowError" type="error" :closable="false" show-icon
+    <ui-alert v-if="workflowError" class="chat-workflow-error" :title="workflowError" type="error" :closable="false"
       ><ui-button plain size="small" @click="emit('reload')">重新加载</ui-button></ui-alert
     >
     <ui-alert
@@ -99,7 +99,6 @@ defineExpose({ follow, scheduleScroll })
       title="暂无可用智能体：需由管理员配置 AI 模型与工作流引擎后才能提问。"
       type="info"
       :closable="false"
-      show-icon
     />
     <div v-if="quickQuestions.length" class="quick-prompts">
       <span class="quick-prompts-label">快捷提问</span>

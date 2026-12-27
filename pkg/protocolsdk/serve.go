@@ -158,17 +158,36 @@ func Serve(p Protocol) {
 		return
 	}
 	// One-shot stdin/stdout invocation.
-	data, err := io.ReadAll(os.Stdin)
+	hasError, err := serveOneShot(p, os.Stdin, os.Stdout)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
-	resp := handleLine(p, bytes.TrimSpace(data))
-	out, _ := json.Marshal(resp)
-	_, _ = os.Stdout.Write(append(out, '\n'))
-	if resp.Error != "" {
+	if hasError {
 		os.Exit(1)
 	}
+}
+
+func marshalResponse(resp workerResponse) ([]byte, bool) {
+	encoded, err := json.Marshal(resp)
+	if err != nil {
+		resp = workerResponse{RequestID: resp.RequestID, Error: err.Error()}
+		encoded, _ = json.Marshal(resp)
+	}
+	return encoded, resp.Error != ""
+}
+
+func serveOneShot(p Protocol, in io.Reader, out io.Writer) (bool, error) {
+	data, err := io.ReadAll(in)
+	if err != nil {
+		return true, err
+	}
+	resp := handleLine(p, bytes.TrimSpace(data))
+	encoded, hasError := marshalResponse(resp)
+	if _, err := out.Write(append(encoded, '\n')); err != nil {
+		return true, err
+	}
+	return hasError, nil
 }
 
 func serveStream(p Protocol, in io.Reader, out io.Writer) error {
@@ -180,10 +199,7 @@ func serveStream(p Protocol, in io.Reader, out io.Writer) error {
 			continue
 		}
 		resp := handleLine(p, line)
-		encoded, err := json.Marshal(resp)
-		if err != nil {
-			encoded, _ = json.Marshal(workerResponse{Error: err.Error()})
-		}
+		encoded, _ := marshalResponse(resp)
 		if _, err := out.Write(append(encoded, '\n')); err != nil {
 			return err
 		}

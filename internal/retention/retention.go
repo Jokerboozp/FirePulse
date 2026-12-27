@@ -140,7 +140,7 @@ func (s *Service) RunOnce(ctx context.Context) (Result, error) {
 			s.inc("retention_failed_total")
 			s.log.Error("retention partition drop failed", "table", table.Name, "error", err)
 		}
-		deleted, err := s.purge(ctx, table.Name, time.Time{}, cutoff)
+		deleted, err := s.purge(ctx, table.Name, cutoff)
 		result[table.Name] = deleted
 		if deleted > 0 && s.metrics != nil {
 			s.metrics.Add("retention_deleted_total", uint64(deleted))
@@ -172,10 +172,10 @@ func (s *Service) RunOnce(ctx context.Context) (Result, error) {
 	return result, errors.Join(failures...)
 }
 
-func (s *Service) purge(ctx context.Context, table string, from, to time.Time) (int64, error) {
+func (s *Service) purge(ctx context.Context, table string, to time.Time) (int64, error) {
 	var total int64
 	for {
-		n, err := s.store.PurgeRange(ctx, table, from, to, s.cfg.BatchSize)
+		n, err := s.store.PurgeRange(ctx, table, time.Time{}, to, s.cfg.BatchSize)
 		total += n
 		if err != nil || n < int64(max(s.cfg.BatchSize, 1)) {
 			return total, err

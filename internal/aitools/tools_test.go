@@ -297,6 +297,41 @@ func TestQueryKnowledgeBaseEnforcesBindingFiltersAndComponentPoints(t *testing.T
 	if len(hits) != 1 || hits[0].DocumentID != "doc-allowed" {
 		t.Fatalf("binding filters bypassed: got %+v", hits)
 	}
+
+	// Empty workflowId in non-strict (browser) mode must be rejected rather than
+	// widening the search across all workflows in the tenant.
+	browserCtx := auth.ContextWithClaims(ctx, auth.Claims{TenantID: "t1", Username: "admin", Role: "admin"})
+	if _, err := aitools.QueryKnowledgeBase(browserCtx, engine, aitools.Options{StrictScope: false}, aitools.KnowledgeBaseInput{
+		Question:   "消防 烟感 误报",
+		WorkflowID: "   ",
+	}); err == nil {
+		t.Fatal("expected error for empty workflowId in non-strict mode")
+	}
+
+	// Strict workflow MCP token without Knowledge scope must be rejected even if
+	// the tool input specifies a workflowId.
+	noKnowledgeClaims := claims
+	noKnowledgeClaims.Knowledge = nil
+	noKnowledgeCtx := devicescope.With(auth.ContextWithClaims(ctx, noKnowledgeClaims), devicescope.Scope{Tenant: "t1", All: true})
+	if _, err := aitools.QueryKnowledgeBase(noKnowledgeCtx, engine, aitools.Options{StrictScope: true}, aitools.KnowledgeBaseInput{
+		Question:   "消防 烟感 误报",
+		WorkflowID: "ops-assistant",
+	}); err == nil {
+		t.Fatal("expected error for workflow MCP token without Knowledge scope")
+	}
+
+	// Disabled workflow binding must be rejected in browser mode too.
+	if err := repo.SaveWorkflowKnowledgeBinding(ctx, model.WorkflowKnowledgeBinding{
+		TenantID: "t1", WorkflowID: "ops-assistant", RetrievalMode: "disabled",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := aitools.QueryKnowledgeBase(browserCtx, engine, aitools.Options{StrictScope: false}, aitools.KnowledgeBaseInput{
+		Question:   "消防 烟感 误报",
+		WorkflowID: "ops-assistant",
+	}); err == nil {
+		t.Fatal("expected disabled workflow knowledge binding to be rejected")
+	}
 }
 
 type samplePluginModule struct {

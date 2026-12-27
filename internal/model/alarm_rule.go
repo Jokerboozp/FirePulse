@@ -3,6 +3,7 @@ package model
 import (
 	"encoding/json"
 	"fmt"
+	"math"
 	"strings"
 )
 
@@ -189,6 +190,70 @@ type OutboxEvent struct {
 	Payload []byte
 }
 
+func sanitizeJSONValue(v any) any {
+	switch x := v.(type) {
+	case float64:
+		if math.IsNaN(x) || math.IsInf(x, 0) {
+			return nil
+		}
+		return x
+	case float32:
+		if math.IsNaN(float64(x)) || math.IsInf(float64(x), 0) {
+			return nil
+		}
+		return x
+	case map[string]any:
+		out := make(map[string]any, len(x))
+		for k, item := range x {
+			out[k] = sanitizeJSONValue(item)
+		}
+		return out
+	case []any:
+		out := make([]any, len(x))
+		for i, item := range x {
+			out[i] = sanitizeJSONValue(item)
+		}
+		return out
+	default:
+		if _, err := json.Marshal(v); err != nil {
+			return nil
+		}
+		return v
+	}
+}
+
+func marshalAlarmEventPayload(alarm Alarm) []byte {
+	if payload, err := json.Marshal(alarm); err == nil {
+		return payload
+	}
+	if math.IsNaN(alarm.Confidence) || math.IsInf(alarm.Confidence, 0) {
+		alarm.Confidence = 0
+	}
+	if alarm.Location != nil {
+		loc := *alarm.Location
+		if loc.X != nil && (math.IsNaN(*loc.X) || math.IsInf(*loc.X, 0)) {
+			loc.X = nil
+		}
+		if loc.Y != nil && (math.IsNaN(*loc.Y) || math.IsInf(*loc.Y, 0)) {
+			loc.Y = nil
+		}
+		alarm.Location = &loc
+	}
+	if alarm.Details != nil {
+		if cleaned, ok := sanitizeJSONValue(alarm.Details).(map[string]any); ok {
+			alarm.Details = cleaned
+		} else {
+			alarm.Details = nil
+		}
+	}
+	if payload, err := json.Marshal(alarm); err == nil {
+		return payload
+	}
+	alarm.Details = nil
+	payload, _ := json.Marshal(alarm)
+	return payload
+}
+
 // AlarmReportEvent snapshots one accepted report: this report's details and
 // time with the persisted alarm identity and accumulated trigger count.
 func AlarmReportEvent(saved, report Alarm) OutboxEvent {
@@ -196,13 +261,11 @@ func AlarmReportEvent(saved, report Alarm) OutboxEvent {
 	report.FirstTriggeredAt = saved.FirstTriggeredAt
 	report.TriggerCount = saved.TriggerCount
 	report.Status = saved.Status
-	payload, _ := json.Marshal(report)
-	return OutboxEvent{Topic: TopicAlarmReported, Key: saved.ID, Payload: payload}
+	return OutboxEvent{Topic: TopicAlarmReported, Key: saved.ID, Payload: marshalAlarmEventPayload(report)}
 }
 
 // AlarmRecoveredEvent snapshots an alarm transitioned to RECOVERED for
 // transactional outbox delivery on TopicAlarmRecovered.
 func AlarmRecoveredEvent(alarm Alarm) OutboxEvent {
-	payload, _ := json.Marshal(alarm)
-	return OutboxEvent{Topic: TopicAlarmRecovered, Key: alarm.ID, Payload: payload}
+	return OutboxEvent{Topic: TopicAlarmRecovered, Key: alarm.ID, Payload: marshalAlarmEventPayload(alarm)}
 }

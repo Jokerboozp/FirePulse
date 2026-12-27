@@ -116,7 +116,7 @@ func validateResponse(operation string, dataLength int, result Response) error {
 			if result.Consumed != 0 || result.Reply != "" || result.DeviceID != "" || result.Skip {
 				return errors.New("等待完整帧时不能消耗数据、标识设备或发送应答")
 			}
-		} else if result.Consumed <= 0 || result.Consumed > dataLength || (result.DeviceID != "" && !ValidDeviceID(result.DeviceID)) {
+		} else if result.Consumed <= 0 || result.Consumed > dataLength || (result.DeviceID != "" && !model.ValidProtocolDeviceID(result.DeviceID)) {
 			return errors.New("协议接入结果需要有效的帧长度和设备标识")
 		}
 	case "encode":
@@ -132,5 +132,3 @@ func validateResponse(operation string, dataLength int, result Response) error {
 	}
 	return nil
 }
-
-func ValidDeviceID(id string) bool { return model.ValidProtocolDeviceID(id) }

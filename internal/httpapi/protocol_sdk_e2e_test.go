@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -327,7 +328,7 @@ func TestProtocolUpgradeImpactRegressionAndFloorplanEvents(t *testing.T) {
 	cfg := config.Load()
 	cfg.JWTSecret = "protocol-impact-regression-test-key"
 	srv := New(cfg, engine, metrics.New(), log)
-	adminToken, err := srv.auth.Issue("tester", "t1", "admin", nil, time.Hour)
+	adminToken, err := srv.auth.IssueWithACL("tester", "t1", "admin", nil, nil, time.Hour)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -447,5 +448,78 @@ func TestProtocolUpgradeImpactRegressionAndFloorplanEvents(t *testing.T) {
 	}
 	if len(evOut["alarms"].([]any)) != 1 || len(evOut["devices"].([]any)) != 1 {
 		t.Fatalf("floorplan-only user missed realtime events: %#v", evOut)
+	}
+}
+
+func TestProtocolVariantsRelativeEntrypointImpactPaginationAndIngressHexRaw(t *testing.T) {
+	// 1. storeProtocolVariants normalizes relative entrypoint paths like "./bin/worker".
+	root := t.TempDir()
+	dir := filepath.Join(root, "protocol-releases", "t1", "demo", "1.0.0")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	native := runtime.GOOS + "-" + runtime.GOARCH
+	foreign := "linux-arm64"
+	if native == foreign {
+		foreign = "linux-amd64"
+	}
+	entries := map[string][]byte{
+		"bin/native-worker":       []byte("native-bin"),
+		"bin/foreign-worker":      []byte("foreign-bin"),
+		"samples/cases.json":      []byte(`[]`),
+		"samples/operations.json": []byte(`[]`),
+	}
+	artifact := map[string]any{}
+	manifest := protocolPackageManifestV2{
+		Entrypoints: map[string]string{
+			native:  "./bin/native-worker",
+			foreign: "./bin/foreign-worker",
+		},
+	}
+	if _, err := storeProtocolVariants(root, dir, artifact, entries, manifest); err != nil {
+		t.Fatalf("storeProtocolVariants failed on relative entrypoint: %v", err)
+	}
+	variants, _ := artifact["variants"].(map[string]any)
+	if variants[foreign] == nil {
+		t.Fatalf("foreign variant missing: %+v", artifact)
+	}
+
+	// 2. previewRaw with hex PayloadFormat accepts hex frames containing A-F even with a non-hex snapshot.
+	snap := &model.RawMessage{MessageID: "raw_1", TenantID: "t1", PayloadFormat: "json", Payload: json.RawMessage(`{"a":1}`)}
+	hexRelease := model.ProtocolRelease{TenantID: "t1", ProtocolID: "p", Version: "1.0.0", Transport: "TCP", PayloadFormat: "hex"}
+	raw, err := previewRaw(hexRelease, "dev-1", 1000, "AABBCC", json.RawMessage(`null`), snap)
+	if err != nil {
+		t.Fatalf("previewRaw failed for hex frame: %v", err)
+	}
+	if raw.PayloadFormat != "hex" || string(raw.Payload) != `"AABBCC"` {
+		t.Fatalf("unexpected preview raw: format=%q payload=%s", raw.PayloadFormat, string(raw.Payload))
+	}
+
+	// 3. productProtocolBindingImpact paginates beyond 500 devices for online/offline counts.
+	ctx := context.Background()
+	repo := memory.NewRepository()
+	_ = repo.SaveProduct(ctx, model.Product{TenantID: "t1", ID: "prod-many", Name: "批量设备", Status: "ENABLED"})
+	_ = repo.CreateProtocolRelease(ctx, model.ProtocolRelease{TenantID: "t1", ProtocolID: "iot-standard", Version: "1.0.0", Transport: "MQTT_HTTP", PayloadFormat: "json", ParserType: parser.StandardParserName, Status: "PUBLISHED"})
+	const totalDevices = 505
+	for i := range totalDevices {
+		id := fmt.Sprintf("dev-%04d", i)
+		_ = repo.SaveManagedDevice(ctx, model.ManagedDevice{TenantID: "t1", ProductID: "prod-many", ID: id, Name: id, Status: "ENABLED", AccessKey: "k-" + id})
+		status := "ONLINE"
+		if i == totalDevices-1 {
+			status = "OFFLINE"
+		}
+		_ = repo.UpsertDeviceState(ctx, model.DeviceState{TenantID: "t1", DeviceID: id, BusinessStatus: status})
+	}
+	cfg := config.Load()
+	cfg.AdminUser, cfg.AdminPassword, cfg.AdminTenants = "root", "impact-root-password", []string{"t1"}
+	cfg.JWTSecret = "impact-pagination-test-secret-0123456789"
+	cfg.DevMode = true
+	api := New(cfg, &core.Engine{Repo: devicescope.Wrap(repo), Clock: ports.RealClock{}, Bus: local.NewBus(), Realtime: local.NewRealtime()}, metrics.New(), slog.New(slog.NewTextHandler(io.Discard, nil)))
+	srv := httptest.NewServer(api.Handler())
+	defer srv.Close()
+	admin := requestJSON(t, srv.Client(), http.MethodPost, srv.URL+"/api/v1/auth/login", "", map[string]any{"username": "root", "password": cfg.AdminPassword, "tenantId": "t1"}, 200)["accessToken"].(string)
+	impact := requestJSON(t, srv.Client(), http.MethodGet, srv.URL+"/api/v2/products/prod-many/protocol-binding/impact?protocolId=iot-standard&version=1.0.0", admin, nil, 200)
+	if int(impact["totalDevices"].(float64)) != totalDevices || int(impact["onlineDevices"].(float64)) != totalDevices-1 || int(impact["offlineDevices"].(float64)) != 1 {
+		t.Fatalf("impact counts truncated: %+v", impact)
 	}
 }

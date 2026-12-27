@@ -18,9 +18,8 @@ type DeviceSignalStore interface {
 }
 
 // DeviceTelemetryStats aggregates reported numeric properties and report
-// counts per device over [start, end] in the store, so health signals do not
-// read individual messages. With ClickHouse, property statistics come from
-// its telemetry table and report counts from PostgreSQL.
+// counts per device over [start, end] in the store (PostgreSQL or memory),
+// so health signals do not read individual messages.
 type DeviceTelemetryStats interface {
 	DevicePropertyStats(ctx context.Context, tenant string, start, end int64, ranges []model.PropertyRange) ([]model.DevicePropertyStat, error)
 	DeviceReportStats(ctx context.Context, tenant string, start, end int64) ([]model.DeviceReportStat, error)

@@ -92,9 +92,16 @@ func (a *Archive) PutObject(_ context.Context, bucket, key string, r io.Reader, 
 	if err != nil {
 		return "", err
 	}
-	defer f.Close()
-	_, err = io.Copy(f, r)
-	return fmt.Sprintf("local://%s/%s", bucket, key), err
+	_, copyErr := io.Copy(f, r)
+	closeErr := f.Close()
+	if copyErr != nil {
+		_ = os.Remove(full)
+		return "", copyErr
+	}
+	if closeErr != nil {
+		return "", closeErr
+	}
+	return fmt.Sprintf("local://%s/%s", bucket, key), nil
 }
 func (a *Archive) GetObject(_ context.Context, bucket, key string) (io.ReadCloser, error) {
 	path, err := a.objectPath(bucket, key)

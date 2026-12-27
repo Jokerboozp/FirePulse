@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 
+	"iot-platform/internal/idgen"
 	"iot-platform/internal/model"
 	"iot-platform/internal/ports"
 )
@@ -16,7 +17,7 @@ func (e *Engine) raiseDirectAlarm(ctx context.Context, msg model.StandardMessage
 	now := e.Clock.Now().UnixMilli()
 	alarmType, level := directAlarmMetadata(msg)
 	a := model.Alarm{
-		ID: id("alarm"), TenantID: msg.TenantID, RuleID: directAlarmRuleID(alarmType), TriggerID: msg.MessageID,
+		ID: idgen.Prefixed("alarm"), TenantID: msg.TenantID, RuleID: directAlarmRulePrefix + alarmType, TriggerID: msg.MessageID,
 		DeviceID: msg.DeviceID, DeviceName: e.alarmDeviceName(ctx, msg.TenantID, msg.DeviceID), AlarmType: alarmType, AlarmLevel: level, Status: "ACTIVE", Source: "device",
 		CityCode: tag(msg, "cityCode", "unknown"), DistrictCode: tag(msg, "districtCode", "unknown"),
 		BuildingID: tag(msg, "buildingId", "unknown"), DeviceType: tag(msg, "deviceType", msg.ProductID),
@@ -37,10 +38,6 @@ func (e *Engine) raiseDirectAlarm(ctx context.Context, msg model.StandardMessage
 	}
 	e.flushOutbox(ctx)
 	return saved, created, nil
-}
-
-func directAlarmRuleID(alarmType string) string {
-	return directAlarmRulePrefix + alarmType
 }
 
 func firstMessageValue(msg model.StandardMessage, keys ...string) any {
@@ -208,18 +205,7 @@ func directAlarmCleared(msg model.StandardMessage) bool {
 	if msg.MessageType != model.PropertyReport && msg.MessageType != model.StateChange {
 		return false
 	}
-	found := false
-	for _, key := range []string{"alarm", "fireAlarm", "smoke", "smokeDetected", "fault", "offline", "powerFault", "openCircuit", "shortCircuit", "removed", "sensorFault", "upgradeFault"} {
-		value, ok := messageValue(msg, key)
-		if !ok {
-			continue
-		}
-		found = true
-		if truthy(value) {
-			return false
-		}
-	}
-	return found
+	return len(clearedDirectAlarmTypes(msg)) > 0
 }
 
 var directRecoverableAlarmTypes = []string{"FIRE", "SMOKE_DETECTED", "FLAME_DETECTED", "WATER_PRESSURE_LOW", "ELECTRICAL_FIRE", "GAS_LEAK", "DEVICE_FAULT", "DEVICE_OFFLINE", "MANUAL_ALARM"}
@@ -246,9 +232,6 @@ func (e *Engine) recoverDirectAlarms(ctx context.Context, msg model.StandardMess
 		ExcludeComponent: true,
 		AlarmTypes:       clearedTypes,
 	}, func(listed model.Alarm) bool {
-		return listed.ComponentID == "" &&
-			!strings.Contains(listed.RuleID, ":external:") &&
-			strings.HasPrefix(listed.RuleID, directAlarmRulePrefix) &&
-			directAlarmTypeCleared(msg, listed.AlarmType)
+		return !strings.Contains(listed.RuleID, ":external:")
 	})
 }

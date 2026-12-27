@@ -110,10 +110,18 @@ const (
 	rawDefaultWindow = 7 * 24 * time.Hour
 )
 
+func (s *Server) rawIndexError(w http.ResponseWriter, r *http.Request, err error, missing string) {
+	if errors.Is(err, model.ErrNotFound) || errors.Is(err, devicescope.ErrDenied) {
+		problem(w, 404, missing)
+		return
+	}
+	s.fail(w, r, err, "读取原始报文索引失败")
+}
+
 func (s *Server) rawDetail(w http.ResponseWriter, r *http.Request) {
 	idx, err := s.engine.Repo.GetRawIndex(r.Context(), claims(r).TenantID, r.PathValue("id"))
 	if err != nil {
-		problem(w, 404, "raw message not found")
+		s.rawIndexError(w, r, err, "raw message not found")
 		return
 	}
 	raw, err := s.engine.GetRaw(r.Context(), idx)
@@ -135,7 +143,7 @@ func (s *Server) rawDetail(w http.ResponseWriter, r *http.Request) {
 func (s *Server) downloadRaw(w http.ResponseWriter, r *http.Request) {
 	idx, err := s.engine.Repo.GetRawIndex(r.Context(), claims(r).TenantID, r.PathValue("id"))
 	if err != nil {
-		problem(w, 404, "raw message not found")
+		s.rawIndexError(w, r, err, "raw message not found")
 		return
 	}
 	raw, err := s.engine.GetRaw(r.Context(), idx)
@@ -182,9 +190,9 @@ func (s *Server) downloadRawBatch(w http.ResponseWriter, r *http.Request) {
 		Message model.RawMessage
 	}
 	type fetchResult struct {
-		item     archivedRaw
-		notFound bool
-		err      error
+		item archivedRaw
+
+		err error
 	}
 	fetched := make([]fetchResult, len(ids))
 	tenantID := claims(r).TenantID
@@ -201,7 +209,7 @@ func (s *Server) downloadRawBatch(w http.ResponseWriter, r *http.Request) {
 			defer func() { <-sem }()
 			idx, err := s.engine.Repo.GetRawIndex(ctx, tenantID, msgID)
 			if err != nil {
-				fetched[pos] = fetchResult{notFound: true, err: err}
+				fetched[pos] = fetchResult{err: err}
 				return
 			}
 			fetched[pos] = fetchResult{item: archivedRaw{Index: idx}}
@@ -210,8 +218,8 @@ func (s *Server) downloadRawBatch(w http.ResponseWriter, r *http.Request) {
 	wg.Wait()
 	totalPayloadSize := 0
 	for i, id := range ids {
-		if fetched[i].notFound {
-			problem(w, 404, "raw message not found: "+id)
+		if err := fetched[i].err; err != nil {
+			s.rawIndexError(w, r, err, "raw message not found: "+id)
 			return
 		}
 		totalPayloadSize += fetched[i].item.Index.PayloadSize

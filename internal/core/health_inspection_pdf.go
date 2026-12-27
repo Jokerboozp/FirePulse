@@ -489,13 +489,15 @@ func drawInspectionDeviceRow(c *inspectionPDFCanvas, item model.DeviceHealthItem
 	c.mixedText(50, top-28, "产品 "+inspectionPDFShorten(item.ProductID, 20), 7.8, inspectionPDFMuted, "F2")
 	c.mixedText(50, top-40, "ID "+inspectionPDFShorten(item.DeviceID, 24), 7.8, inspectionPDFMuted, "F2")
 
-	drawInspectionBadge(c, 205, top-11, inspectionBusinessStatus(item.BusinessStatus), inspectionBusinessColor(item.BusinessStatus), 80)
-	drawInspectionBadge(c, 293, top-11, inspectionDataStatus(item.DataStatus), inspectionDataColor(item.DataStatus), 69)
+	business := lookupInspectionBadge(inspectionBusinessMeta, item.BusinessStatus, "未记录")
+	drawInspectionBadge(c, 205, top-11, business.label, business.color, 80)
+	data := lookupInspectionBadge(inspectionDataMeta, item.DataStatus, "未记录")
+	drawInspectionBadge(c, 293, top-11, data.label, data.color, 69)
 	c.mixedText(370, top-18, inspectionTime(item.LastSeenAt), 8, inspectionPDFText, "F2")
 
-	severity := inspectionSeverityColor(item.Severity)
-	drawInspectionBadge(c, 470, top-11, inspectionSeverity(item.Severity), severity, 75)
-	c.mixedText(470, top-32, fmt.Sprintf("活动告警 %d", item.ActiveAlarmCount), 7.8, severity, "F2")
+	severity := lookupInspectionBadge(inspectionSeverityMeta, item.Severity, "未分级")
+	drawInspectionBadge(c, 470, top-11, severity.label, severity.color, 75)
+	c.mixedText(470, top-32, fmt.Sprintf("活动告警 %d", item.ActiveAlarmCount), 7.8, severity.color, "F2")
 
 	y := top - 51
 	for _, finding := range inspectionPDFFindings(item) {
@@ -562,42 +564,11 @@ var (
 	}
 )
 
-func lookupInspectionLabel(table map[string]inspectionLabelColor, value, fallback string) string {
+func lookupInspectionBadge(table map[string]inspectionLabelColor, value, fallback string) inspectionLabelColor {
 	if item, ok := table[strings.ToUpper(strings.TrimSpace(value))]; ok {
-		return item.label
+		return item
 	}
-	return inspectionPDFFallback(value, fallback)
-}
-
-func lookupInspectionColor(table map[string]inspectionLabelColor, value string) inspectionPDFColor {
-	if item, ok := table[strings.ToUpper(strings.TrimSpace(value))]; ok {
-		return item.color
-	}
-	return inspectionPDFMuted
-}
-
-func inspectionBusinessStatus(value string) string {
-	return lookupInspectionLabel(inspectionBusinessMeta, value, "未记录")
-}
-
-func inspectionDataStatus(value string) string {
-	return lookupInspectionLabel(inspectionDataMeta, value, "未记录")
-}
-
-func inspectionSeverity(value string) string {
-	return lookupInspectionLabel(inspectionSeverityMeta, value, "未分级")
-}
-
-func inspectionBusinessColor(value string) inspectionPDFColor {
-	return lookupInspectionColor(inspectionBusinessMeta, value)
-}
-
-func inspectionDataColor(value string) inspectionPDFColor {
-	return lookupInspectionColor(inspectionDataMeta, value)
-}
-
-func inspectionSeverityColor(value string) inspectionPDFColor {
-	return lookupInspectionColor(inspectionSeverityMeta, value)
+	return inspectionLabelColor{label: inspectionPDFFallback(value, fallback), color: inspectionPDFMuted}
 }
 
 func inspectionPDFTint(color inspectionPDFColor) inspectionPDFColor {

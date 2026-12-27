@@ -83,21 +83,14 @@ func MatchRule(rule model.AlarmRule, msg model.StandardMessage) bool {
 }
 
 func ValidateGengineExpression(expression string) error {
-	_, err := evaluateGengine(expression, model.StandardMessage{Properties: map[string]any{"temperature": 0.0}, Tags: map[string]string{}, Event: map[string]any{}}, false)
+	_, err := compileExpression(expression)
 	return err
 }
 
 func EvaluateGengineExpression(expression string, msg model.StandardMessage) (bool, error) {
-	return evaluateGengine(expression, msg, true)
-}
-
-func evaluateGengine(expression string, msg model.StandardMessage, execute bool) (bool, error) {
 	compiled, err := compileExpression(expression)
 	if err != nil {
 		return false, err
-	}
-	if !execute {
-		return false, nil
 	}
 	val, err := evalExpr(compiled.expr, compiled.byName, msg)
 	if err != nil {

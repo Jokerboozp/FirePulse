@@ -13,10 +13,6 @@ export const diagnosisTagTypes = { success: 'success', info: 'info', warning: 'w
 // 标准协议和 HTTP 托管上报由平台签发凭据，可以使用平台生成的设备编号。
 export const usesPlatformIdentity = mode => mode === 'standard' || mode === 'managed'
 
-export function preflightQuery(draft) {
-  return new URLSearchParams({ productId: draft.productId }).toString()
-}
-
 function connectionMode(plan, choice) {
   if (plan?.mode !== 'listener') return plan?.mode || ''
   return choice === 'dial' ? 'dial' : 'listener'
@@ -122,7 +118,7 @@ export function parseDeviceRows(text, mode = '', deviceRole = 'DIRECT') {
   if (records.length > 1000) throw new Error('每次最多添加 1000 台设备')
   const seen = new Set()
   return records.map((cells, index) => {
-    const [id, name, description = '', host = '', port = '', unitId = '1'] = cells
+    const [id, name, description = '', host = '', port = '', station] = cells
     if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(id || '')) throw new Error(`第 ${index + 1} 行设备编号无效`)
     if (!name) throw new Error(`第 ${index + 1} 行缺少设备名称`)
     if (seen.has(id)) throw new Error(`设备编号 ${id} 重复`)
@@ -132,9 +128,12 @@ export function parseDeviceRows(text, mode = '', deviceRole = 'DIRECT') {
       if (!host) throw new Error(`第 ${index + 1} 行缺少设备地址`)
       const n = Number(port || (mode === 'poll' ? 502 : 0))
       if (!Number.isInteger(n) || n < 1 || n > 65535) throw new Error(`第 ${index + 1} 行端口无效`)
-      result.connection = { mode, host, port: n, ...(mode === 'poll' ? { unitId: Number(unitId), timeoutMs: 3000 } : {}) }
-      if (mode === 'poll' && (!Number.isInteger(Number(unitId)) || Number(unitId) < 0 || Number(unitId) > 255))
-        throw new Error(`第 ${index + 1} 行站号无效`)
+      result.connection = { mode, host, port: n }
+      if (mode === 'poll') {
+        const unitId = Number(station || 1)
+        if (!Number.isInteger(unitId) || unitId < 0 || unitId > 255) throw new Error(`第 ${index + 1} 行站号无效`)
+        Object.assign(result.connection, { unitId, timeoutMs: 3000 })
+      }
     }
     return result
   })

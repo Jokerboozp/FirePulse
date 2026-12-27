@@ -12,6 +12,7 @@ FROM nginxinc/nginx-unprivileged:1.27-alpine@sha256:65e3e85dbaed8ba248841d9d58a8
 ENV IOT_API_UPSTREAM=platform-api:8081
 COPY nginx.conf /etc/nginx/templates/default.conf.template
 COPY docker/15-torchlink-tls.sh /docker-entrypoint.d/15-torchlink-tls.sh
+COPY docker/proxy-headers.conf /etc/nginx/snippets/torchlink-proxy.conf
 COPY docker/security-headers.conf /etc/nginx/snippets/torchlink-security.conf
 COPY --from=build /app/dist /usr/share/nginx/html
 # The TLS entrypoint writes its listen and redirect snippets here at start.

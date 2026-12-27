@@ -55,9 +55,6 @@ ALTER TABLE raw_archive_index ADD COLUMN IF NOT EXISTS parse_error text NOT NULL
 CREATE INDEX IF NOT EXISTS raw_archive_device_time_idx ON raw_archive_index(tenant_id, device_id, received_at DESC);
 CREATE INDEX IF NOT EXISTS raw_archive_product_time_idx ON raw_archive_index(tenant_id, product_id, received_at DESC);
 
--- Low-frequency raw payloads stay in PostgreSQL during the day. The daily
--- backup worker exports this table together with ClickHouse raw payloads to
--- one object storage JSONL artifact.
 CREATE TABLE IF NOT EXISTS raw_message_log (
   tenant_id text NOT NULL, message_id text NOT NULL, product_id text NOT NULL,
   device_id text NOT NULL, protocol text, payload_format text,
@@ -429,7 +426,6 @@ CREATE TABLE IF NOT EXISTS object_cleanup (
  PRIMARY KEY (bucket, object_key)
 );
 
--- Durable single-node event bus used when IOT_KAFKA_BROKERS is unset.
 CREATE TABLE IF NOT EXISTS event_bus_message (
  id bigserial PRIMARY KEY,
  topic text NOT NULL,

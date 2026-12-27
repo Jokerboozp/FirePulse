@@ -342,6 +342,8 @@ func (s *Service) verifyParentEvidence(ctx context.Context, tenant, id string, s
 	since = max(since, d.UpdatedAt)
 	if binding, e := s.Repo.GetProductProtocolBinding(ctx, tenant, d.ProductID); e == nil {
 		since = max(since, binding.UpdatedAt)
+	} else if !errors.Is(e, model.ErrNotFound) {
+		return false, e
 	}
 	profileFingerprint := ""
 	if d.ConnectorProfileID != "" {
@@ -411,30 +413,4 @@ func (s *Service) PopulateReadiness(ctx context.Context, tenant string, items []
 		}
 	}
 	return nil
-}
-
-// TemplateRecord and SaveTemplateRecord are minimal compatibility helpers
-// retained solely for legacy unowned batch onboarding tests.
-func TemplateRecordID(productID string) string { return "template:" + productID }
-
-func (s *Service) TemplateRecord(ctx context.Context, tenant, productID string) (model.OnboardingRecord, model.TemplatePreparation, error) {
-	rec, err := s.Repo.GetOnboardingRecord(ctx, tenant, TemplateRecordID(productID))
-	if errors.Is(err, model.ErrNotFound) {
-		return model.OnboardingRecord{TenantID: tenant, ID: TemplateRecordID(productID), OwnerID: "template", Kind: "template-preparation"}, model.TemplatePreparation{Status: "DRAFT"}, nil
-	}
-	var v model.TemplatePreparation
-	if err == nil {
-		err = json.Unmarshal(rec.Body, &v)
-	}
-	return rec, v, err
-}
-
-func (s *Service) SaveTemplateRecord(ctx context.Context, rec model.OnboardingRecord, v model.TemplatePreparation) (model.OnboardingRecord, error) {
-	body, err := json.Marshal(v)
-	if err != nil {
-		return rec, err
-	}
-	rec.Body = body
-	rec.Status = v.Status
-	return s.Repo.SaveOnboardingRecord(ctx, rec, rec.Revision)
 }

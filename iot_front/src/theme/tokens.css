@@ -5,24 +5,13 @@
  */
 :root {
   /* 品牌色：JetLinks 2.0 科技蓝用于主操作和选中，火焰橙保留给 Logo 与消防高等级强调。 */
-  --brand-primary: #315efb;
   --brand-flame: #f38128;
 
   /* 冷灰白中性色阶（清爽工业物联网视觉）。 */
-  --gray-0: #ffffff;
-  --gray-25: #f7f9fc;
   --gray-50: #f0f2f5;
-  --gray-75: #f3f5f9;
-  --gray-100: #eef2f8;
-  --gray-150: #e5e9f2;
-  --gray-200: #d5dce8;
   --gray-300: #b8c4d9;
   --gray-400: #9ca3af;
   --gray-500: #6b7280;
-  --gray-600: #4b5563;
-  --gray-700: #374151;
-  --gray-800: #1f2937;
-  --gray-900: #111827;
 
   /* 表面与分隔线（L0 画布 -> L1 卡片 -> L2 浮层 -> L3 嵌套/输入）。 */
   --bg: #eef2f6;
@@ -66,7 +55,6 @@
 
   /* 强调色（火焰橙）。 */
   --flame: var(--brand-flame);
-  --flame-soft: #fff4eb;
   --flame-border: #fed7aa;
   --flame-text: #c25912;
 
@@ -102,16 +90,8 @@
   --neutral-dot: #94a3b8;
 
   /* 图表序列色：冷色科技调色板，相邻序列清晰可辨。 */
-  --chart-1: #2f5cf6;
-  --chart-2: #16a34a;
-  --chart-3: #eab308;
-  --chart-4: #e53935;
   --chart-5: #0ea5e9;
-  --chart-6: #8b5cf6;
-  --chart-7: #14b8a6;
   --chart-8: #64748b;
-  --chart-9: #ec4899;
-  --chart-10: #f97316;
   --chart-grid: #dfe5f0;
   --chart-axis: #64748b;
 
@@ -149,7 +129,6 @@
 
   /* 字号层级：页面 24，分区与弹窗 18，卡片 16，正文与表格 14，辅助信息 12–13。 */
   --font-sans: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif;
-  --font-serif: var(--font-sans);
   --font-mono: 'SFMono-Regular', Menlo, Consolas, 'Liberation Mono', monospace;
   --font-size-xs: 12px;
   --font-size-sm: 13px;

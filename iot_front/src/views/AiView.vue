@@ -1,6 +1,7 @@
 <script setup>
+import { agentKey, agentName } from '../knowledge'
 import { can } from '../permissions'
-import { aiProviderOptions as providerOptions, capabilityName } from '../presentation'
+import { providerLabel, capabilityName } from '../presentation'
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { api, apiAll, apiStream, session } from '../api'
 import { copyWithFeedback } from '../clipboard'
@@ -68,48 +69,33 @@ const workflows = ref({ items: [], healthy: false, healthMessage: '正在读取�
 const runConfig = reactive({ model: '' })
 const quickQuestions = computed(() => {
   if (!selectedWorkflow.value) return []
-  const name = workflowName(selectedWorkflow.value)
-  const tools = selectedWorkflow.value.allowedTools || selectedWorkflow.value.tools || []
+  const name = agentName(selectedWorkflow.value)
   const capabilities = selectedCapabilities.value.map(capabilityLabel)
   const prompts = [`请介绍「${name}」可以协助处理哪些任务？`]
-  if (tools.some(tool => String(tool).includes('query_alarm_list')) || capabilities.some(item => item.includes('告警')))
-    prompts.push('当前有哪些高等级活动告警？')
-  if (tools.some(tool => String(tool).includes('query_device_latest')) || capabilities.some(item => item.includes('设备')))
-    prompts.push('请概览当前设备状态和异常设备。')
-  if (tools.some(tool => String(tool).includes('query_knowledge_base')) || capabilities.some(item => item.includes('知识')))
-    prompts.push('查找与当前消防巡检相关的处置知识。')
+  if (capabilities.some(item => item.includes('告警'))) prompts.push('当前有哪些高等级活动告警？')
+  if (capabilities.some(item => item.includes('设备'))) prompts.push('请概览当前设备状态和异常设备。')
+  if (capabilities.some(item => item.includes('知识'))) prompts.push('查找与当前消防巡检相关的处置知识。')
   if (prompts.length === 1) prompts.push(`请按「${name}」的职责给出今天的工作建议。`)
   return prompts.slice(0, 3)
 })
 
 const nonChatWorkflowIds = new Set(['alarm-handler', 'device-health-inspector', 'rule-drafter'])
 const workflowItems = computed(() => (workflows.value.items || []).filter(item => item.enabled !== false && isChatWorkflow(item)))
-const workflowOptions = computed(() => workflowItems.value.map(item => ({ value: workflowKey(item), label: workflowName(item) })))
-const selectedWorkflow = computed(() => workflowItems.value.find(item => workflowKey(item) === selectedWorkflowId.value))
+const workflowOptions = computed(() => workflowItems.value.map(item => ({ value: agentKey(item), label: agentName(item) })))
+const selectedWorkflow = computed(() => workflowItems.value.find(item => agentKey(item) === selectedWorkflowId.value))
 const selectedRun = computed(() => runs.value.find(run => run.id === selectedRunKey.value) || null)
 const activeHealthy = computed(() => Boolean(workflows.value.healthy))
 const activeTone = computed(() => (!workflowItems.value.length ? 'info' : activeHealthy.value ? 'success' : 'danger'))
 const healthMessage = computed(() => workflows.value.healthMessage || 'AI 服务状态未知')
 const isAdmin = computed(() => can('GET /api/v1/ai/workflows/admin'))
-const selectedCapabilities = computed(() => {
-  const value = selectedWorkflow.value?.capabilities || selectedWorkflow.value?.tools || []
-  return Array.isArray(value) ? value : []
-})
+const selectedCapabilities = computed(() =>
+  Array.isArray(selectedWorkflow.value?.capabilities) ? selectedWorkflow.value.capabilities : []
+)
 
-function workflowKey(item) {
-  return item?.id || item?.workflowId || ''
-}
-function workflowName(item) {
-  return item?.name || item?.label || workflowKey(item) || '未命名智能体'
-}
 function capabilityLabel(item) {
-  return capabilityName(typeof item === 'string' ? item : item?.name || item?.id)
+  return capabilityName(item)
 }
 
-function providerLabel(provider) {
-  if (provider === 'disabled') return '未启用'
-  return providerOptions.find(item => item.id === provider)?.label || provider || '未配置'
-}
 
 async function loadRuntime() {
   const requestSequence = ++runtimeRequestSequence
@@ -133,8 +119,8 @@ async function loadRuntime() {
         healthy: Boolean(workflowResult.value?.healthy),
         healthMessage: workflowResult.value?.healthMessage || ''
       }
-      if (!workflowItems.value.some(item => workflowKey(item) === selectedWorkflowId.value))
-        selectedWorkflowId.value = workflowKey(workflowItems.value[0])
+      if (!workflowItems.value.some(item => agentKey(item) === selectedWorkflowId.value))
+        selectedWorkflowId.value = agentKey(workflowItems.value[0])
       applyWorkflowDefaults()
     } else {
       workflowError.value = workflowResult.reason?.message || '工作流列表读取失败'
@@ -145,13 +131,13 @@ async function loadRuntime() {
 }
 
 function isChatWorkflow(item) {
-  return !nonChatWorkflowIds.has(workflowKey(item))
+  return !nonChatWorkflowIds.has(agentKey(item))
 }
 
 // 智能体增删改后刷新可选列表；新建的智能体直接选中。
 async function agentsChanged(id) {
   await loadRuntime()
-  if (id && workflowItems.value.some(item => workflowKey(item) === id)) selectedWorkflowId.value = id
+  if (id && workflowItems.value.some(item => agentKey(item) === id)) selectedWorkflowId.value = id
 }
 
 // 会话切换由 conversation 完成；这里只重置轨迹面板，输入框由对话面板清空。
@@ -167,7 +153,7 @@ watch(
 
 function applyWorkflowDefaults() {
   const workflow = selectedWorkflow.value
-  runConfig.model = runtime.value.config?.model || runtime.value.active?.model || workflow?.defaultModel || workflow?.model || ''
+  runConfig.model = runtime.value.config?.model || runtime.value.active?.model || workflow?.defaultModel || ''
 }
 
 function send(textValue) {
@@ -175,8 +161,8 @@ function send(textValue) {
   if (!text || sending.value) return
   chatPanel.value?.follow()
   return conversation.send(text, {
-    workflowName: workflowName(selectedWorkflow.value),
-    model: runConfig.model || selectedWorkflow.value?.defaultModel || selectedWorkflow.value?.model || ''
+    workflowName: agentName(selectedWorkflow.value),
+    model: runConfig.model || selectedWorkflow.value?.defaultModel || ''
   })
 }
 
@@ -315,7 +301,7 @@ onBeforeUnmount(() => {
       ><ui-button size="small" plain :loading="runtimeLoading" @click="loadRuntime">刷新状态</ui-button>
     </div>
   </div>
-  <ui-alert v-if="runtimeError" class="runtime-warning" :title="runtimeError" type="warning" :closable="false" show-icon />
+  <ui-alert v-if="runtimeError" class="runtime-warning" :title="runtimeError" type="warning" :closable="false" />
 
   <AgentManager v-if="view === 'agents'" @changed="agentsChanged" />
   <div
@@ -438,9 +424,6 @@ onBeforeUnmount(() => {
     min-height: 0;
     align-items: flex-start;
     flex-direction: column;
-  }
-  .runtime-status {
-    font-size: 12px;
   }
   .runtime-actions,
   .runtime-status {

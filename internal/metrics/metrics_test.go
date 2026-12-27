@@ -31,3 +31,24 @@ func TestLabeledSeriesAndHistogramExposition(t *testing.T) {
 		}
 	}
 }
+
+func TestPrometheusGroupsMetricFamiliesWithoutInterleaving(t *testing.T) {
+	r := New()
+	r.Inc("foo")
+	r.Inc("foo_bar")
+	r.Inc(Series("foo", "k", "v"))
+	r.Observe("lat", 1)
+	r.Observe("lat_bar", 2)
+	r.Observe(Series("lat", "k", "v"), 3)
+	out := r.Prometheus()
+
+	assertContiguous := func(first, second, third string) {
+		t.Helper()
+		i1, i2, i3 := strings.Index(out, first), strings.Index(out, second), strings.Index(out, third)
+		if i1 < 0 || i2 < 0 || i3 < 0 || !(i1 < i2 && i2 < i3) {
+			t.Fatalf("interleaved metric families (%d, %d, %d):\n%s", i1, i2, i3, out)
+		}
+	}
+	assertContiguous("# TYPE foo counter\nfoo 1\n", `foo{k="v"} 1`+"\n", "# TYPE foo_bar counter\nfoo_bar 1\n")
+	assertContiguous("# TYPE lat histogram\nlat_bucket{le=\"1\"}", `lat_count{k="v"} 1`+"\n", "# TYPE lat_bar histogram\n")
+}

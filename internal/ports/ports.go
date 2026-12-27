@@ -99,27 +99,19 @@ type KnowledgeDocumentDeleter interface {
 	DeleteKnowledgeDocument(context.Context, string, string, string) error
 }
 
-// RawMessageStore keeps the raw device payload available for parsing, replay
-// and the daily object-storage backup. It is deliberately separate from
-// Archive: MinIO is an object store for completed backups and media, not the
-// per-message write path.
+// RawMessageStore keeps the raw device payload available for parsing and
+// replay. It is separate from Archive, which stores uploaded files such as
+// floor plans, alarm attachments and knowledge documents on the local volume.
 type RawMessageStore interface {
 	PutRaw(context.Context, model.RawMessage) (model.RawArchiveIndex, error)
 	GetRaw(context.Context, model.RawArchiveIndex) (model.RawMessage, error)
 }
 
-// RawMessageDatabase is implemented by the PostgreSQL and ClickHouse
-// adapters. The raw store chooses one database per device according to its
-// configured or observed reporting frequency.
+// RawMessageDatabase is implemented by the PostgreSQL and memory repository
+// adapters; the active repository provides the raw message store directly.
 type RawMessageDatabase interface {
 	SaveRawMessage(context.Context, model.RawMessage) error
 	GetRawMessage(context.Context, string, string) (model.RawMessage, error)
-}
-
-// RawMessageReader is used only for reading legacy MinIO raw objects created
-// before the database-backed raw log path was introduced.
-type RawMessageReader interface {
-	GetRaw(context.Context, model.RawArchiveIndex) (model.RawMessage, error)
 }
 
 type Handler func(context.Context, []byte) error
@@ -165,11 +157,6 @@ type AIPluginInfo struct {
 
 type AIInspectable interface {
 	ProviderInfo() AIPluginInfo
-}
-
-type AIPluginRegistry interface {
-	List() []AIPluginInfo
-	Create(AIPluginConfig) (AIClient, error)
 }
 
 // AIProviderRuntime supplies model connection tests and health checks. Business
@@ -429,12 +416,6 @@ type KnowledgeHit struct {
 func IsTransient(err error) bool {
 	var t interface{ Transient() bool }
 	return errors.As(err, &t) && t.Transient()
-}
-
-// Reranker orders retrieved passages by relevance to a question; scores are
-// in (0, 1) and follow the document order.
-type Reranker interface {
-	Rerank(ctx context.Context, query string, documents []string) ([]float64, error)
 }
 
 // MaxKnowledgeQueryRunes bounds a retrieval question: it is embedded as one

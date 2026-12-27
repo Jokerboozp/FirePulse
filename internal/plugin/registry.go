@@ -387,6 +387,9 @@ func (r *Registry) Capabilities() Capabilities {
 		DiagnosisProviders: []PluginMeta{},
 		InspectionCheckers: []PluginMeta{},
 	}
+	if r == nil {
+		return caps
+	}
 	seenMenu := map[string]bool{}
 	for _, m := range r.modules {
 		on := m.ID() == "core" || r.Enabled(m.ID())

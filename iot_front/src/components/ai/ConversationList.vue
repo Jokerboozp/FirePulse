@@ -1,7 +1,8 @@
 <script setup>
 // 智能助手的历史对话：按当前账号、当前智能体与当前授权保存在服务端，保留期与 AI 日志一致。
-import { onBeforeUnmount, ref, watch } from 'vue'
-import { api, formatTime, isAbort, latest } from '../../api'
+import { ref, watch } from 'vue'
+import { api, formatTime, isAbort } from '../../api'
+import { useListLoader } from '../../composables/useListLoader'
 import { confirmDelete } from '../../deleteAction'
 
 const props = defineProps({
@@ -13,26 +14,24 @@ const props = defineProps({
 })
 const emit = defineEmits(['open', 'new', 'deleted'])
 const items = ref([])
-const loading = ref(false)
 const error = ref('')
-const request = latest()
+const { loading, run, cancel } = useListLoader()
 
 async function load() {
   if (!props.workflowId) {
+    cancel()
     items.value = []
+    error.value = ''
     return
   }
-  loading.value = true
   try {
-    const result = await request.run(signal =>
+    const result = await run(signal =>
       api(`/api/v1/ai/conversations?workflowId=${encodeURIComponent(props.workflowId)}`, { signal })
     )
     items.value = Array.isArray(result?.items) ? result.items : []
     error.value = ''
   } catch (e) {
     if (!isAbort(e)) error.value = e?.message || '历史对话读取失败'
-  } finally {
-    loading.value = false
   }
 }
 
@@ -49,7 +48,6 @@ function remove(item) {
 }
 
 watch(() => [props.workflowId, props.refreshKey], load, { immediate: true })
-onBeforeUnmount(() => request.cancel())
 </script>
 
 <template>

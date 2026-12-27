@@ -1,6 +1,6 @@
 <script setup>
 import { can } from '../permissions'
-import { aiProviderOptions as providerOptions } from '../presentation'
+import { aiProviderOptions as providerOptions, providerLabel } from '../presentation'
 import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { UiMessage } from '../ui/feedback.js'
 import { api, apiAll, isAbort } from '../api'
@@ -48,7 +48,7 @@ const isAdmin = computed(() => can(['PUT /api/v1/ai/providers/config', 'POST /ap
 const selectedProviderOption = computed(() => providerOptions.find(item => item.id === providerForm.provider) || providerOptions[0])
 const activeProvider = computed(() => runtime.value.config?.provider || runtime.value.active?.id || 'disabled')
 const activeProviderName = computed(
-  () => providerOptions.find(item => item.id === activeProvider.value)?.label || runtime.value.active?.name || '未配置'
+  () => providerLabel(activeProvider.value, runtime.value.active?.name)
 )
 const activeModel = computed(() => runtime.value.config?.model || runtime.value.active?.model || '未设置')
 const activeStatusType = computed(() => (runtime.value.healthy ? 'success' : activeProvider.value === 'disabled' ? 'info' : 'warning'))
@@ -65,9 +65,6 @@ const candidateFingerprint = computed(() =>
   ].join('\u0000')
 )
 
-function providerLabel(provider) {
-  return providerOptions.find(item => item.id === provider)?.label || (provider === 'disabled' ? '未启用' : provider) || '未配置'
-}
 
 // 记录最近一次从服务端同步到表单的内容；用户改过表单后，“刷新状态”只更新上方生效配置，不覆盖正在编辑的内容。
 const syncedFingerprint = ref('')
@@ -193,7 +190,7 @@ onMounted(() => {
       <div class="ai-active-provider-summary">
         <ui-tag :type="activeStatusType" size="small" effect="light">{{ activeStatusLabel }}</ui-tag>
         <strong>{{ activeProviderName }}</strong>
-        <span v-if="activeModel" class="ai-active-provider-model">{{ activeModel }}</span>
+        <span class="ai-active-provider-model">{{ activeModel }}</span>
         <span v-if="runtime.config?.baseUrl" class="ai-active-provider-meta">{{ runtime.config.baseUrl }}</span>
         <span class="ai-active-provider-meta">{{
           activeProvider === 'disabled' ? '尚未配置模型' : `最大输出 ${runtime.config?.maxTokens || 2048} tokens`
@@ -203,14 +200,14 @@ onMounted(() => {
       <ui-button size="small" plain :loading="loading" @click="loadRuntime">刷新状态</ui-button>
     </div>
 
-    <ui-alert v-if="loadError" :title="loadError" type="error" :closable="false" show-icon
+    <ui-alert v-if="loadError" :title="loadError" type="error" :closable="false"
       ><ui-button plain size="small" @click="loadRuntime">重新加载</ui-button></ui-alert
     >
 
     <ui-tabs v-model="tab">
       <ui-tab-pane v-if="hasChat" name="chat" label="对话模型">
         <div class="ai-management-grid">
-          <ui-card shadow="never" class="surface-card ai-provider-config">
+          <ui-card class="surface-card ai-provider-config">
             <template #header
               ><div class="card-header">
                 <div><strong>模型服务配置</strong><small>填写配置后直接保存，可选测试连接</small></div>
@@ -218,7 +215,7 @@ onMounted(() => {
               </div></template
             >
             <template v-if="isAdmin">
-              <ui-form label-position="top" :model="providerForm" :disabled="busy" class="provider-form">
+              <ui-form label-position="top" :disabled="busy" class="provider-form">
                 <div class="config-field-grid">
                   <div>
                     <ui-form-item label="模型来源"
@@ -302,7 +299,7 @@ onMounted(() => {
                   </div>
                 </div>
               </ui-form>
-              <ui-alert v-if="providerError" class="provider-error" :title="providerError" type="error" :closable="false" show-icon />
+              <ui-alert v-if="providerError" class="provider-error" :title="providerError" type="error" :closable="false" />
               <div v-if="testResult" class="provider-test-result" :class="{ success: testResult.success, failed: !testResult.success }">
                 <div>
                   <strong>{{ testResult.success ? '配置测试通过' : '配置测试失败' }}</strong
@@ -313,11 +310,11 @@ onMounted(() => {
               </div>
             </template>
             <div v-else class="provider-viewer-summary">
-              <ui-alert title="当前账号可查看模型状态，配置修改仅限管理员。" type="info" :closable="false" show-icon />
+              <ui-alert title="当前账号可查看模型状态，配置修改仅限管理员。" type="info" :closable="false" />
             </div>
           </ui-card>
 
-          <ui-card shadow="never" class="surface-card ai-capability-card">
+          <ui-card class="surface-card ai-capability-card">
             <template #header
               ><div class="capability-card-title"><strong>智能业务能力</strong><small>保存配置后共同使用当前模型</small></div></template
             >

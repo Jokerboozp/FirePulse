@@ -155,7 +155,43 @@ func migrateWith(ctx context.Context, pool *pgxpool.Pool, migrations []migration
 			return fmt.Errorf("migration %04d_%s: %w", m.version, m.name, err)
 		}
 	}
+	if err = ensurePgBigmIndex(ctx, conn.Conn()); err != nil {
+		return fmt.Errorf("ensure pg_bigm index: %w", err)
+	}
 	return nil
+}
+
+// ensurePgBigmIndex converges the optional pg_bigm extension and GIN index on
+// startup so databases where pg_bigm is installed after migration 0031 still
+// build idx_ai_knowledge_chunk_content_bigm without modifying numbered SQL.
+func ensurePgBigmIndex(ctx context.Context, conn *pgx.Conn) error {
+	var extSchema string
+	var available, indexValid, tableExists bool
+	if err := conn.QueryRow(ctx, `SELECT
+  COALESCE((SELECT n.nspname FROM pg_extension e JOIN pg_namespace n ON n.oid = e.extnamespace WHERE e.extname = 'pg_bigm'), ''),
+  EXISTS (SELECT 1 FROM pg_available_extensions WHERE name = 'pg_bigm'),
+  EXISTS (SELECT 1 FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid
+    WHERE c.relname = 'idx_ai_knowledge_chunk_content_bigm'
+      AND c.relnamespace = current_schema()::regnamespace
+      AND i.indisvalid),
+  to_regclass('ai_knowledge_chunk') IS NOT NULL`).Scan(&extSchema, &available, &indexValid, &tableExists); err != nil {
+		return err
+	}
+	if !tableExists || (extSchema == "" && !available) || (extSchema != "" && indexValid) {
+		return nil
+	}
+	if extSchema == "" {
+		if _, err := conn.Exec(ctx, `CREATE EXTENSION IF NOT EXISTS pg_bigm WITH SCHEMA public`); err != nil {
+			return err
+		}
+		extSchema = "public"
+	}
+	stmt := fmt.Sprintf(`CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_ai_knowledge_chunk_content_bigm ON ai_knowledge_chunk USING gin (content %s.gin_bigm_ops)`, pgx.Identifier{extSchema}.Sanitize())
+	if err := dropInvalidIndex(ctx, conn, stmt); err != nil {
+		return err
+	}
+	_, err := conn.Exec(ctx, stmt)
+	return err
 }
 
 // pendingMigrations returns the migrations not yet recorded, refusing an

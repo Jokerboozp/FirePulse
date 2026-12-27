@@ -77,7 +77,7 @@ func (r *Repository) GetAIConversation(ctx context.Context, tenantID, actor, id,
 	}
 	v, err := scanAIConversation(r.pool.QueryRow(ctx, `SELECT `+aiConversationColumns+` FROM ai_conversation WHERE tenant_id=$1 AND actor=$2 AND id=$3 AND access_version=$4`, tenantID, actor, id, accessVersion))
 	if errors.Is(err, pgx.ErrNoRows) {
-		return v, nil, ErrNotFound
+		return v, nil, model.ErrNotFound
 	}
 	if err != nil {
 		return v, nil, err
@@ -106,7 +106,7 @@ func (r *Repository) DeleteAIConversation(ctx context.Context, tenantID, actor, 
 		return err
 	}
 	if tag.RowsAffected() == 0 {
-		return ErrNotFound
+		return model.ErrNotFound
 	}
 	return nil
 }

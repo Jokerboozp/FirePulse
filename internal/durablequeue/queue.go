@@ -2,7 +2,6 @@ package durablequeue
 
 import (
 	"bytes"
-	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -123,12 +122,10 @@ func queueName(raw model.RawMessage) string {
 	h := sha256.Sum256([]byte(raw.TenantID + "\x00" + raw.MessageID))
 	return hex.EncodeToString(h[:]) + ".json"
 }
-func (q *Queue) Put(raw model.RawMessage) error { return q.put(raw, false) }
 
 // PutReceived stamps the first transport reception and preserves it on an
 // identical retransmission. All other fields must still match byte-for-byte.
-func (q *Queue) PutReceived(raw model.RawMessage) error { return q.put(raw, true) }
-func (q *Queue) put(raw model.RawMessage, stamp bool) error {
+func (q *Queue) PutReceived(raw model.RawMessage) error {
 	if raw.TenantID == "" || raw.MessageID == "" {
 		return errors.New("raw identity is required")
 	}
@@ -138,18 +135,25 @@ func (q *Queue) put(raw model.RawMessage, stamp bool) error {
 	if q.closed {
 		return os.ErrClosed
 	}
-	if stamp {
-		if old, err := os.ReadFile(target); err == nil {
-			var saved model.RawMessage
-			if json.Unmarshal(old, &saved) != nil {
-				return ErrQuarantined
-			}
-			raw.ReceivedAt = saved.ReceivedAt
-		} else if os.IsNotExist(err) {
-			raw.ReceivedAt = time.Now().UnixMilli()
-		} else {
+	for _, suffix := range []string{".rejected", ".corrupt"} {
+		if _, err := os.Lstat(target + suffix); err == nil {
+			return ErrQuarantined
+		} else if !os.IsNotExist(err) {
 			return err
 		}
+	}
+	old, readErr := os.ReadFile(target)
+	switch {
+	case readErr == nil:
+		var saved model.RawMessage
+		if json.Unmarshal(old, &saved) != nil {
+			return ErrQuarantined
+		}
+		raw.ReceivedAt = saved.ReceivedAt
+	case os.IsNotExist(readErr):
+		raw.ReceivedAt = time.Now().UnixMilli()
+	default:
+		return readErr
 	}
 	b, err := json.Marshal(raw)
 	if err != nil {
@@ -158,22 +162,13 @@ func (q *Queue) put(raw model.RawMessage, stamp bool) error {
 	if len(b) > 1<<20 {
 		return errors.New("raw exceeds 1 MiB")
 	}
-	for _, suffix := range []string{".rejected", ".corrupt"} {
-		if _, err := os.Lstat(target + suffix); err == nil {
-			return ErrQuarantined
-		} else if !os.IsNotExist(err) {
-			return err
-		}
-	}
-	if old, err := os.ReadFile(target); err == nil {
+	if readErr == nil {
 		if !bytes.Equal(old, b) {
 			return model.ErrRawConflict
 		}
 		// A prior write may have renamed successfully but failed its directory
 		// flush. Retrying the receipt must complete that flush before success.
 		return syncDirectory(q.root)
-	} else if !os.IsNotExist(err) {
-		return err
 	}
 	if q.items >= q.maxItems || q.used+int64(len(b)) > q.maxBytes {
 		return ErrQueueFull
@@ -284,71 +279,6 @@ func (q *Queue) Ack(raw model.RawMessage) error {
 	return syncDirectory(q.root)
 }
 
-// DiscardMatching is an explicit runtime cleanup operation. It holds the queue
-// lock while checking stored identities and updates the same capacity counters
-// used by Put; callers must also serialize their in-flight handler with cleanup.
-// Unreadable, oversized, nonregular and identity-mismatched entries are retained.
-// The match function must select only independently authorized fixture identities.
-func (q *Queue) DiscardMatching(ctx context.Context, match func(model.RawMessage) bool) (removed, skipped int64, err error) {
-	q.mu.Lock()
-	defer q.mu.Unlock()
-	if q.closed {
-		return 0, 0, os.ErrClosed
-	}
-	if match == nil {
-		return 0, 0, errors.New("discard identity predicate is required")
-	}
-	entries, err := os.ReadDir(q.root)
-	if err != nil {
-		return 0, 0, err
-	}
-	for _, entry := range entries {
-		if err := ctx.Err(); err != nil {
-			return removed, skipped, err
-		}
-		if !queueEntry(entry.Name()) {
-			continue
-		}
-		path := filepath.Join(q.root, entry.Name())
-		info, err := os.Lstat(path)
-		if err != nil {
-			return removed, skipped, err
-		}
-		if !info.Mode().IsRegular() || info.Size() > 1<<20 {
-			skipped++
-			continue
-		}
-		data, err := os.ReadFile(path)
-		if err != nil {
-			return removed, skipped, err
-		}
-		var raw model.RawMessage
-		name := strings.TrimSuffix(strings.TrimSuffix(entry.Name(), ".rejected"), ".corrupt")
-		if json.Unmarshal(data, &raw) != nil || raw.TenantID == "" || raw.MessageID == "" || queueName(raw) != name || !match(raw) {
-			skipped++
-			continue
-		}
-		if err := os.Remove(path); err != nil {
-			return removed, skipped, err
-		}
-		delete(q.active, entry.Name())
-		switch {
-		case strings.HasSuffix(entry.Name(), ".rejected"):
-			q.rejected--
-		case strings.HasSuffix(entry.Name(), ".corrupt"):
-			q.corrupt--
-		}
-		q.used -= info.Size()
-		q.items--
-		removed++
-		// Persist each removal before returning, including on a later partial
-		// failure. Retry observes only remaining entries and cannot double count.
-		if err := syncDirectory(q.root); err != nil {
-			return removed, skipped, err
-		}
-	}
-	return removed, skipped, nil
-}
 func (q *Queue) Depth() int { q.mu.Lock(); defer q.mu.Unlock(); return len(q.active) }
 func atomicFile(path string, b []byte) error {
 	f, err := os.CreateTemp(filepath.Dir(path), ".pending-")

@@ -86,6 +86,8 @@ let ptzMoving = false
 let pc = null
 let flvPlayer = null
 let playSeq = 0
+let cameraSeq = 0
+let recordingsReqSeq = 0
 let fallbackTimer = null
 let cleanupVideoListeners = null
 
@@ -141,6 +143,7 @@ async function startWSFLV(session, seq) {
   if (seq !== playSeq) return
   stopMedia()
   protocolLabel.value = 'WS-FLV'
+  let hasError = false
   try {
     const { default: mpegts } = await import('mpegts.js')
     if (seq !== playSeq) return
@@ -166,17 +169,18 @@ async function startWSFLV(session, seq) {
     flvPlayer = player
     player.on(mpegts.Events.ERROR, (_type, detail) => {
       if (seq !== playSeq) return
+      hasError = true
       status.value = 'error'
       errorMessage.value = `实时流中断（${detail || '网络或编码异常'}）`
     })
     if (videoEl.value) {
       player.attachMediaElement(videoEl.value)
       player.load()
-      await videoEl.value.play().catch(() => {})
-      if (seq === playSeq) status.value = 'playing'
+      await videoEl.value.play()
+      if (seq === playSeq && !hasError) status.value = 'playing'
     }
   } catch (err) {
-    if (seq !== playSeq) return
+    if (seq !== playSeq || hasError) return
     status.value = 'error'
     errorMessage.value = err?.message || 'WS-FLV 播放启动失败'
   }
@@ -331,18 +335,22 @@ function toggleFullscreen() {
 
 async function captureSnapshot() {
   if (!props.alarmId || !props.cameraId || snapshotting.value) return
+  const alarmId = props.alarmId
+  const cameraId = props.cameraId
+  const seq = cameraSeq
   snapshotting.value = true
   try {
     const updatedAlarm = await api(
-      `/api/v1/alarms/${encodeURIComponent(props.alarmId)}/cameras/${encodeURIComponent(props.cameraId)}/snapshot`,
+      `/api/v1/alarms/${encodeURIComponent(alarmId)}/cameras/${encodeURIComponent(cameraId)}/snapshot`,
       { method: 'POST' }
     )
+    if (seq !== cameraSeq) return
     UiMessage.success('抓拍图片已写入告警附件')
     emit('snapshot-saved', updatedAlarm)
   } catch (err) {
-    notifyError(err)
+    if (seq === cameraSeq) notifyError(err)
   } finally {
-    snapshotting.value = false
+    if (seq === cameraSeq) snapshotting.value = false
   }
 }
 
@@ -354,18 +362,34 @@ function clearClipTimers() {
   clipPollCancelled = true
 }
 
-async function pollAlarmClipAttachment(alarmId, prevCount) {
+function resetCameraTransientState() {
+  cameraSeq += 1
+  recordingsReqSeq += 1
+  clearClipTimers()
+  snapshotting.value = false
+  recordingClip.value = false
+  clipRemaining.value = 0
+  clipSaving.value = false
+  recordingsOpen.value = false
+  recordingsLoading.value = false
+  recordings.value = []
+  ptzOpen.value = false
+  ptzMoving = false
+}
+
+async function pollAlarmClipAttachment(alarmId, prevCount, seq) {
   clipSaving.value = true
   clipPollCancelled = false
   try {
     for (let attempt = 0; attempt < 10; attempt++) {
-      if (clipPollCancelled) return
+      if (clipPollCancelled || seq !== cameraSeq) return
       if (attempt > 0) {
         await new Promise(resolve => setTimeout(resolve, 1000))
       }
-      if (clipPollCancelled) return
+      if (clipPollCancelled || seq !== cameraSeq) return
       try {
         const latest = await api(`/api/v1/alarms/${encodeURIComponent(alarmId)}`)
+        if (clipPollCancelled || seq !== cameraSeq) return
         const nextCount = Array.isArray(latest?.attachments) ? latest.attachments.length : 0
         if (nextCount > prevCount) {
           emit('snapshot-saved', latest)
@@ -376,15 +400,19 @@ async function pollAlarmClipAttachment(alarmId, prevCount) {
         /* ignore transient poll error */
       }
     }
-    UiMessage.info('录像已结束，请稍后刷新查看告警附件')
+    if (!clipPollCancelled && seq === cameraSeq) {
+      UiMessage.info('录像已结束，请稍后刷新查看告警附件')
+    }
   } finally {
-    clipSaving.value = false
+    if (seq === cameraSeq) clipSaving.value = false
   }
 }
 
 async function recordAlarmClip() {
   if (!props.alarmId || !props.cameraId || recordingClip.value || clipRemaining.value > 0 || clipSaving.value) return
   const alarmId = props.alarmId
+  const cameraId = props.cameraId
+  const seq = cameraSeq
   const duration = 30
   recordingClip.value = true
   let prevAttachmentCount = 0
@@ -395,28 +423,34 @@ async function recordAlarmClip() {
     } catch {
       /* ignore pre-check error */
     }
-    const res = await api(`/api/v1/alarms/${encodeURIComponent(alarmId)}/cameras/${encodeURIComponent(props.cameraId)}/record-clip`, {
+    if (seq !== cameraSeq) return
+    const res = await api(`/api/v1/alarms/${encodeURIComponent(alarmId)}/cameras/${encodeURIComponent(cameraId)}/record-clip`, {
       method: 'POST',
       body: JSON.stringify({ seconds: duration })
     })
+    if (seq !== cameraSeq) return
     const secs = Number(res?.seconds) > 0 ? Number(res.seconds) : duration
     clearClipTimers()
     clipRemaining.value = secs
     UiMessage.info(`已开始录制 ${secs} 秒报警视频，完成后将自动写入告警附件`)
     clipCountdownTimer = window.setInterval(() => {
+      if (seq !== cameraSeq) {
+        clearClipTimers()
+        return
+      }
       if (clipRemaining.value <= 1) {
         clearInterval(clipCountdownTimer)
         clipCountdownTimer = null
         clipRemaining.value = 0
-        void pollAlarmClipAttachment(alarmId, prevAttachmentCount)
+        void pollAlarmClipAttachment(alarmId, prevAttachmentCount, seq)
       } else {
         clipRemaining.value -= 1
       }
     }, 1000)
   } catch (err) {
-    notifyError(err)
+    if (seq === cameraSeq) notifyError(err)
   } finally {
-    recordingClip.value = false
+    if (seq === cameraSeq) recordingClip.value = false
   }
 }
 
@@ -451,19 +485,24 @@ async function openRecordings() {
 
 async function queryRecordings() {
   if (!props.cameraId) return
+  const cameraId = props.cameraId
+  const seq = cameraSeq
+  const reqSeq = ++recordingsReqSeq
   recordingsLoading.value = true
   try {
     const q = new URLSearchParams({
       start: playbackRange.value.start,
       end: playbackRange.value.end
     })
-    const res = await api(`/api/v1/cameras/${encodeURIComponent(props.cameraId)}/recordings?${q}`)
+    const res = await api(`/api/v1/cameras/${encodeURIComponent(cameraId)}/recordings?${q}`)
+    if (seq !== cameraSeq || reqSeq !== recordingsReqSeq) return
     recordings.value = res.items || []
   } catch (err) {
+    if (seq !== cameraSeq || reqSeq !== recordingsReqSeq) return
     recordings.value = []
     notifyError(err)
   } finally {
-    recordingsLoading.value = false
+    if (seq === cameraSeq && reqSeq === recordingsReqSeq) recordingsLoading.value = false
   }
 }
 
@@ -481,6 +520,7 @@ async function startPlayback(rec) {
 watch(
   () => props.cameraId,
   id => {
+    resetCameraTransientState()
     sessionInfo.value = null
     profile.value = props.initialProfile === 'sub' && props.hasSubStream ? 'sub' : 'main'
     if (id && props.autoPlay) {
@@ -496,7 +536,7 @@ watch(
 
 onBeforeUnmount(() => {
   playSeq += 1
-  clearClipTimers()
+  resetCameraTransientState()
   stopMedia()
 })
 </script>
@@ -617,7 +657,7 @@ onBeforeUnmount(() => {
         <ui-button type="primary" :loading="recordingsLoading" @click="queryRecordings">查询</ui-button>
       </div>
       <div v-loading="recordingsLoading" class="recordings-list">
-        <ui-empty v-if="!recordings.length && !recordingsLoading" description="所选时段暂无历史录像记录" :image-size="48" />
+        <ui-empty v-if="!recordings.length && !recordingsLoading" description="所选时段暂无历史录像记录" />
         <ul v-else class="recordings-ul">
           <li v-for="rec in recordings" :key="rec.id">
             <div>

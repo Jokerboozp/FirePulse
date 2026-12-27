@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"iot-platform/internal/devicescope"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -21,6 +20,7 @@ import (
 	"iot-platform/internal/adapters/memory"
 	"iot-platform/internal/config"
 	"iot-platform/internal/core"
+	"iot-platform/internal/devicescope"
 	"iot-platform/internal/metrics"
 	"iot-platform/internal/model"
 	"iot-platform/internal/onboarding"
@@ -42,7 +42,7 @@ func TestRegisterConfiguredChildUsesStableParentAddress(t *testing.T) {
 	cfg.JWTSecret = "child-register-test-signing-key-32-characters"
 	cfg.AdminTenants = []string{"tenant"}
 	srv := New(cfg, engine, metrics.New(), log)
-	token, _ := srv.auth.Issue("tester", "tenant", "admin", nil, time.Hour)
+	token, _ := srv.auth.IssueWithACL("tester", "tenant", "admin", nil, nil, time.Hour)
 	for _, p := range []model.Product{{TenantID: "tenant", ID: "parent-product", Status: "ENABLED", Transport: "TCP", ProtocolPackageID: "parent-protocol@1"}, {TenantID: "tenant", ID: "child-product", Status: "ENABLED"}} {
 		if err := repo.SaveProduct(ctx, p); err != nil {
 			t.Fatal(err)
@@ -125,7 +125,7 @@ func TestProtocolDevicesHaveNoPlatformCredentials(t *testing.T) {
 	cfg.DataDir, cfg.JWTSecret = root, "credential-scope-test-key-32-characters"
 	api := New(cfg, core.New(devicescope.Wrap(repo), archive, local.NewBus(), local.NewRealtime(), parser.NewPlatformRegistry(root), log), metrics.New(), log)
 	call := func(method, path, body, tenant, role, key, secret string) *httptest.ResponseRecorder {
-		token, err := api.auth.Issue("tester", tenant, role, nil, time.Minute)
+		token, err := api.auth.IssueWithACL("tester", tenant, role, nil, nil, time.Minute)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -369,7 +369,7 @@ func TestLegacyDeviceConnectionResolution(t *testing.T) {
 	}
 	call := func(method, path, body string) (int, map[string]any) {
 		t.Helper()
-		token, _ := srv.auth.Issue("test", "t", "admin", nil, time.Hour)
+		token, _ := srv.auth.IssueWithACL("test", "t", "admin", nil, nil, time.Hour)
 		r := httptest.NewRequest(method, path, strings.NewReader(body))
 		r.Header.Set("Authorization", "Bearer "+token)
 		r.Header.Set("Content-Type", "application/json")
@@ -445,7 +445,7 @@ func TestDeviceOperationsHTTPAndRawReply(t *testing.T) {
 	repo.CreateProtocolRelease(ctx, model.ProtocolRelease{TenantID: "t", ProtocolID: parser.StandardProtocolID, Version: "1.0.0", Status: "PUBLISHED", ParserType: parser.StandardParserName})
 	repo.SaveManagedDevice(ctx, model.ManagedDevice{TenantID: "t", ID: "d", ProductID: "p", Status: "ENABLED", AccessKey: "key", SecretHash: onboarding.Hash("secret"), Connector: "MQTT"})
 	call := func(method, path, body, tenant, role string) *httptest.ResponseRecorder {
-		token, _ := srv.auth.Issue("test", tenant, role, nil, time.Hour)
+		token, _ := srv.auth.IssueWithACL("test", tenant, role, nil, nil, time.Hour)
 		r := httptest.NewRequest(method, path, bytes.NewBufferString(body))
 		r.Header.Set("Authorization", "Bearer "+token)
 		r.Header.Set("X-Device-Key", "key")
@@ -563,7 +563,7 @@ func TestDeviceConnectionCheckUsesCurrentFieldEvidence(t *testing.T) {
 	cfg.JWTSecret = "device-check-test-signing-key-32-characters"
 	cfg.AdminTenants = []string{"tenant"}
 	srv := New(cfg, engine, metrics.New(), log)
-	token, _ := srv.auth.Issue("tester", "tenant", "admin", nil, time.Hour)
+	token, _ := srv.auth.IssueWithACL("tester", "tenant", "admin", nil, nil, time.Hour)
 	if err := repo.SaveProduct(ctx, model.Product{TenantID: "tenant", ID: "product", Status: "ENABLED", ProtocolPackageID: "iot-standard@1.0.0", Transport: "HTTP"}); err != nil {
 		t.Fatal(err)
 	}
@@ -652,8 +652,8 @@ func TestIndependentProductAndDeviceRegistration(t *testing.T) {
 	api := New(cfg, engine, metrics.New(), log)
 	server := httptest.NewServer(api.Handler())
 	defer server.Close()
-	token, _ := api.auth.Issue("tester", "tenant", "admin", nil, time.Hour)
-	viewer, _ := api.auth.Issue("viewer", "tenant", "viewer", nil, time.Hour)
+	token, _ := api.auth.IssueWithACL("tester", "tenant", "admin", nil, nil, time.Hour)
+	viewer, _ := api.auth.IssueWithACL("viewer", "tenant", "viewer", nil, nil, time.Hour)
 	product := map[string]any{"id": "standard-product", "name": "独立标准产品", "protocolPackageId": "iot-standard@1.0.0", "transport": "HTTP"}
 	requestJSON(t, server.Client(), "POST", server.URL+"/api/v1/products", viewer, product, 403)
 	requestJSON(t, server.Client(), "POST", server.URL+"/api/v1/products", token, product, 201)
@@ -722,7 +722,7 @@ func TestNewTemplateOnVersionedReleaseIsBound(t *testing.T) {
 	repo := memory.NewRepository()
 	a := newTestAPI(t, repo, nil)
 	api, server := a.Server, a.server
-	token, _ := api.auth.Issue("tester", "tenant", "admin", nil, time.Hour)
+	token, _ := api.auth.IssueWithACL("tester", "tenant", "admin", nil, nil, time.Hour)
 	if err := repo.CreateProtocolRelease(ctx, model.ProtocolRelease{TenantID: "tenant", ProtocolID: "meter", Version: "1", Transport: "MODBUS_TCP", PayloadFormat: "hex", ParserType: "modbus_tcp_parser_v2", Status: "PUBLISHED"}); err != nil {
 		t.Fatal(err)
 	}
@@ -777,7 +777,7 @@ func TestTestDeviceUsesConfiguredAlarmRuleWithoutCreatingFixtureRule(t *testing.
 	api := New(cfg, engine, metrics.New(), slog.New(slog.NewTextHandler(io.Discard, nil)))
 	server := httptest.NewServer(api.Handler())
 	defer server.Close()
-	token, err := api.auth.Issue("operator", "tenant_test_device", "operator", nil, time.Hour)
+	token, err := api.auth.IssueWithACL("operator", "tenant_test_device", "operator", nil, nil, time.Hour)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -852,7 +852,7 @@ func TestTestDeviceDirectAlarmCreatesAlarmAndUpdatesDeviceState(t *testing.T) {
 	api := New(cfg, engine, metrics.New(), slog.New(slog.NewTextHandler(io.Discard, nil)))
 	server := httptest.NewServer(api.Handler())
 	defer server.Close()
-	token, err := api.auth.Issue("operator", "tenant_direct_alarm", "operator", nil, time.Hour)
+	token, err := api.auth.IssueWithACL("operator", "tenant_direct_alarm", "operator", nil, nil, time.Hour)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1231,6 +1231,27 @@ func TestBatchProductOperations(t *testing.T) {
 		TenantID: "tenant_a", ProductID: "prod-1", DeviceID: "dev-p1", BusinessStatus: "SUSPECTED_OFFLINE", ConnectionStatus: "CONNECTED", DataStatus: "ACTIVE",
 	}); err != nil {
 		t.Fatal(err)
+	}
+
+	// Saving a disabled template must not partially cascade through a filtered device list.
+	restricted := model.PlatformUser{Username: "operator", Enabled: true, SessionVersion: 1, DeviceScope: "selected", Permissions: []string{"menu:devices", "menu:products", "PUT /api/v1/products/:id", "POST /api/v1/products/batch"}}
+	if ok, err := repo.SaveAccessState(ctx, "tenant_a", model.AccessState{Users: []model.PlatformUser{restricted}}); err != nil || !ok {
+		t.Fatalf("prepare restricted user: %v", err)
+	}
+	limited, err := api.auth.IssueUser(restricted.Username, "tenant_a", 1, time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, resp := range []map[string]any{
+		api.request(t, "POST", "/api/v1/products/batch", limited, map[string]any{"action": "disable", "productIds": []string{"prod-1"}}, 403),
+		api.request(t, "PUT", "/api/v1/products/prod-1", limited, map[string]any{"name": "烟感模板", "status": "DISABLED", "transport": "HTTP", "protocolPackageId": "iot-standard@1.0.0"}, 403),
+	} {
+		if resp["code"] != codeDeviceScopeDenied {
+			t.Fatalf("wrong reason for rejecting template change: %v", resp)
+		}
+	}
+	if current, err := repo.GetProduct(ctx, "tenant_a", "prod-1"); err != nil || current.Status != "ENABLED" {
+		t.Fatalf("restricted update mutated template: %v %v", current, err)
 	}
 
 	// 批量停用（含旧协议模板）与跨租户保护，同时联动停用关联设备并置为离线。

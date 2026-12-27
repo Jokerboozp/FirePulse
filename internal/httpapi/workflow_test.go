@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"iot-platform/internal/devicescope"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -27,6 +26,7 @@ import (
 	"iot-platform/internal/auth"
 	"iot-platform/internal/config"
 	"iot-platform/internal/core"
+	"iot-platform/internal/devicescope"
 	"iot-platform/internal/metrics"
 	"iot-platform/internal/model"
 	"iot-platform/internal/onboarding"
@@ -43,7 +43,6 @@ func TestHTTPWorkflow(t *testing.T) {
 	}
 	engine := core.New(devicescope.Wrap(repo), archive, local.NewBus(), local.NewRealtime(), parser.NewRegistry(parser.StandardParser{}, parser.JSONParser{}), slog.New(slog.NewTextHandler(io.Discard, nil)))
 	installEndpointWorkflows(engine)
-	engine.AIPlugins = aiadapter.NewProviderRegistry()
 	engine.KB = knowledge.NewLocal()
 	engine.Metrics = metrics.New()
 	if err = engine.Start(ctx); err != nil {
@@ -55,6 +54,7 @@ func TestHTTPWorkflow(t *testing.T) {
 	cfg.CORSAllowedOrigins = []string{"http://localhost:5173"}
 	cfg.AdminTenants = []string{"tenant_001", "tenant_002", "tenant_video_other"}
 	api := New(cfg, engine, engine.Metrics.(*metrics.Registry), slog.New(slog.NewTextHandler(io.Discard, nil)))
+	api.AIPlugins = aiadapter.NewProviderRegistry()
 	if api.Handler() == nil {
 		t.Fatal("HTTP server handler is nil")
 	}
@@ -103,7 +103,7 @@ func TestHTTPWorkflow(t *testing.T) {
 	if providers["mode"] != "eino" || len(providers["items"].([]any)) != 3 {
 		t.Fatalf("unexpected AI provider registry %#v", providers)
 	}
-	viewerToken, err := api.auth.Issue("viewer", "tenant_001", "viewer", nil, time.Hour)
+	viewerToken, err := api.auth.IssueWithACL("viewer", "tenant_001", "viewer", nil, nil, time.Hour)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -160,7 +160,10 @@ func TestHTTPWorkflow(t *testing.T) {
 	if registry["total"].(float64) != 1 {
 		t.Fatalf("unexpected registry: %#v", registry)
 	}
-	requestJSON(t, server.Client(), http.MethodPost, server.URL+"/api/v1/rules", token, map[string]any{"id": "rule_e2e", "name": "高温烟雾", "alarmType": "FIRE_RISK", "level": "HIGH", "match": "all", "enabled": true, "conditions": []map[string]any{{"field": "temperature", "operator": ">", "value": 80}, {"field": "smoke", "operator": "eq", "value": true}}}, 201)
+	ruleInput := map[string]any{"id": "rule_e2e", "name": "高温烟雾", "alarmType": "FIRE_RISK", "level": "HIGH", "match": "all", "enabled": true, "conditions": []map[string]any{{"field": "temperature", "operator": ">", "value": 80}, {"field": "smoke", "operator": "eq", "value": true}}}
+	requestJSON(t, server.Client(), http.MethodPost, server.URL+"/api/v1/rules", token, ruleInput, http.StatusCreated)
+	ruleInput["enabled"] = false
+	requestJSON(t, server.Client(), http.MethodPost, server.URL+"/api/v1/rules", token, ruleInput, http.StatusConflict)
 	now := time.Now().UnixMilli()
 	ingest := requestJSON(t, server.Client(), http.MethodPost, server.URL+"/api/v1/raw-messages", token, map[string]any{"messageId": "raw_http_e2e", "tenantId": "tenant_001", "productId": "json_smoke", "deviceId": "device_http_e2e", "protocol": "json", "payloadFormat": "json", "receivedAt": now, "payload": map[string]any{"properties": map[string]any{"temperature": 88.5, "smoke": true}, "tags": map[string]any{"cityCode": "city_001", "districtCode": "district_01", "buildingId": "A", "deviceType": "smoke"}}}, 201)
 	if ingest["created"] != true {
@@ -394,7 +397,7 @@ func requestJSON(t *testing.T, client *http.Client, method, url, token string, b
 	return out
 }
 
-func TestComponentAlarmAPIAndBrowser(t *testing.T) {
+func TestComponentAlarmAPI(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
 	root := t.TempDir()
@@ -417,14 +420,7 @@ func TestComponentAlarmAPIAndBrowser(t *testing.T) {
 	cfg := config.Load()
 	cfg.DataDir = root
 	api := New(cfg, engine, metrics.New(), log)
-	assets := http.FileServer(http.Dir(filepath.Join("..", "..", "iot_front", "dist")))
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if strings.HasPrefix(r.URL.Path, "/api/") {
-			api.Handler().ServeHTTP(w, r)
-		} else {
-			assets.ServeHTTP(w, r)
-		}
-	}))
+	server := httptest.NewServer(api.Handler())
 	defer server.Close()
 	send := func(id string, at int64, part string, fire bool) {
 		t.Helper()
@@ -443,12 +439,12 @@ func TestComponentAlarmAPIAndBrowser(t *testing.T) {
 	if err != nil || len(alarms) != 2 {
 		t.Fatal(alarms, err)
 	}
-	token, _ := api.auth.Issue("operator", "tenant", "operator", nil, time.Hour)
+	token, _ := api.auth.IssueWithACL("operator", "tenant", "operator", nil, nil, time.Hour)
 	detail := requestJSON(t, server.Client(), "GET", server.URL+"/api/v1/alarms/"+alarms[0].ID, token, nil, 200)
 	if detail["componentId"] != "loop-1/node-7" || detail["componentLocation"] != "二楼走廊" {
 		t.Fatal(detail)
 	}
-	other, _ := api.auth.Issue("other", "other-tenant", "operator", nil, time.Hour)
+	other, _ := api.auth.IssueWithACL("other", "other-tenant", "operator", nil, nil, time.Hour)
 	requestJSON(t, server.Client(), "GET", server.URL+"/api/v1/alarms/"+alarms[0].ID, other, nil, 404)
 	requestJSON(t, server.Client(), "POST", server.URL+"/api/v1/alarms/"+alarms[0].ID+"/actions", token, map[string]any{"action": "ACKED"}, 200)
 	send("recover-B", 3000, "loop-1/node-7", false)
@@ -546,7 +542,7 @@ func checkDashboard(t *testing.T, repo ports.Repository) {
 	}
 	a := newTestAPI(t, repo, nil)
 	api, server := a.Server, a.server
-	token, _ := api.auth.Issue("viewer", "tenant", "viewer", nil, time.Hour)
+	token, _ := api.auth.IssueWithACL("viewer", "tenant", "viewer", nil, nil, time.Hour)
 	result := requestJSON(t, server.Client(), "GET", server.URL+"/api/v1/dashboard?days=7&offset=480", token, nil, 200)
 	if result["devices"] != float64(5) || result["online"] != float64(2) || result["activeAlarms"] != float64(123) || result["highAlarms"] != float64(123) {
 		t.Fatalf("wrong totals: %v", result)
@@ -584,7 +580,7 @@ func checkDashboard(t *testing.T, repo ports.Repository) {
 	if len(result["trend"].([]any)) != 30 {
 		t.Fatal(result)
 	}
-	emptyToken, _ := api.auth.Issue("viewer", "empty", "viewer", nil, time.Hour)
+	emptyToken, _ := api.auth.IssueWithACL("viewer", "empty", "viewer", nil, nil, time.Hour)
 	result = requestJSON(t, server.Client(), "GET", server.URL+"/api/v1/dashboard", emptyToken, nil, 200)
 	if result["devices"] != float64(0) || result["activeAlarms"] != float64(0) || len(result["products"].([]any)) != 0 {
 		t.Fatal(result)
@@ -1180,5 +1176,38 @@ func TestDashboardCacheSharesOnlyTheSameAuthorizedView(t *testing.T) {
 	}
 	if calls.Load() != 4 {
 		t.Fatal("users, tenants or permission versions shared data", calls.Load())
+	}
+}
+
+func TestRuleFilteredPages(t *testing.T) {
+	for _, backend := range []string{"memory", "postgres"} {
+		t.Run(backend, func(t *testing.T) {
+			var repo ports.Repository
+			if backend == "postgres" {
+				repo = postgresTestRepo(t)
+			} else {
+				repo = memory.NewRepository()
+			}
+			ctx := context.Background()
+			for i := 0; i < 4; i++ {
+				rule := model.AlarmRule{TenantID: "tenant_a", ID: fmt.Sprint(i), Name: "设备监测", AlarmType: "FIRE_RISK", Enabled: i != 1, UpdatedAt: int64(i + 1)}
+				if i == 2 {
+					rule.AlarmType = "OTHER"
+				}
+				if i == 3 {
+					rule.TenantID = "tenant_b"
+				}
+				if err := repo.CreateRule(ctx, rule); err != nil {
+					t.Fatal(err)
+				}
+			}
+			api := newTestAPI(t, repo, nil)
+			token := api.adminToken(t, "tenant_a")
+			page := api.request(t, "GET", "/api/v1/rules?status=enabled&pageSize=1&keyword="+url.QueryEscape("火灾风险"), token, nil, 200)
+			rows := page["items"].([]any)
+			if page["total"] != float64(1) || len(rows) != 1 || rows[0].(map[string]any)["id"] != "0" {
+				t.Fatalf("filter must precede pagination: %v", page)
+			}
+		})
 	}
 }

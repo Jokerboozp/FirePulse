@@ -83,13 +83,24 @@ func splitSeries(series string) (string, string) {
 	return series, ""
 }
 
+func sortSeries(names []string) {
+	sort.Slice(names, func(i, j int) bool {
+		bi, li := splitSeries(names[i])
+		bj, lj := splitSeries(names[j])
+		if bi != bj {
+			return bi < bj
+		}
+		return li < lj
+	})
+}
+
 // writeSamples prints series grouped by metric name, one TYPE line per name.
 func writeSamples[T any](b *strings.Builder, kind string, values map[string]T, format func(T) string) {
 	names := make([]string, 0, len(values))
 	for name := range values {
 		names = append(names, name)
 	}
-	sort.Strings(names)
+	sortSeries(names)
 	typed := map[string]bool{}
 	for _, series := range names {
 		base, _ := splitSeries(series)
@@ -169,7 +180,7 @@ func (r *Registry) writeHistograms(b *strings.Builder) {
 	for name := range r.histograms {
 		names = append(names, name)
 	}
-	sort.Strings(names)
+	sortSeries(names)
 	typed := map[string]bool{}
 	for _, series := range names {
 		base, labels := splitSeries(series)

@@ -4,11 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"iot-platform/internal/logkey"
 	"math"
 	"sort"
 	"time"
 
+	"iot-platform/internal/idgen"
+	"iot-platform/internal/logkey"
 	"iot-platform/internal/model"
 	"iot-platform/internal/ports"
 )
@@ -267,7 +268,7 @@ func (e *Engine) syncSignalAlarms(ctx context.Context, tenant string, signals []
 		if s.Property != "" {
 			content = s.Property + " " + name
 		}
-		a := model.Alarm{ID: id("alarm"), TenantID: tenant, RuleID: signalRuleID(s), DeviceID: s.DeviceID, DeviceName: e.alarmDeviceName(ctx, tenant, s.DeviceID), AlarmType: SignalAlarmType, AlarmLevel: "LOW", Status: "ACTIVE",
+		a := model.Alarm{ID: idgen.Prefixed("alarm"), TenantID: tenant, RuleID: signalRuleID(s), DeviceID: s.DeviceID, DeviceName: e.alarmDeviceName(ctx, tenant, s.DeviceID), AlarmType: SignalAlarmType, AlarmLevel: "LOW", Status: "ACTIVE",
 			Source: signalAlarmSource, DeviceType: s.ProductID, FirstTriggeredAt: now, LastTriggeredAt: now, TriggerCount: 1, Content: content, Details: map[string]any{"signal": s}}
 		a.Location = e.alarmLocation(ctx, tenant, s.DeviceID, "")
 		saved, created, err := e.Repo.UpsertAlarm(ctx, a)
@@ -281,10 +282,7 @@ func (e *Engine) syncSignalAlarms(ctx context.Context, tenant string, signals []
 			return err
 		}
 		payload, _ := json.Marshal(saved)
-		_ = e.Bus.Publish(ctx, model.TopicAlarmRaised, saved.ID, payload)
-		if e.Realtime != nil {
-			_ = e.Realtime.Publish(ctx, saved.MQTTTopic("raised"), payload, 1, false)
-		}
+		e.publishEvent(ctx, model.TopicAlarmRaised, saved.ID, saved.MQTTTopic("raised"), payload)
 	}
 	return nil
 }

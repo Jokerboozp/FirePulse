@@ -11,14 +11,24 @@ func TestLocalDeleteKnowledgeDocumentKeepsOtherDocumentsAndTenants(t *testing.T)
 	index := NewLocal()
 	ctx := context.Background()
 	for _, item := range []ports.KnowledgeIndexInput{
-		{TenantID: "one", DocumentID: "remove", ChunkID: "a", Content: []byte("one")},
-		{TenantID: "one", DocumentID: "keep", ChunkID: "b", Content: []byte("two")},
-		{TenantID: "two", DocumentID: "remove", ChunkID: "c", Content: []byte("three")},
+		{TenantID: "one", WorkflowID: "wf-a", DocumentID: "remove", ChunkID: "a1", Content: []byte("one-a")},
+		{TenantID: "one", WorkflowID: "wf-b", DocumentID: "remove", ChunkID: "a2", Content: []byte("one-b")},
+		{TenantID: "one", WorkflowID: "wf-a", DocumentID: "keep", ChunkID: "b", Content: []byte("two")},
+		{TenantID: "two", WorkflowID: "wf-a", DocumentID: "remove", ChunkID: "c", Content: []byte("three")},
 	} {
 		if err := index.IndexKnowledge(ctx, item); err != nil {
 			t.Fatal(err)
 		}
 	}
+	// Deleting with a specific workflowID removes only that workflow's chunks.
+	if err := index.DeleteKnowledgeDocument(ctx, "one", "remove", "wf-a"); err != nil {
+		t.Fatal(err)
+	}
+	chunks, err := index.ListKnowledgeChunks(ctx, "one", "remove")
+	if err != nil || len(chunks) != 1 || chunks[0].ChunkID != "a2" {
+		t.Fatalf("scoped delete left unexpected chunks=%#v err=%v", chunks, err)
+	}
+	// Empty workflowID deletes remaining chunks of that document in the tenant.
 	if err := index.DeleteKnowledgeDocument(ctx, "one", "remove", ""); err != nil {
 		t.Fatal(err)
 	}

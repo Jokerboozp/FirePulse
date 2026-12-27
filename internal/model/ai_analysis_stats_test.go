@@ -24,3 +24,16 @@ func TestSummarizeAIAnalysis(t *testing.T) {
 		t.Fatalf("empty %+v", empty)
 	}
 }
+
+func TestSummarizeAlarmsIgnoresZeroVerifiedAt(t *testing.T) {
+	stats := SummarizeAlarms([]Alarm{
+		{ID: "a1", DeviceID: "d1", FirstTriggeredAt: 0, Disposition: &AlarmDisposition{Result: DispositionFalseAlarm, VerifiedAt: 0}},
+		{ID: "a2", DeviceID: "d1", FirstTriggeredAt: 1000, Disposition: &AlarmDisposition{Result: DispositionRealFire, VerifiedAt: 6000}},
+	})
+	if stats.Verified != 2 {
+		t.Fatalf("verified=%d, want 2", stats.Verified)
+	}
+	if stats.Verify.Count != 1 || stats.Verify.AvgMs != 5000 || stats.Verify.P90Ms != 5000 {
+		t.Fatalf("zero verifiedAt polluted duration stats: %+v", stats.Verify)
+	}
+}

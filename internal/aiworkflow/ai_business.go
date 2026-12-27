@@ -6,15 +6,16 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"iot-platform/internal/aiprompt"
-	"iot-platform/internal/core"
-	"iot-platform/internal/devicescope"
 	"slices"
 	"strings"
 	"time"
 
 	"iot-platform/internal/aioutput"
+	"iot-platform/internal/aiprompt"
 	"iot-platform/internal/auth"
+	"iot-platform/internal/core"
+	"iot-platform/internal/devicescope"
+	"iot-platform/internal/idgen"
 	"iot-platform/internal/model"
 	"iot-platform/internal/plugin"
 	"iot-platform/internal/ports"
@@ -55,12 +56,10 @@ func (e *Service) runBusinessWorkflow(ctx context.Context, tenantID, workflowID,
 	if !e.AIWorkflowsReady() {
 		return ports.AIWorkflowResult{}, ErrAIWorkflowsUnavailable
 	}
-	if e.Authorizer != nil {
-		var err error
-		ctx, err = e.authorize(ctx, tenantID, workflowID)
-		if err != nil {
-			return ports.AIWorkflowResult{}, err
-		}
+	var err error
+	ctx, err = e.authorize(ctx, tenantID, workflowID)
+	if err != nil {
+		return ports.AIWorkflowResult{}, err
 	}
 	identity, ok := ports.AIRunIdentityFrom(ctx)
 	if !ok {
@@ -102,7 +101,7 @@ func (e *Service) runBusinessWorkflow(ctx context.Context, tenantID, workflowID,
 		return ports.AIWorkflowResult{}, errors.New("知识策略与当前租户或工作流不符，拒绝执行")
 	}
 	knowledgeScope := knowledgeToolScope
-	knowledgeToolRequested := hasScope(scopes, knowledgeScope)
+	knowledgeToolRequested := slices.Contains(scopes, knowledgeScope)
 	// Platform prefetch does not add tools to the Agent manifest. In particular,
 	// rule drafts may receive authorized evidence without gaining a knowledge tool.
 	useKnowledge := binding.RetrievalMode != "disabled" && allowed[knowledgeScope] && (workflowID != WorkflowAlarmAnalysis || knowledgeToolRequested)
@@ -156,17 +155,15 @@ func (e *Service) runBusinessWorkflow(ctx context.Context, tenantID, workflowID,
 		}
 		scopes = filtered
 	}
-	runID := id("ai_run")
+	runID := idgen.Prefixed("ai_run")
 	// Retrieval may outlive a permission change. Reject its entire prompt before
 	// sending evidence or device data to the model if the account grant changed.
-	if e.Authorizer != nil {
-		ctx, err = e.authorize(ctx, tenantID, workflowID)
-		if err != nil {
-			return ports.AIWorkflowResult{RunID: runID}, err
-		}
-		identity, _ = ports.AIRunIdentityFrom(ctx)
+	ctx, err = e.authorize(ctx, tenantID, workflowID)
+	if err != nil {
+		return ports.AIWorkflowResult{RunID: runID}, err
 	}
-	timeout := e.businessRunTimeout()
+	identity, _ = ports.AIRunIdentityFrom(ctx)
+	timeout := e.BusinessRunBudget()
 	token, err := e.engine.MCPTokens.IssueBusinessRunToken(tenantID, identity, runID, workflowID, scopes, knowledge, timeout+time.Minute)
 	if err != nil {
 		return ports.AIWorkflowResult{RunID: runID}, fmt.Errorf("签发 AI 工作流凭据失败：%w", err)
@@ -232,7 +229,7 @@ func (e *Service) runAlarmAnalysisWorkflow(ctx context.Context, alarm model.Alar
 		if !ok {
 			return model.AIAnalysis{}, errors.New("缺少 AI 运行身份，拒绝执行")
 		}
-		if !hasScope(identity.Scopes, knowledgeToolScope) {
+		if !slices.Contains(identity.Scopes, knowledgeToolScope) {
 			return model.AIAnalysis{}, errors.New("当前用户无知识库访问权限，拒绝发送知识内容")
 		}
 	}
@@ -341,18 +338,14 @@ func (e *Service) DraftRule(ctx context.Context, tenantID, text string) (model.A
 	return rule, nil
 }
 
-func (e *Service) businessRunTimeout() time.Duration {
-	if e.engine.BusinessRunTimeout > 0 {
-		return e.engine.BusinessRunTimeout
-	}
-	return defaultBusinessRunTimeout
-}
-
 // BusinessRunBudget is the longest a business run can take. Callers that bound
 // a run with their own context derive the deadline from it so the inner budget
 // is reachable.
 func (e *Service) BusinessRunBudget() time.Duration {
-	return e.businessRunTimeout()
+	if e.engine.BusinessRunTimeout > 0 {
+		return e.engine.BusinessRunTimeout
+	}
+	return defaultBusinessRunTimeout
 }
 
 type modelStageKey struct{}
@@ -381,12 +374,10 @@ func (e *Service) AnalyzeAlarm(ctx context.Context, tenantID, alarmID string, wi
 	if !e.AIWorkflowsReady() {
 		return model.AIAnalysis{}, ErrAIWorkflowsUnavailable
 	}
-	if e.Authorizer != nil {
-		var err error
-		ctx, err = e.authorize(ctx, tenantID, WorkflowAlarmAnalysis)
-		if err != nil {
-			return model.AIAnalysis{}, err
-		}
+	var err error
+	ctx, err = e.authorize(ctx, tenantID, WorkflowAlarmAnalysis)
+	if err != nil {
+		return model.AIAnalysis{}, err
 	}
 	alarm, err := e.engine.Repo.GetAlarm(ctx, tenantID, alarmID)
 	if err != nil {
@@ -398,7 +389,7 @@ func (e *Service) AnalyzeAlarm(ctx context.Context, tenantID, alarmID string, wi
 	var documents []string
 	if withKnowledge {
 		identity, hasIdentity := ports.AIRunIdentityFrom(ctx)
-		if !hasIdentity || !hasScope(identity.Scopes, knowledgeToolScope) {
+		if !hasIdentity || !slices.Contains(identity.Scopes, knowledgeToolScope) {
 			return model.AIAnalysis{}, errors.New("当前运行身份无知识库访问权限")
 		}
 		scope = model.AlarmAnalysisWorkflowID

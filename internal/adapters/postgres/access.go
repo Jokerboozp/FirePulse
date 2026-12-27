@@ -8,7 +8,6 @@ import (
 	"sort"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 
 	"iot-platform/internal/model"
 )
@@ -19,12 +18,6 @@ import (
 // SaveAccessState in one transaction that checks and increments the
 // revision, so callers keep the optimistic whole-state contract while reads
 // can check the revision alone to reuse a cached state.
-
-type accessQuerier interface {
-	Query(context.Context, string, ...any) (pgx.Rows, error)
-	QueryRow(context.Context, string, ...any) pgx.Row
-	Exec(context.Context, string, ...any) (pgconn.CommandTag, error)
-}
 
 // AccessRevision returns the tenant's access revision (0 before any save).
 func (r *Repository) AccessRevision(ctx context.Context, tenant string) (int64, error) {
@@ -50,7 +43,7 @@ func (r *Repository) LoadAccessState(ctx context.Context, tenant string) (model.
 	return state, err
 }
 
-func loadAccess(ctx context.Context, q accessQuerier, tenant string, forUpdate bool) (model.AccessState, error) {
+func loadAccess(ctx context.Context, q pgxQuerier, tenant string, forUpdate bool) (model.AccessState, error) {
 	var state model.AccessState
 	lock := ""
 	if forUpdate {

@@ -5,18 +5,19 @@ import (
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/binary"
-	"iot-platform/internal/devicescope"
 	"log/slog"
 	"net/http"
 	"strings"
 	"sync"
 	"time"
 
+	aiadapter "iot-platform/internal/adapters/ai"
 	"iot-platform/internal/aiworkflow"
 	"iot-platform/internal/auth"
 	"iot-platform/internal/cameras"
 	"iot-platform/internal/config"
 	"iot-platform/internal/core"
+	"iot-platform/internal/devicescope"
 	"iot-platform/internal/logctx"
 	"iot-platform/internal/metrics"
 	"iot-platform/internal/notify"
@@ -32,6 +33,7 @@ type ctxKey string
 const claimsKey ctxKey = "claims"
 
 type Server struct {
+	AIPlugins *aiadapter.ProviderRegistry
 	// ai runs the business AI workflows for this server's requests.
 	ai         *aiworkflow.Service
 	dashboards dashboardCache
@@ -102,13 +104,13 @@ func NewWithPlugins(cfg config.Config, engine *core.Engine, m *metrics.Registry,
 		analysisRuns:   newRunEstimate(aiAnalysisEstimateDefault),
 		events:         newEventSnapshots(),
 	}
-	s.ai = aiworkflow.New(engine, s)
+	s.ai = aiworkflow.New(engine, s.AuthorizeRun)
 	s.plugins = reg
-	if engine != nil && engine.Plugins == nil {
+	if engine.Plugins == nil {
 		engine.Plugins = reg
 	}
 	s.ai.Plugins = reg
-	s.ai.Quota = &aiQuota{server: s, now: time.Now}
+	s.ai.Quota = (&aiQuota{server: s, now: time.Now}).AdmitAIRun
 	if reg.Enabled("cameras") {
 		if camSvc, err := cameras.NewService(cfg.Cameras, cfg.JWTSecret, cameras.NewMemoryStore(), log); err == nil {
 			s.cameras = camSvc
@@ -120,9 +122,8 @@ func NewWithPlugins(cfg config.Config, engine *core.Engine, m *metrics.Registry,
 }
 
 func newOnboardingService(cfg config.Config, engine *core.Engine) *onboarding.Service {
-	svc := onboarding.New(engine.Repo, engine.Parsers, cfg.DataDir, cfg.ModbusAllowedCIDRs)
+	svc := onboarding.New(engine.Repo, cfg.ModbusAllowedCIDRs)
 	svc.LoadRaw = engine.GetRaw
-	svc.RequirePrepared = false
 	svc.PublicHTTP = publicEndpoint(cfg.DeviceHTTPPublicURL)
 	svc.PublicMQTT = publicEndpoint(cfg.MQTTPublicURL)
 	return svc
@@ -133,7 +134,7 @@ func (s *Server) Handler() http.Handler { return s.router }
 // mcpIssuer verifies workflow MCP credentials with the issuer the engine
 // signs them with, or with one built from the same key when none is installed.
 func mcpIssuer(cfg config.Config, engine *core.Engine) *auth.Manager {
-	if issuer, ok := engine.MCPTokens.(*auth.Manager); ok {
+	if issuer := engine.MCPTokens; issuer != nil {
 		return issuer
 	}
 	return auth.New(auth.MCPSecret(cfg.JWTSecret, cfg.MCPJWTSecret))
@@ -252,7 +253,9 @@ func (s *Server) ready(w http.ResponseWriter, r *http.Request) {
 		if res.err == nil {
 			checks[res.name] = "ok"
 		} else {
-			s.log.WarnContext(r.Context(), "readiness check failed", "dependency", res.name, "error", res.err)
+			if s.log != nil {
+				s.log.WarnContext(r.Context(), "readiness check failed", "dependency", res.name, "error", res.err)
+			}
 			checks[res.name] = "unavailable"
 			status, degraded, ok = http.StatusServiceUnavailable, true, 0
 		}

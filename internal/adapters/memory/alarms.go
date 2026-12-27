@@ -10,6 +10,17 @@ import (
 	"iot-platform/internal/ports"
 )
 
+func (r *Repository) CreateRule(_ context.Context, v model.AlarmRule) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	k := key(v.TenantID, v.ID)
+	if _, exists := r.rules[k]; exists {
+		return model.Conflict("规则 ID 已存在")
+	}
+	r.rules[k] = v
+	return nil
+}
+
 func (r *Repository) SaveRule(_ context.Context, v model.AlarmRule) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -31,11 +42,23 @@ func (r *Repository) ListRules(_ context.Context, tenant string) ([]model.AlarmR
 	})
 	return out, nil
 }
-func (r *Repository) ListRulesPage(ctx context.Context, tenant string, limit, offset int) ([]model.AlarmRule, int, error) {
+func (r *Repository) ListRulesPage(ctx context.Context, tenant string, filter ports.RuleFilter, limit, offset int) ([]model.AlarmRule, int, error) {
 	items, err := r.ListRules(ctx, tenant)
 	if err != nil {
 		return nil, 0, err
 	}
+	q := strings.ToLower(filter.Keyword)
+	items = slices.DeleteFunc(items, func(item model.AlarmRule) bool {
+		if filter.Enabled != nil && item.Enabled != *filter.Enabled {
+			return true
+		}
+		for _, field := range []string{item.ID, item.Name, item.Description, item.AlarmType, model.AlarmTypeName(item.AlarmType)} {
+			if strings.Contains(strings.ToLower(field), q) {
+				return false
+			}
+		}
+		return true
+	})
 	return page(items, offset, limit), len(items), nil
 }
 func (r *Repository) DeleteRule(_ context.Context, tenant, id string) error {
@@ -126,6 +149,9 @@ func (r *Repository) addOutbox(v model.OutboxEvent) {
 // DrainOutbox publishes without holding r.mu, because in-process bus handlers
 // may call back into the repository.
 func (r *Repository) DrainOutbox(_ context.Context, limit int, publish func(model.OutboxEvent) error) (int, error) {
+	if limit <= 0 {
+		return 0, nil
+	}
 	r.mu.RLock()
 	batch := append([]model.OutboxEvent(nil), r.outbox[:min(limit, len(r.outbox))]...)
 	r.mu.RUnlock()

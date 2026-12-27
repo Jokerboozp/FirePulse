@@ -23,7 +23,7 @@ defineEmits(['close', 'save', 'gateway-search'])
     destroy-on-close
     @update:model-value="value => value || $emit('close')"
   >
-    <ui-form :model="form" label-position="top" :disabled="saving" @submit.prevent="$emit('save')">
+    <ui-form label-position="top" :disabled="saving" @submit.prevent="$emit('save')">
       <ui-form-item label="设备编号"><ui-input :model-value="form.id" disabled /></ui-form-item>
       <ui-form-item label="设备名称" required
         ><ui-input v-model="form.name" maxlength="256" placeholder="例如 一层东侧烟感"

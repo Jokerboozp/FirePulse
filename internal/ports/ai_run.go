@@ -3,7 +3,6 @@ package ports
 import (
 	"context"
 	"errors"
-	"time"
 
 	"iot-platform/internal/model"
 )
@@ -104,13 +103,6 @@ type AIKnowledgeRunScope struct {
 	WorkflowID string
 	TopK       int
 	MinScore   float64
-}
-
-// MCPTokenIssuer signs the short-lived MCP credential of a workflow run:
-// business runs are bound to their workflow, chat runs to the assistant.
-type MCPTokenIssuer interface {
-	IssueBusinessRunToken(tenantID string, identity AIRunIdentity, runID, workflowID string, scopes []string, knowledge *AIKnowledgeRunScope, ttl time.Duration) (string, error)
-	IssueChatRunToken(tenantID string, identity AIRunIdentity, runID string, scopes []string, knowledge *AIKnowledgeRunScope, ttl time.Duration) (string, error)
 }
 
 // AIRunFilter selects finished AI runs; Start and End bound StartedAt in

@@ -2,7 +2,6 @@ package postgres
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"strings"
 
@@ -64,22 +63,6 @@ func (r *Repository) ListManagedDevicesFiltered(ctx context.Context, f ports.Dev
 		return nil, 0, err
 	}
 	query := fmt.Sprintf("SELECT d.body,d.secret_hash%s ORDER BY d.updated_at DESC,d.id DESC LIMIT $%d OFFSET $%d", from, len(args)+1, len(args)+2)
-	rows, err := r.pool.Query(ctx, query, append(args, limit, offset)...)
-	if err != nil {
-		return nil, 0, err
-	}
-	defer rows.Close()
-	items := make([]model.ManagedDevice, 0, limit)
-	for rows.Next() {
-		var item model.ManagedDevice
-		var body []byte
-		if err = rows.Scan(&body, &item.SecretHash); err != nil {
-			return nil, 0, err
-		}
-		if err = json.Unmarshal(body, &item); err != nil {
-			return nil, 0, err
-		}
-		items = append(items, item)
-	}
-	return items, total, rows.Err()
+	items, err := r.queryManagedDevices(ctx, limit, query, append(args, limit, offset)...)
+	return items, total, err
 }

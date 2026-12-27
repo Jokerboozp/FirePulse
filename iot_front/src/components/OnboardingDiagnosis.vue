@@ -104,7 +104,7 @@ const values = computed(() =>
       <span v-if="updatedAt">{{ formatTime(updatedAt) }}</span
       ><ui-button size="small" :loading="refreshing" @click="emit('refresh')">刷新结果</ui-button>
     </div>
-    <ui-alert v-if="error" :title="error" type="warning" :closable="false" show-icon />
+    <ui-alert v-if="error" :title="error" type="warning" :closable="false" />
     <template v-if="status?.diagnosis">
       <ui-tag :type="diagnosisTagTypes[status.diagnosis.tone]">{{ status.diagnosis.title }}</ui-tag>
       <p>{{ status.diagnosis.nextAction }}</p>

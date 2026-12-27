@@ -1,11 +1,13 @@
 package parser
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -25,7 +27,7 @@ import("encoding/json";"os")
 func main(){var request struct{Version int; Operation string; Raw struct{Payload json.RawMessage `+"`json:\"payload\"`"+`}};if json.NewDecoder(os.Stdin).Decode(&request)!=nil || request.Version!=2 || request.Operation!="decode"{os.Exit(2)};var body map[string]any;_ = json.Unmarshal(request.Raw.Payload,&body);_ = json.NewEncoder(os.Stdout).Encode(map[string]any{"standardMessage":map[string]any{"messageType":"PROPERTY_REPORT","messageId":"constant-id","tenantId":"evil","deviceId":"evil","properties":map[string]any{"temperature":body["temperature"]}}})}`)
 	digest := fileDigest(t, worker)
 	r := NewRegistry(ExternalParser{Root: root})
-	m, err := r.ParseVersionWithConfig(GoProtocolParserName, "", map[string]any{"artifact": map[string]any{"path": filepath.Base(worker), "sha256": digest, "runtime": "go-protocol-v2"}, "timeoutMs": 10000}, model.RawMessage{
+	m, err := r.ParseVersionWithConfigContext(context.Background(), GoProtocolParserName, "", map[string]any{"artifact": map[string]any{"path": filepath.Base(worker), "sha256": digest, "runtime": "go-protocol-v2"}, "timeoutMs": 10000}, model.RawMessage{
 		MessageID: "raw_external", TenantID: "tenant_001", ProductID: "product_1", DeviceID: "device_1", PayloadFormat: "json", ReceivedAt: 1234,
 		Payload: json.RawMessage(`{"temperature":42}`),
 	})
@@ -49,7 +51,7 @@ func TestExternalGoProtocolParserRejectsChecksumMismatch(t *testing.T) {
 	worker := buildExternalTestWorker(t, root, `package main
 import("encoding/json";"os")
 func main(){_ = json.NewEncoder(os.Stdout).Encode(map[string]any{"messageType":"PROPERTY_REPORT"})}`)
-	_, err := (ExternalParser{Root: root}).ParseWithConfig(model.RawMessage{}, map[string]any{"artifact": map[string]any{"path": filepath.Base(worker), "sha256": "00", "runtime": "go-protocol-v2"}})
+	_, err := (ExternalParser{Root: root}).ParseWithContext(context.Background(), model.RawMessage{}, map[string]any{"artifact": map[string]any{"path": filepath.Base(worker), "sha256": "00", "runtime": "go-protocol-v2"}})
 	if err == nil || !containsAny(err.Error(), "checksum mismatch") {
 		t.Fatalf("expected checksum mismatch, got %v", err)
 	}
@@ -67,7 +69,7 @@ func main(){var in map[string]any;if json.NewDecoder(os.Stdin).Decode(&in)!=nil{
 	var replay model.RawMessage
 	_ = json.Unmarshal(archived, &replay)
 	for _, input := range []model.RawMessage{raw, replay} {
-		message, err := (ExternalParser{Root: root}).ParseWithConfig(input, config)
+		message, err := (ExternalParser{Root: root}).ParseWithContext(context.Background(), input, config)
 		if err != nil || message.Properties["sequence"] != float64(17) {
 			t.Fatalf("state decode %+v %v", message, err)
 		}
@@ -113,7 +115,7 @@ func containsAny(value string, expected ...string) bool {
 
 func TestExternalRejectsLegacyContract(t *testing.T) {
 	for _, runtime := range []string{"", "go-json-lines-v1"} {
-		_, err := (ExternalParser{}).ParseWithConfig(model.RawMessage{}, map[string]any{"artifact": map[string]any{"path": "worker", "runtime": runtime}})
+		_, err := (ExternalParser{}).ParseWithContext(context.Background(), model.RawMessage{}, map[string]any{"artifact": map[string]any{"path": "worker", "runtime": runtime}})
 		if err == nil || !strings.Contains(err.Error(), "runtime must be go-protocol-v2") {
 			t.Fatalf("legacy runtime %q: %v", runtime, err)
 		}
@@ -332,4 +334,33 @@ func TestResidentBudgetEvictsIdleArtifact(t *testing.T) {
 	delete(pool.groups, "a")
 	delete(pool.groups, "b")
 	pool.mu.Unlock()
+}
+
+func TestBoundedBufferEnforcesLimitUnderIOCopy(t *testing.T) {
+	dst := &boundedBuffer{limit: 16}
+	if _, ok := any(dst).(io.ReaderFrom); ok {
+		t.Fatal("boundedBuffer must not implement io.ReaderFrom")
+	}
+	_, err := io.Copy(dst, bytes.NewReader(bytes.Repeat([]byte("a"), 64)))
+	if err == nil || !dst.truncated || len(dst.Bytes()) != 16 {
+		t.Fatalf("expected truncation at 16 bytes, got len=%d truncated=%v err=%v", len(dst.Bytes()), dst.truncated, err)
+	}
+}
+
+func TestExternalInvokeReportsOutputLimitEvenWithStderr(t *testing.T) {
+	root := t.TempDir()
+	worker := buildExternalTestWorker(t, root, `package main
+import("bytes";"os")
+func main(){
+	_, _ = os.Stderr.WriteString("worker warning before flood\n")
+	_, _ = os.Stdout.Write(bytes.Repeat([]byte("x"), 2<<20))
+}`)
+	config := map[string]any{
+		"artifact":  map[string]any{"path": filepath.Base(worker), "sha256": fileDigest(t, worker), "runtime": "go-protocol-v2"},
+		"timeoutMs": 10000,
+	}
+	_, err := (ExternalParser{Root: root, Local: true}).Invoke(context.Background(), config, map[string]any{"version": 2, "operation": "decode"})
+	if err == nil || !strings.Contains(err.Error(), fmt.Sprintf("output exceeds %d bytes", maxExternalOutput)) {
+		t.Fatalf("expected output limit error not masked by stderr, got %v", err)
+	}
 }

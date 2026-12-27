@@ -12,7 +12,6 @@ type ProtocolStore interface {
 	SaveProtocolPackage(context.Context, model.ProtocolPackage) error
 	GetProtocolPackage(context.Context, string, string) (model.ProtocolPackage, error)
 	ListProtocolPackages(context.Context, string) ([]model.ProtocolPackage, error)
-	ListProtocolPackagesPage(context.Context, string, int, int) ([]model.ProtocolPackage, int, error)
 
 	SaveProtocolDefinition(context.Context, model.ProtocolDefinition) error
 	GetProtocolDefinition(context.Context, string, string) (model.ProtocolDefinition, error)
@@ -29,7 +28,6 @@ type ProtocolStore interface {
 	SwitchProductProtocol(context.Context, model.ProtocolSwitch) error
 
 	SaveDeviceAccessProfile(context.Context, model.DeviceAccessProfile, ...model.AccessProfileSaveOptions) error
-	UpdateDeviceAccessStatus(context.Context, model.DeviceAccessProfile, string, string, int64) (bool, error)
 	GetDeviceAccessProfile(context.Context, string, string) (model.DeviceAccessProfile, error)
 	ListDeviceAccessProfiles(context.Context, string) ([]model.DeviceAccessProfile, error)
 }

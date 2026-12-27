@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"iot-platform/internal/devicescope"
 	"log/slog"
 	"mime/multipart"
 	"net"
@@ -28,6 +27,7 @@ import (
 	"iot-platform/internal/auth"
 	"iot-platform/internal/config"
 	"iot-platform/internal/core"
+	"iot-platform/internal/devicescope"
 	"iot-platform/internal/metrics"
 	"iot-platform/internal/model"
 	"iot-platform/internal/onboarding"
@@ -158,7 +158,7 @@ func TestStandardMQTTLiveBroker(t *testing.T) {
 		m, e := repo.GetLatestMessage(ctx, tenant, "device")
 		return e == nil && m.MessageType == model.PropertyReport && m.Properties["temperature"] == 26.5
 	})
-	adminToken, _ := srv.auth.Issue("test", tenant, "admin", nil, time.Minute)
+	adminToken, _ := srv.auth.IssueWithACL("test", tenant, "admin", nil, nil, time.Minute)
 	r = httptest.NewRequest("POST", "/api/v1/device-registry/device/commands", bytes.NewBufferString(`{"confirmed":true,"id":"command-1","type":"test","data":{}}`))
 	r.Header.Set("Authorization", "Bearer "+adminToken)
 	r.Header.Set("Content-Type", "application/json")
@@ -416,7 +416,7 @@ func TestMQTTBrokerBindsJWTUsername(t *testing.T) {
 // expiry is the only way to cut off a revoked credential; with revocation it
 // can last long enough that devices are not reconnected every five minutes.
 func TestStandardDeviceTokenTTLFollowsRevocation(t *testing.T) {
-	s := &Server{cfg: config.Config{MQTTDeviceTokenTTL: 12 * time.Hour}, onboarding: onboarding.New(memory.NewRepository(), nil, "", nil)}
+	s := &Server{cfg: config.Config{MQTTDeviceTokenTTL: 12 * time.Hour}, onboarding: onboarding.New(memory.NewRepository(), nil)}
 	if got := s.standardDeviceTokenTTL(); got != 5*time.Minute {
 		t.Fatalf("without revocation: %s", got)
 	}
@@ -458,7 +458,7 @@ func TestTCPParentChildPackageChain(t *testing.T) {
 	listeners.SetConnectionReporter(engine.ReportConnection)
 	api.SetProtocolListeners(listeners)
 	token, _ := api.auth.IssueWithVersion("tester", "tenant", "admin", api.adminSessionVersion(), time.Hour)
-	other, _ := api.auth.Issue("other-tester", "other", "operator", nil, time.Hour)
+	other, _ := api.auth.IssueWithACL("other-tester", "other", "operator", nil, nil, time.Hour)
 	request := func(method, path, auth string, body any, want int) *httptest.ResponseRecorder {
 		t.Helper()
 		data, _ := json.Marshal(body)

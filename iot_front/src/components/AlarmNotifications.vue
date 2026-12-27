@@ -30,7 +30,7 @@ defineExpose({ load })
 </script>
 
 <template>
-  <ui-card shadow="never" class="top-gap">
+  <ui-card class="top-gap">
     <template #header
       ><div class="card-header">
         <strong>通知记录</strong><ui-button size="small" :loading="loading" @click="load">刷新</ui-button>
@@ -40,7 +40,6 @@ defineExpose({ load })
     <ui-empty
       v-else-if="!items.length && !loading"
       :description="enabled ? '没有匹配的通知策略，未发送通知' : '告警通知服务未启用'"
-      :image-size="52"
     />
     <ol v-else class="notify-timeline">
       <li v-for="item in items" :key="item.id">

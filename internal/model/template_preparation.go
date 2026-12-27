@@ -35,12 +35,3 @@ type DeviceVerification struct {
 	CheckedAt          int64               `json:"checkedAt"`
 	Since              int64               `json:"since"`
 }
-
-// TemplatePreparation is retained as a minimal compatibility type for legacy
-// batch onboarding tests; the approval workflow itself has been removed.
-type TemplatePreparation struct {
-	Fingerprint  string              `json:"fingerprint"`
-	Status       string              `json:"status"`
-	Verification *DeviceVerification `json:"verification,omitempty"`
-	AppliedAt    int64               `json:"appliedAt"`
-}

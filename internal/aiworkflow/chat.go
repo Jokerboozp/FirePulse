@@ -15,6 +15,7 @@ import (
 
 	"iot-platform/internal/aiprompt"
 	"iot-platform/internal/core"
+	"iot-platform/internal/idgen"
 	"iot-platform/internal/model"
 	"iot-platform/internal/ports"
 )
@@ -65,7 +66,7 @@ func (e *Service) RunChat(ctx context.Context, req ChatRequest, emit func(ports.
 	if len(question) > 8000 {
 		return ports.AIWorkflowResult{}, ports.AIRejected(http.StatusUnprocessableEntity, "问题超过 8000 字节，请缩短后重试")
 	}
-	runID := id("ai_run")
+	runID := idgen.Prefixed("ai_run")
 	conversationID := strings.TrimSpace(req.ConversationID)
 	if conversationID == "" {
 		conversationID = runID
@@ -95,7 +96,7 @@ func (e *Service) RunChat(ctx context.Context, req ChatRequest, emit func(ports.
 	}
 	knowledgeScope := knowledgeToolScope
 	scopes := append([]string(nil), identity.Scopes...)
-	if !hasScope(scopes, knowledgeScope) {
+	if !slices.Contains(scopes, knowledgeScope) {
 		if binding.RetrievalMode != "disabled" && binding.NoMatchPolicy == "require-evidence" {
 			return failed(ports.AIRejected(http.StatusForbidden, "当前用户无此智能体所需的知识库访问权限"))
 		}
@@ -195,7 +196,7 @@ func validConversationID(id string) bool {
 // prefetchChatKnowledge appends the Agent's bound evidence to prompt and tells
 // the browser, through emit, which documents were cited.
 func (e *Service) prefetchChatKnowledge(ctx context.Context, tenantID, runID, workflowID, question, prompt string, binding model.WorkflowKnowledgeBinding, emit func(ports.AIWorkflowEvent) error) (string, error) {
-	callID := id("knowledge_prefetch")
+	callID := idgen.Prefixed("knowledge_prefetch")
 	if emit != nil {
 		_ = emit(ports.AIWorkflowEvent{Type: "tool.started", RunID: runID, WorkflowID: workflowID, Tool: "query_knowledge_base", CallID: callID, Data: map[string]any{"inputSummary": "按智能体知识策略预检知识库"}})
 	}
@@ -256,8 +257,6 @@ func KnowledgeSources(hits []ports.KnowledgeHit) []any {
 
 // knowledgeToolScope is the run scope that grants the knowledge tool.
 var knowledgeToolScope = ports.MCPToolScope("query_knowledge_base")
-
-func hasScope(scopes []string, scope string) bool { return slices.Contains(scopes, scope) }
 
 func withoutScope(scopes []string, scope string) []string {
 	out := make([]string, 0, len(scopes))

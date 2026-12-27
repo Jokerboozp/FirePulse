@@ -28,14 +28,13 @@ type sample struct {
 		AlarmType      string `json:"alarmType"`
 		Level          string `json:"level"`
 		Conditions     int    `json:"conditions"`
-		Text           bool   `json:"text"`
 	} `json:"expect"`
 }
 
-// Each sample builds its prompt from a fixed context, runs it through the
-// scripted runtime and decodes the recorded answer with the platform's
-// decoder, so a prompt or decoder change that breaks the output contract fails
-// without calling a model.
+// Each sample builds its prompt from a fixed context or requirement, checks the
+// input size and data-fencing markers, and—for structured workflows—decodes the
+// recorded answer with the platform's decoder so a prompt or decoder change that
+// breaks the output contract fails without calling a model.
 func TestPromptSamples(t *testing.T) {
 	raw, err := os.ReadFile("testdata/samples.json")
 	if err != nil {
@@ -66,10 +65,9 @@ func TestPromptSamples(t *testing.T) {
 			if len(s.Context) > 0 && !strings.Contains(prompt, string(s.Context)) || s.Requirement != "" && !strings.Contains(prompt, s.Requirement) {
 				t.Fatal("prompt does not carry its data")
 			}
-			result := struct{ Answer, Model string }{Answer: s.Answer, Model: "test-model"}
 			switch s.Workflow {
 			case "alarm-handler":
-				analysis, err := aioutput.DecodeAlarmAnalysis(result.Answer, "a", result.Model)
+				analysis, err := aioutput.DecodeAlarmAnalysis(s.Answer, "a", "test-model")
 				if s.Expect.Error {
 					if err == nil {
 						t.Fatalf("invalid answer accepted: %+v", analysis)
@@ -80,13 +78,9 @@ func TestPromptSamples(t *testing.T) {
 					t.Fatalf("analysis %+v err=%v", analysis, err)
 				}
 			case "rule-drafter":
-				rule, err := aioutput.DecodeRuleDraft(result.Answer)
+				rule, err := aioutput.DecodeRuleDraft(s.Answer)
 				if err != nil || rule.AlarmType != s.Expect.AlarmType || rule.Level != s.Expect.Level || len(rule.Conditions) != s.Expect.Conditions {
 					t.Fatalf("rule %+v err=%v", rule, err)
-				}
-			default:
-				if s.Expect.Text && strings.TrimSpace(result.Answer) == "" {
-					t.Fatal("empty narrative")
 				}
 			}
 		})

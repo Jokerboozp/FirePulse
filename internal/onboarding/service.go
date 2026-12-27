@@ -15,6 +15,7 @@ import (
 
 	"iot-platform/internal/model"
 	"iot-platform/internal/parser"
+
 	"iot-platform/internal/ratelimit"
 )
 
@@ -31,22 +32,19 @@ type Service struct {
 	RevokeUsername func(context.Context, string) error
 	PublishCommand func(context.Context, string, []byte, byte, bool) error
 	Repo           Store
-	Parsers        *parser.Registry
-	Root           string
-	AllowedCIDRs   []string
-	// Limiter holds per-device and per-key budgets; a cluster shares it so
-	// replicas do not multiply the allowance.
-	Limiter         ratelimit.Limiter
-	ListenerStatus  func(string, string) (string, string, int64)
-	MQTTHealth      func(context.Context) error
-	LoadRaw         func(context.Context, model.RawArchiveIndex) (model.RawMessage, error)
-	RequirePrepared bool
-	PublicHTTP      string
-	PublicMQTT      string
+
+	AllowedCIDRs []string
+	// Limiter holds per-device and per-key budgets.
+	Limiter        *ratelimit.Local
+	ListenerStatus func(string, string) (string, string, int64)
+	MQTTHealth     func(context.Context) error
+	LoadRaw        func(context.Context, model.RawArchiveIndex) (model.RawMessage, error)
+	PublicHTTP     string
+	PublicMQTT     string
 }
 
-func New(repo Store, p *parser.Registry, root string, cidrs []string) *Service {
-	return &Service{Repo: repo, Parsers: p, Root: root, AllowedCIDRs: cidrs, Limiter: ratelimit.NewLocal()}
+func New(repo Store, cidrs []string) *Service {
+	return &Service{Repo: repo, AllowedCIDRs: cidrs, Limiter: ratelimit.NewLocal()}
 }
 
 func Hash(secret string) string { h := sha256.Sum256([]byte(secret)); return hex.EncodeToString(h[:]) }
@@ -79,13 +77,9 @@ func (s *Service) Authenticate(ctx context.Context, key, secret string) (model.M
 }
 func (s *Service) Allow(key string) bool { return s.AllowRate(key, 20) }
 
-// AllowRate applies a fixed one-second window of perSecond requests to key,
-// shared by all replicas when the limiter is cluster-wide.
+// AllowRate applies a fixed one-second window of perSecond requests to key.
 func (s *Service) AllowRate(key string, perSecond int) bool {
-	ctx, cancel := context.WithTimeout(context.Background(), 250*time.Millisecond)
-	defer cancel()
-	ok, err := s.Limiter.Allow(ctx, "rate\x00"+key, perSecond, time.Second)
-	return err == nil && ok
+	return s.Limiter.Allow("rate\x00"+key, perSecond, time.Second)
 }
 
 // StandardRaw never accepts tenant/device identity or parser metadata from a payload.

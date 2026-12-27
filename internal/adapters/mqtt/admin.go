@@ -29,16 +29,22 @@ func (a *Admin) request(ctx context.Context, method, path string, body any, out 
 	if e != nil || base.Host == "" || (base.Scheme != "http" && base.Scheme != "https") || base.User != nil || base.RawQuery != "" || base.Fragment != "" {
 		return 0, errors.New("invalid EMQX administration URL")
 	}
-	b, e := json.Marshal(body)
-	if e != nil {
-		return 0, e
+	var reader io.Reader
+	if body != nil {
+		b, e := json.Marshal(body)
+		if e != nil {
+			return 0, e
+		}
+		reader = bytes.NewReader(b)
 	}
-	req, e := http.NewRequestWithContext(ctx, method, strings.TrimRight(a.URL, "/")+"/api/v5"+path, bytes.NewReader(b))
+	req, e := http.NewRequestWithContext(ctx, method, strings.TrimRight(a.URL, "/")+"/api/v5"+path, reader)
 	if e != nil {
 		return 0, e
 	}
 	req.SetBasicAuth(a.Key, a.Secret)
-	req.Header.Set("Content-Type", "application/json")
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
 	c := http.Client{Timeout: 10 * time.Second, Transport: netguard.Direct()}
 	if a.Client != nil {
 		c = *a.Client

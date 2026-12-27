@@ -16,7 +16,7 @@ const postgresRawBucket = "postgres"
 // PostgreSQL.
 type rawMessageStore struct {
 	postgres ports.RawMessageDatabase
-	legacy   ports.RawMessageReader
+	legacy   ports.RawMessageStore
 }
 
 func (s *rawMessageStore) PutRaw(ctx context.Context, value model.RawMessage) (model.RawArchiveIndex, error) {

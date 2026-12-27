@@ -288,27 +288,24 @@ function removeDocument(row) {
       </div>
     </section>
 
-    <ui-alert v-if="agentError" :title="agentError" type="warning" :closable="false" show-icon />
+    <ui-alert v-if="agentError" :title="agentError" type="warning" :closable="false" />
     <ui-alert
       v-if="documentsLoaded && !runtime.persistentIndex"
       title="当前使用内存索引，服务重启后需要重新建立文档检索索引。"
       type="warning"
       :closable="false"
-      show-icon
     />
     <ui-alert
       v-if="runtime.indexState?.state === 'rebuilding'"
       :title="`知识库索引正在按新的向量模型重建（${runtime.indexState.done || 0}/${runtime.indexState.total || 0}），完成前检索结果可能不完整。`"
       type="info"
       :closable="false"
-      show-icon
     />
     <ui-alert
       v-else-if="runtime.indexState?.state === 'failed'"
       :title="`知识库索引重建未完成：${runtime.indexState.error || 'Embedding API 暂不可用'}。请检查配置并重试失败文档。`"
       type="warning"
       :closable="false"
-      show-icon
     />
 
     <ui-tabs v-model="activeTab" class="knowledge-tabs">

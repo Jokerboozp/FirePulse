@@ -85,7 +85,8 @@ func (f DeviceFilter) Matches(d model.ManagedDevice, state *model.DeviceState) b
 	}
 	if tag := strings.TrimSpace(f.Tag); tag != "" {
 		if k, v, hasEq := strings.Cut(tag, "="); hasEq {
-			if d.Tags[k] != v {
+			got, ok := d.Tags[k]
+			if !ok || got != v {
 				return false
 			}
 		} else {

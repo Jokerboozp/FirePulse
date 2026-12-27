@@ -10,9 +10,9 @@ import (
 	"strings"
 	"time"
 
-	"iot-platform/internal/ports"
-
 	"github.com/golang-jwt/jwt/v5"
+
+	"iot-platform/internal/ports"
 )
 
 type contextKey string
@@ -95,26 +95,37 @@ func MCPSecret(jwtSecret, explicit string) string {
 	}
 	return hex.EncodeToString(key)
 }
-func (m *Manager) Issue(user, tenant, role string, scopes []string, ttl time.Duration) (string, error) {
+func subscribeACL(scopes []string) []ACLRule {
 	acl := make([]ACLRule, 0, len(scopes))
 	for _, scope := range scopes {
 		acl = append(acl, ACLRule{Permission: "allow", Action: "subscribe", Topic: scope})
 	}
-	return m.IssueWithACL(user, tenant, role, scopes, acl, ttl)
+	return acl
 }
-func (m *Manager) IssueWithACL(user, tenant, role string, scopes []string, acl []ACLRule, ttl time.Duration) (string, error) {
+
+func (m *Manager) sign(claims Claims, ttl time.Duration, withID bool) (string, error) {
 	now := time.Now()
-	claims := Claims{Username: user, TenantID: tenant, Role: role, Scopes: scopes, ACL: acl, RegisteredClaims: jwt.RegisteredClaims{Issuer: m.issuer, Subject: user, IssuedAt: jwt.NewNumericDate(now), ExpiresAt: jwt.NewNumericDate(now.Add(ttl)), ID: fmt.Sprintf("%d", now.UnixNano())}}
+	claims.Issuer = m.issuer
+	if claims.Subject == "" {
+		claims.Subject = claims.Username
+	}
+	claims.IssuedAt = jwt.NewNumericDate(now)
+	claims.ExpiresAt = jwt.NewNumericDate(now.Add(ttl))
+	if withID {
+		claims.ID = fmt.Sprintf("%d", now.UnixNano())
+	}
 	return jwt.NewWithClaims(jwt.SigningMethodHS256, claims).SignedString(m.secret)
+}
+
+func (m *Manager) IssueWithACL(user, tenant, role string, scopes []string, acl []ACLRule, ttl time.Duration) (string, error) {
+	return m.sign(Claims{Username: user, TenantID: tenant, Role: role, Scopes: scopes, ACL: acl}, ttl, true)
 }
 
 // IssueWithVersion issues a management token that carries a session version.
 // The built-in administrator's version follows its password, so a password
 // change invalidates tokens issued before it.
 func (m *Manager) IssueWithVersion(user, tenant, role string, version int64, ttl time.Duration) (string, error) {
-	now := time.Now()
-	claims := Claims{Username: user, TenantID: tenant, Role: role, SessionVersion: version, RegisteredClaims: jwt.RegisteredClaims{Issuer: m.issuer, Subject: user, IssuedAt: jwt.NewNumericDate(now), ExpiresAt: jwt.NewNumericDate(now.Add(ttl)), ID: fmt.Sprintf("%d", now.UnixNano())}}
-	return jwt.NewWithClaims(jwt.SigningMethodHS256, claims).SignedString(m.secret)
+	return m.sign(Claims{Username: user, TenantID: tenant, Role: role, SessionVersion: version}, ttl, true)
 }
 
 // BrowserMQTTUsername is the broker username of console subscriptions. The
@@ -127,33 +138,23 @@ func BrowserMQTTUsername(user string) string { return "web:" + user }
 // the username claim is BrowserMQTTUsername(user).
 func (m *Manager) IssueBrowserMQTT(user, tenant string, scopes []string, ttl time.Duration) (string, error) {
 	user = BrowserMQTTUsername(user)
-	now := time.Now()
-	acl := []ACLRule{}
-	for _, scope := range scopes {
-		acl = append(acl, ACLRule{Permission: "allow", Action: "subscribe", Topic: scope})
-	}
-	c := Claims{Username: user, TenantID: tenant, Role: "viewer", TokenUse: "browser-mqtt", Scopes: scopes, ACL: acl, RegisteredClaims: jwt.RegisteredClaims{Issuer: m.issuer, Subject: user, IssuedAt: jwt.NewNumericDate(now), ExpiresAt: jwt.NewNumericDate(now.Add(ttl))}}
-	return jwt.NewWithClaims(jwt.SigningMethodHS256, c).SignedString(m.secret)
+	return m.sign(Claims{Username: user, TenantID: tenant, Role: "viewer", TokenUse: "browser-mqtt", Scopes: scopes, ACL: subscribeACL(scopes)}, ttl, false)
 }
 
 func (m *Manager) IssueUser(user, tenant string, version int64, ttl time.Duration) (string, error) {
-	now := time.Now()
-	claims := Claims{Username: user, TenantID: tenant, Role: "operator", TokenUse: "user", SessionVersion: version, RegisteredClaims: jwt.RegisteredClaims{Issuer: m.issuer, Subject: user, IssuedAt: jwt.NewNumericDate(now), ExpiresAt: jwt.NewNumericDate(now.Add(ttl))}}
-	return jwt.NewWithClaims(jwt.SigningMethodHS256, claims).SignedString(m.secret)
+	return m.sign(Claims{Username: user, TenantID: tenant, Role: "operator", TokenUse: "user", SessionVersion: version}, ttl, false)
 }
 
 // IssuePasswordChange issues a short-lived token that can only change the
 // account's password; management APIs reject its TokenUse.
 func (m *Manager) IssuePasswordChange(user, tenant string, version int64, ttl time.Duration) (string, error) {
-	now := time.Now()
-	claims := Claims{Username: user, TenantID: tenant, Role: "viewer", TokenUse: TokenPasswordChange, SessionVersion: version, RegisteredClaims: jwt.RegisteredClaims{Issuer: m.issuer, Subject: user, IssuedAt: jwt.NewNumericDate(now), ExpiresAt: jwt.NewNumericDate(now.Add(ttl))}}
-	return jwt.NewWithClaims(jwt.SigningMethodHS256, claims).SignedString(m.secret)
+	return m.sign(Claims{Username: user, TenantID: tenant, Role: "viewer", TokenUse: TokenPasswordChange, SessionVersion: version}, ttl, false)
 }
 
 // TokenPasswordChange marks a token that may only change its own password.
 const TokenPasswordChange = "password-change"
 
-// IssueBusinessRunToken implements ports.MCPTokenIssuer.
+// IssueBusinessRunToken signs a workflow-scoped token.
 func (m *Manager) IssueBusinessRunToken(tenantID string, identity ports.AIRunIdentity, runID, workflowID string, scopes []string, knowledge *ports.AIKnowledgeRunScope, ttl time.Duration) (string, error) {
 	if strings.TrimSpace(workflowID) == "" {
 		return "", errors.New("business workflow is required")
@@ -161,7 +162,7 @@ func (m *Manager) IssueBusinessRunToken(tenantID string, identity ports.AIRunIde
 	return m.issueRunToken(tenantID, identity, runID, workflowID, scopes, knowledge, ttl)
 }
 
-// IssueChatRunToken implements ports.MCPTokenIssuer for assistant chat;
+// IssueChatRunToken signs a token for assistant chat;
 // the MCP endpoint then checks the caller's assistant permission.
 func (m *Manager) IssueChatRunToken(tenantID string, identity ports.AIRunIdentity, runID string, scopes []string, knowledge *ports.AIKnowledgeRunScope, ttl time.Duration) (string, error) {
 	return m.issueRunToken(tenantID, identity, runID, "", scopes, knowledge, ttl)
@@ -176,8 +177,7 @@ func (m *Manager) issueRunToken(tenantID string, identity ports.AIRunIdentity, r
 	if user == "" || tenant == "" || runID == "" || ttl <= 0 {
 		return "", errors.New("user, tenant, runId and positive ttl are required")
 	}
-	now := time.Now()
-	claims := Claims{
+	return m.sign(Claims{
 		Username:       user,
 		TenantID:       tenant,
 		Role:           "viewer",
@@ -190,15 +190,10 @@ func (m *Manager) issueRunToken(tenantID string, identity ports.AIRunIdentity, r
 		ManagedUser:    identity.ManagedUser,
 		SessionVersion: identity.SessionVersion,
 		RegisteredClaims: jwt.RegisteredClaims{
-			Issuer:    m.issuer,
-			Subject:   TokenWorkflowMCP + ":" + user,
-			Audience:  jwt.ClaimStrings{MCPAudience},
-			IssuedAt:  jwt.NewNumericDate(now),
-			ExpiresAt: jwt.NewNumericDate(now.Add(ttl)),
-			ID:        fmt.Sprintf("%d", now.UnixNano()),
+			Subject:  TokenWorkflowMCP + ":" + user,
+			Audience: jwt.ClaimStrings{MCPAudience},
 		},
-	}
-	return jwt.NewWithClaims(jwt.SigningMethodHS256, claims).SignedString(m.secret)
+	}, ttl, true)
 }
 func (m *Manager) Parse(token string) (Claims, error) {
 	var claims Claims

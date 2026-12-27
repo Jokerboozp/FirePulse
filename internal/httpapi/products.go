@@ -2,6 +2,7 @@ package httpapi
 
 import (
 	"context"
+	"iot-platform/internal/devicescope"
 	"iot-platform/internal/logkey"
 	"net/http"
 	"strings"
@@ -56,6 +57,10 @@ func (s *Server) saveProduct(w http.ResponseWriter, r *http.Request) {
 		problem(w, 409, "产品已存在或已被删除，请刷新后重试")
 		return
 	}
+	if strings.EqualFold(saved.Product.Status, "DISABLED") && devicescope.Limited(r.Context()) {
+		scopeDenied(w, r, "停用设备模板需要全部设备范围")
+		return
+	}
 	if saved.Previous != nil && saved.Previous.ProtocolPackageID != v.ProtocolPackageID && !requestAllows(r, "POST", "/api/v2/products/:id/protocol-binding") {
 		problem(w, 403, "没有切换协议的权限")
 		return
@@ -72,7 +77,8 @@ func (s *Server) saveProduct(w http.ResponseWriter, r *http.Request) {
 	v = saved.Product
 	if strings.EqualFold(v.Status, "DISABLED") {
 		if _, disErr := s.disableProductDevices(r.Context(), c.TenantID, v.ID, time.Now().UnixMilli()); disErr != nil {
-			s.log.ErrorContext(r.Context(), "cascade disable product devices failed", logkey.Tenant, c.TenantID, "product", v.ID, "error", disErr)
+			s.fail(w, r, disErr, "模板已停用，关联设备未全部停用，请重试")
+			return
 		}
 	}
 	if saved.TimingChanged {
@@ -124,7 +130,7 @@ func (s *Server) disableProductDevices(ctx context.Context, tenantID, productID 
 			disabled++
 		}
 		if stateErr := s.engine.MarkGatewayAndChildrenDisabled(ctx, dev); stateErr != nil {
-			s.log.ErrorContext(ctx, "mark disabled product device offline failed", logkey.Device, dev.ID, "error", stateErr)
+			return disabled, stateErr
 		}
 	}
 	return disabled, nil
@@ -169,6 +175,10 @@ func (s *Server) batchProductOperations(w http.ResponseWriter, r *http.Request) 
 		}
 	} else if !requestAllows(r, "PUT", "/api/v1/products/:id") {
 		problem(w, http.StatusForbidden, "无权批量编辑设备模板")
+		return
+	}
+	if action == "disable" && devicescope.Limited(r.Context()) {
+		scopeDenied(w, r, "停用设备模板需要全部设备范围")
 		return
 	}
 	ids := dedupTrimmedIDs(in.ProductIDs)
@@ -216,7 +226,7 @@ func (s *Server) batchProductOperations(w http.ResponseWriter, r *http.Request) 
 			opErr = s.engine.Repo.SaveProduct(r.Context(), prod)
 			if opErr == nil && action == "disable" {
 				if cnt, disErr := s.disableProductDevices(r.Context(), tenantID, prodID, now); disErr != nil {
-					s.log.ErrorContext(r.Context(), "cascade disable product devices failed", logkey.Tenant, tenantID, "product", prodID, "error", disErr)
+					opErr = disErr
 				} else {
 					disabledDevices += cnt
 				}

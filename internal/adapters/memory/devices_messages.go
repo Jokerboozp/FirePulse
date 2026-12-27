@@ -55,14 +55,6 @@ func (r *Repository) ListManagedDevices(_ context.Context, tenant string) ([]mod
 	})
 	return out, nil
 }
-func (r *Repository) ListManagedDevicesPage(ctx context.Context, tenant string, limit, offset int) ([]model.ManagedDevice, int, error) {
-	items, err := r.ListManagedDevices(ctx, tenant)
-	if err != nil {
-		return nil, 0, err
-	}
-	limit, offset = normalizePage(limit, offset)
-	return page(items, offset, limit), len(items), nil
-}
 func (r *Repository) CountManagedDeviceChildren(ctx context.Context, tenant string, ids []string) (map[string]int, error) {
 	return r.CountManagedDeviceChildrenForDevices(ctx, tenant, ids, nil)
 }
@@ -279,11 +271,7 @@ func page[T any](v []T, offset, limit int) []T {
 	if limit <= 0 {
 		limit = 100
 	}
-	end := offset + limit
-	if end > len(v) {
-		end = len(v)
-	}
-	return v[offset:end]
+	return v[offset : offset+min(limit, len(v)-offset)]
 }
 func (r *Repository) SaveStandardMessage(ctx context.Context, v model.StandardMessage) error {
 	_, err := r.SaveStandardMessageIfAbsent(ctx, v)
@@ -468,34 +456,38 @@ func (r *Repository) ListOfflineDue(_ context.Context, now int64, limit int) ([]
 	return out, nil
 }
 func (r *Repository) ListDeviceStatesPage(ctx context.Context, tenant string, limit, offset int) ([]model.DeviceState, int, error) {
-	items, err := r.ListDeviceStates(ctx, tenant)
-	if err != nil {
-		return nil, 0, err
-	}
-	sort.Slice(items, func(i, j int) bool { return items[i].LastSeenAt > items[j].LastSeenAt })
-	return page(items, offset, limit), len(items), nil
+	return r.ListDeviceStatesForDevicesPage(ctx, tenant, nil, limit, offset)
+}
+func (r *Repository) ListDeviceStatesForDevicesPage(ctx context.Context, tenant string, ids []string, limit, offset int) ([]model.DeviceState, int, error) {
+	return r.listDeviceStatesPage(ctx, tenant, ids, false, limit, offset)
 }
 func (r *Repository) ListUnregisteredDeviceStatesPage(ctx context.Context, tenant string, limit, offset int) ([]model.DeviceState, int, error) {
-	items, err := r.ListDeviceStates(ctx, tenant)
-	if err != nil {
+	return r.listDeviceStatesPage(ctx, tenant, nil, true, limit, offset)
+}
+func (r *Repository) listDeviceStatesPage(ctx context.Context, tenant string, ids []string, unregisteredOnly bool, limit, offset int) ([]model.DeviceState, int, error) {
+	if err := ctx.Err(); err != nil {
 		return nil, 0, err
 	}
+	allowed := idSet(ids)
+	items := []model.DeviceState{}
 	r.mu.RLock()
-	registered := make(map[string]struct{})
-	for _, device := range r.devices {
-		if device.TenantID == tenant {
-			registered[device.ID] = struct{}{}
+	for k, state := range r.states {
+		if state.TenantID != tenant || (ids != nil && !allowed[state.DeviceID]) {
+			continue
 		}
+		if unregisteredOnly {
+			if _, ok := r.devices[k]; ok {
+				continue
+			}
+		}
+		items = append(items, state)
 	}
 	r.mu.RUnlock()
-	unregistered := make([]model.DeviceState, 0, len(items))
-	for _, item := range items {
-		if _, ok := registered[item.DeviceID]; !ok {
-			unregistered = append(unregistered, item)
-		}
-	}
-	sort.Slice(unregistered, func(i, j int) bool { return unregistered[i].LastSeenAt > unregistered[j].LastSeenAt })
-	return page(unregistered, offset, limit), len(unregistered), nil
+	sort.Slice(items, func(i, j int) bool {
+		return newerFirst(items[i].LastSeenAt, items[j].LastSeenAt, items[i].DeviceID, items[j].DeviceID)
+	})
+	limit, offset = normalizePage(limit, offset)
+	return page(items, offset, limit), len(items), nil
 }
 func (r *Repository) CountDeviceStates(_ context.Context, tenant string, unregisteredOnly bool) (int, int, error) {
 	r.mu.RLock()

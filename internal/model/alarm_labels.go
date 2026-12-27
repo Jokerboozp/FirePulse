@@ -22,3 +22,14 @@ func AlarmLevelName(v string) string  { return labelOf(alarmLevelNames, v) }
 func AlarmTypeName(v string) string   { return labelOf(alarmTypeNames, v) }
 func AlarmStatusName(v string) string { return labelOf(alarmStatusNames, v) }
 func DispositionName(v string) string { return labelOf(dispositionNames, v) }
+
+// MatchingAlarmTypes lets paged SQL searches use the same display names as memory.
+func MatchingAlarmTypes(keyword string) []string {
+	var codes []string
+	for code, name := range alarmTypeNames {
+		if strings.Contains(name, keyword) {
+			codes = append(codes, code)
+		}
+	}
+	return codes
+}

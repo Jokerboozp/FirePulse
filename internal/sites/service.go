@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -183,6 +184,49 @@ func buildingID(v *model.SiteBuilding) string { return v.ID }
 func floorID(v *model.SiteFloor) string       { return v.ID }
 func pointID(v *model.SitePoint) string       { return v.ID }
 
+func unitRecord(v *model.SiteUnit) *model.SiteRecord         { return &v.SiteRecord }
+func buildingRecord(v *model.SiteBuilding) *model.SiteRecord { return &v.SiteRecord }
+func floorRecord(v *model.SiteFloor) *model.SiteRecord       { return &v.SiteRecord }
+func pointRecord(v *model.SitePoint) *model.SiteRecord       { return &v.SiteRecord }
+
+func findExisting[T any](items []T, id, label string, key func(*T) string) (int, error) {
+	if id == "" {
+		return -1, nil
+	}
+	index := find(items, id, key)
+	if index < 0 {
+		return -1, missing(label)
+	}
+	return index, nil
+}
+
+func upsertStamped[T any](items *[]T, index int, item *T, record func(*T) *model.SiteRecord, actor string, now int64) error {
+	var old *model.SiteRecord
+	if index >= 0 {
+		old = record(&(*items)[index])
+	}
+	if err := stamp(record(item), old, actor, now); err != nil {
+		return err
+	}
+	if index >= 0 {
+		(*items)[index] = *item
+	} else {
+		*items = append(*items, *item)
+	}
+	return nil
+}
+
+func findVersioned[T any](items []T, id string, version int64, label string, record func(*T) *model.SiteRecord) (int, error) {
+	index := find(items, id, func(v *T) string { return record(v).ID })
+	if index < 0 {
+		return -1, missing(label)
+	}
+	if err := requireVersion(*record(&items[index]), version); err != nil {
+		return -1, err
+	}
+	return index, nil
+}
+
 // SaveUnit creates a unit when in.ID is empty, otherwise edits it.
 func (s *Service) SaveUnit(ctx context.Context, tenant, actor string, in model.SiteUnit) (model.SiteUnit, error) {
 	if err := texts(func() error { return text(&in.Name, "单位名称", true, 100) }, func() error { return text(&in.Code, "单位编码", false, 64) },
@@ -192,28 +236,17 @@ func (s *Service) SaveUnit(ctx context.Context, tenant, actor string, in model.S
 	}
 	result, err := s.apply(ctx, tenant, func(state *model.SiteState, now int64) (any, error) {
 		v := in
-		index := -1
-		if v.ID != "" {
-			if index = find(state.Units, v.ID, unitID); index < 0 {
-				return nil, missing("单位")
-			}
+		index, err := findExisting(state.Units, v.ID, "单位", unitID)
+		if err != nil {
+			return nil, err
 		}
 		for _, other := range state.Units {
 			if other.ID != v.ID && (other.Name == v.Name || (v.Code != "" && other.Code == v.Code)) {
 				return nil, conflict("单位名称或编码已存在")
 			}
 		}
-		var old *model.SiteRecord
-		if index >= 0 {
-			old = &state.Units[index].SiteRecord
-		}
-		if err := stamp(&v.SiteRecord, old, actor, now); err != nil {
+		if err := upsertStamped(&state.Units, index, &v, unitRecord, actor, now); err != nil {
 			return nil, err
-		}
-		if index >= 0 {
-			state.Units[index] = v
-		} else {
-			state.Units = append(state.Units, v)
 		}
 		return v, nil
 	})
@@ -233,11 +266,8 @@ func requireVersion(record model.SiteRecord, version int64) error {
 // DeleteUnit removes a unit that has no buildings or points.
 func (s *Service) DeleteUnit(ctx context.Context, tenant, id string, version int64) error {
 	_, err := s.apply(ctx, tenant, func(state *model.SiteState, _ int64) (any, error) {
-		index := find(state.Units, id, unitID)
-		if index < 0 {
-			return nil, missing("单位")
-		}
-		if err := requireVersion(state.Units[index].SiteRecord, version); err != nil {
+		index, err := findVersioned(state.Units, id, version, "单位", unitRecord)
+		if err != nil {
 			return nil, err
 		}
 		for _, b := range state.Buildings {
@@ -250,7 +280,7 @@ func (s *Service) DeleteUnit(ctx context.Context, tenant, id string, version int
 				return nil, conflict("请先删除该单位下的设备点位")
 			}
 		}
-		state.Units = append(state.Units[:index], state.Units[index+1:]...)
+		state.Units = slices.Delete(state.Units, index, index+1)
 		return nil, nil
 	})
 	return err
@@ -269,31 +299,20 @@ func (s *Service) SaveBuilding(ctx context.Context, tenant, actor string, in mod
 		if find(state.Units, v.UnitID, unitID) < 0 {
 			return nil, missing("所属单位")
 		}
-		index := -1
-		if v.ID != "" {
-			if index = find(state.Buildings, v.ID, buildingID); index < 0 {
-				return nil, missing("建筑")
-			}
-			if state.Buildings[index].UnitID != v.UnitID && hasBuildingPoints(state, v.ID) {
-				return nil, conflict("建筑下已有设备点位，不能改到其他单位")
-			}
+		index, err := findExisting(state.Buildings, v.ID, "建筑", buildingID)
+		if err != nil {
+			return nil, err
+		}
+		if index >= 0 && state.Buildings[index].UnitID != v.UnitID && hasBuildingPoints(state, v.ID) {
+			return nil, conflict("建筑下已有设备点位，不能改到其他单位")
 		}
 		for _, other := range state.Buildings {
 			if other.ID != v.ID && other.UnitID == v.UnitID && other.Name == v.Name {
 				return nil, conflict("同一单位下建筑名称重复")
 			}
 		}
-		var old *model.SiteRecord
-		if index >= 0 {
-			old = &state.Buildings[index].SiteRecord
-		}
-		if err := stamp(&v.SiteRecord, old, actor, now); err != nil {
+		if err := upsertStamped(&state.Buildings, index, &v, buildingRecord, actor, now); err != nil {
 			return nil, err
-		}
-		if index >= 0 {
-			state.Buildings[index] = v
-		} else {
-			state.Buildings = append(state.Buildings, v)
 		}
 		return v, nil
 	})
@@ -314,11 +333,8 @@ func hasBuildingPoints(state *model.SiteState, id string) bool {
 
 func (s *Service) DeleteBuilding(ctx context.Context, tenant, id string, version int64) error {
 	_, err := s.apply(ctx, tenant, func(state *model.SiteState, _ int64) (any, error) {
-		index := find(state.Buildings, id, buildingID)
-		if index < 0 {
-			return nil, missing("建筑")
-		}
-		if err := requireVersion(state.Buildings[index].SiteRecord, version); err != nil {
+		index, err := findVersioned(state.Buildings, id, version, "建筑", buildingRecord)
+		if err != nil {
 			return nil, err
 		}
 		for _, f := range state.Floors {
@@ -329,7 +345,7 @@ func (s *Service) DeleteBuilding(ctx context.Context, tenant, id string, version
 		if hasBuildingPoints(state, id) {
 			return nil, conflict("请先删除该建筑下的设备点位")
 		}
-		state.Buildings = append(state.Buildings[:index], state.Buildings[index+1:]...)
+		state.Buildings = slices.Delete(state.Buildings, index, index+1)
 		return nil, nil
 	})
 	return err
@@ -348,11 +364,11 @@ func (s *Service) SaveFloor(ctx context.Context, tenant, actor string, in model.
 		if find(state.Buildings, v.BuildingID, buildingID) < 0 {
 			return nil, missing("所属建筑")
 		}
-		index := -1
-		if v.ID != "" {
-			if index = find(state.Floors, v.ID, floorID); index < 0 {
-				return nil, missing("楼层")
-			}
+		index, err := findExisting(state.Floors, v.ID, "楼层", floorID)
+		if err != nil {
+			return nil, err
+		}
+		if index >= 0 {
 			if state.Floors[index].BuildingID != v.BuildingID {
 				return nil, invalid("楼层不能改到其他建筑")
 			}
@@ -365,17 +381,8 @@ func (s *Service) SaveFloor(ctx context.Context, tenant, actor string, in model.
 				return nil, conflict("同一建筑下楼层名称重复")
 			}
 		}
-		var old *model.SiteRecord
-		if index >= 0 {
-			old = &state.Floors[index].SiteRecord
-		}
-		if err := stamp(&v.SiteRecord, old, actor, now); err != nil {
+		if err := upsertStamped(&state.Floors, index, &v, floorRecord, actor, now); err != nil {
 			return nil, err
-		}
-		if index >= 0 {
-			state.Floors[index] = v
-		} else {
-			state.Floors = append(state.Floors, v)
 		}
 		return v, nil
 	})
@@ -417,11 +424,8 @@ func (s *Service) SetFloorPlan(ctx context.Context, tenant, actor, id string, ve
 func (s *Service) DeleteFloor(ctx context.Context, tenant, id string, version int64) (*model.FloorPlan, error) {
 	var plan *model.FloorPlan
 	_, err := s.apply(ctx, tenant, func(state *model.SiteState, _ int64) (any, error) {
-		index := find(state.Floors, id, floorID)
-		if index < 0 {
-			return nil, missing("楼层")
-		}
-		if err := requireVersion(state.Floors[index].SiteRecord, version); err != nil {
+		index, err := findVersioned(state.Floors, id, version, "楼层", floorRecord)
+		if err != nil {
 			return nil, err
 		}
 		for _, p := range state.Points {
@@ -430,7 +434,7 @@ func (s *Service) DeleteFloor(ctx context.Context, tenant, id string, version in
 			}
 		}
 		plan = state.Floors[index].Plan
-		state.Floors = append(state.Floors[:index], state.Floors[index+1:]...)
+		state.Floors = slices.Delete(state.Floors, index, index+1)
 		return nil, nil
 	})
 	return plan, err
@@ -492,28 +496,17 @@ func (s *Service) SavePoint(ctx context.Context, tenant, actor string, in model.
 		if err := placePoint(state, &v); err != nil {
 			return nil, err
 		}
-		index := -1
-		if v.ID != "" {
-			if index = find(state.Points, v.ID, pointID); index < 0 {
-				return nil, missing("点位")
-			}
+		index, err := findExisting(state.Points, v.ID, "点位", pointID)
+		if err != nil {
+			return nil, err
 		}
 		for _, other := range state.Points {
 			if other.ID != v.ID && other.DeviceID == v.DeviceID && other.ComponentID == v.ComponentID {
 				return nil, conflict("该设备或部件已有点位")
 			}
 		}
-		var old *model.SiteRecord
-		if index >= 0 {
-			old = &state.Points[index].SiteRecord
-		}
-		if err := stamp(&v.SiteRecord, old, actor, now); err != nil {
+		if err := upsertStamped(&state.Points, index, &v, pointRecord, actor, now); err != nil {
 			return nil, err
-		}
-		if index >= 0 {
-			state.Points[index] = v
-		} else {
-			state.Points = append(state.Points, v)
 		}
 		return v, nil
 	})
@@ -526,15 +519,12 @@ func (s *Service) SavePoint(ctx context.Context, tenant, actor string, in model.
 func (s *Service) DeletePoint(ctx context.Context, tenant, id string, version int64) (model.SitePoint, error) {
 	var removed model.SitePoint
 	_, err := s.apply(ctx, tenant, func(state *model.SiteState, _ int64) (any, error) {
-		index := find(state.Points, id, pointID)
-		if index < 0 {
-			return nil, missing("点位")
-		}
-		if err := requireVersion(state.Points[index].SiteRecord, version); err != nil {
+		index, err := findVersioned(state.Points, id, version, "点位", pointRecord)
+		if err != nil {
 			return nil, err
 		}
 		removed = state.Points[index]
-		state.Points = append(state.Points[:index], state.Points[index+1:]...)
+		state.Points = slices.Delete(state.Points, index, index+1)
 		return nil, nil
 	})
 	return removed, err
@@ -600,7 +590,7 @@ func locate(state model.SiteState, candidates []int, componentID string) *model.
 	return location
 }
 
-// AlarmLocation implements ports.AlarmLocator. A storage failure leaves the
+// AlarmLocation resolves a device or component position. A storage failure leaves the
 // alarm without a location rather than failing the alarm.
 func (s *Service) AlarmLocation(ctx context.Context, tenant, deviceID, componentID string) *model.AlarmLocation {
 	state, err := s.Snapshot(ctx, tenant)

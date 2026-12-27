@@ -5,12 +5,6 @@
   border-radius: var(--radius-lg);
   box-shadow: var(--shadow-xs);
 }
-.surface-card.ui-card {
-  box-shadow: var(--shadow-xs);
-}
-.table-card.ui-card > .ui-card__content {
-  padding: 0;
-}
 .card-header {
   display: flex;
   align-items: center;

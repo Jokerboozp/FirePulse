@@ -82,7 +82,6 @@ async function addChild() {
       :current-page="list.page"
       :page-size="10"
       :total="list.total"
-      layout="prev, pager, next"
       @update:current-page="page => emit('page', page)"
     />
   </section>

@@ -71,17 +71,6 @@ function renderTable(lines) {
   return `<div class="markdown-table-wrap"><table><thead><tr>${headerHtml}</tr></thead><tbody>${rowHtml}</tbody></table></div>`
 }
 
-function isBlockStart(lines, index) {
-  const line = lines[index] || ''
-  if (!line.trim()) return true
-  if (/^ {0,3}(?:`{3,}|~{3,})/.test(line)) return true
-  if (/^ {0,3}#{1,6}\s+/.test(line)) return true
-  if (/^ {0,3}>\s?/.test(line)) return true
-  if (/^ {0,3}(?:[-+*]|\d+[.])\s+/.test(line)) return true
-  if (/^\s*(?:\*{3,}|-{3,}|_{3,})\s*$/.test(line)) return true
-  return Boolean(lines[index + 1] && isTableSeparator(lines[index + 1]) && line.includes('|'))
-}
-
 function renderFence(lines, start) {
   const opening = lines[start].match(/^ {0,3}(`{3,}|~{3,})\s*([^\s]*)?.*$/)
   const marker = opening?.[1]?.[0] || '`'
@@ -215,8 +204,7 @@ export function renderMarkdown(source, depth = 0) {
       continue
     }
 
-    if (!paragraph.length || !isBlockStart(lines, index)) paragraph.push(line)
-    else flushParagraph()
+    paragraph.push(line)
     index += 1
   }
   flushParagraph()

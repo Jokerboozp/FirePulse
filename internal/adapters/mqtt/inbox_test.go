@@ -262,11 +262,6 @@ func TestInboxIdentityPersistsAndDirectoryIsExclusive(t *testing.T) {
 	} else if !errors.Is(err, ErrInboxInUse) || (runtime.GOOS != "windows" && !strings.Contains(err.Error(), "holder pid "+strconv.Itoa(os.Getpid()))) {
 		t.Fatalf("second open should name the holder: %v", err)
 	}
-	for i := 0; i < 200; i++ {
-		if err = d.put(fmt.Sprintf("/iot/up/t/p/d%d/event", i), []byte(`{}`)); err != nil {
-			break
-		}
-	}
 }
 
 func TestDurableReceiptPreservesBytesAndOriginalTime(t *testing.T) {
@@ -456,7 +451,7 @@ exec mosquitto -c /mosquitto/config/mosquitto.conf
 	if err = repo.SaveManagedDevice(ctx, model.ManagedDevice{TenantID: "test", ProductID: "p", ID: "d", Name: "消防控制器", Status: "ENABLED", SecretHash: "test-inventory-credential", Connector: "MQTT"}); err != nil {
 		t.Fatal(err)
 	}
-	ingress := onboarding.New(repo, engine.Parsers, t.TempDir(), nil)
+	ingress := onboarding.New(repo, nil)
 	var blocked atomic.Bool
 	blocked.Store(true)
 	var handled atomic.Int32

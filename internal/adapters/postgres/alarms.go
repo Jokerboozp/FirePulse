@@ -11,21 +11,42 @@ import (
 	"strings"
 )
 
+func (r *Repository) CreateRule(ctx context.Context, v model.AlarmRule) error {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+	tag, err := r.pool.Exec(ctx, `INSERT INTO alarm_rule(tenant_id,id,product_id,enabled,body) VALUES($1,$2,$3,$4,$5) ON CONFLICT(tenant_id,id) DO NOTHING`, v.TenantID, v.ID, v.ProductID, v.Enabled, b)
+	if err == nil && tag.RowsAffected() == 0 {
+		return model.Conflict("规则 ID 已存在")
+	}
+	return err
+}
+
 func (r *Repository) SaveRule(ctx context.Context, v model.AlarmRule) error {
-	b, _ := json.Marshal(v)
-	_, err := r.pool.Exec(ctx, `INSERT INTO alarm_rule(tenant_id,id,product_id,enabled,body) VALUES($1,$2,$3,$4,$5) ON CONFLICT(tenant_id,id) DO UPDATE SET product_id=excluded.product_id,enabled=excluded.enabled,body=excluded.body,updated_at=now()`, v.TenantID, v.ID, v.ProductID, v.Enabled, b)
+	b, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+	_, err = r.pool.Exec(ctx, `INSERT INTO alarm_rule(tenant_id,id,product_id,enabled,body) VALUES($1,$2,$3,$4,$5) ON CONFLICT(tenant_id,id) DO UPDATE SET product_id=excluded.product_id,enabled=excluded.enabled,body=excluded.body,updated_at=now()`, v.TenantID, v.ID, v.ProductID, v.Enabled, b)
 	return err
 }
 func (r *Repository) ListRules(ctx context.Context, tenant string) ([]model.AlarmRule, error) {
 	return queryJSON[model.AlarmRule](ctx, r.pool, 0, `SELECT body FROM alarm_rule WHERE ($1='' OR tenant_id=$1) ORDER BY updated_at DESC,id DESC`, tenant)
 }
-func (r *Repository) ListRulesPage(ctx context.Context, tenant string, limit, offset int) ([]model.AlarmRule, int, error) {
+func (r *Repository) ListRulesPage(ctx context.Context, tenant string, filter ports.RuleFilter, limit, offset int) ([]model.AlarmRule, int, error) {
 	limit, offset = normalizePage(limit, offset)
+	const where = ` FROM alarm_rule WHERE ($1='' OR tenant_id=$1)
+ AND ($2::boolean IS NULL OR enabled=$2)
+ AND ($3::text='' OR strpos(lower(id),lower($3))>0 OR strpos(lower(body->>'name'),lower($3))>0
+ OR strpos(lower(body->>'description'),lower($3))>0 OR strpos(lower(body->>'alarmType'),lower($3))>0
+ OR upper(body->>'alarmType')=ANY($4::text[]))`
+	args := []any{tenant, filter.Enabled, filter.Keyword, model.MatchingAlarmTypes(filter.Keyword)}
 	var total int
-	if err := r.pool.QueryRow(ctx, `SELECT count(*) FROM alarm_rule WHERE ($1='' OR tenant_id=$1)`, tenant).Scan(&total); err != nil {
+	if err := r.pool.QueryRow(ctx, "SELECT count(*)"+where, args...).Scan(&total); err != nil {
 		return nil, 0, err
 	}
-	items, err := queryJSON[model.AlarmRule](ctx, r.pool, limit, `SELECT body FROM alarm_rule WHERE ($1='' OR tenant_id=$1) ORDER BY updated_at DESC,id DESC LIMIT $2 OFFSET $3`, tenant, limit, offset)
+	items, err := queryJSON[model.AlarmRule](ctx, r.pool, limit, "SELECT body"+where+" ORDER BY updated_at DESC,id DESC LIMIT $5 OFFSET $6", append(args, limit, offset)...)
 	return items, total, err
 }
 
@@ -37,7 +58,7 @@ func (r *Repository) DeleteRule(ctx context.Context, tenant, id string) error {
 		}
 		tag, err := tx.Exec(ctx, `DELETE FROM alarm_rule WHERE tenant_id=$1 AND id=$2`, tenant, id)
 		if err == nil && tag.RowsAffected() == 0 {
-			return ErrNotFound
+			return model.ErrNotFound
 		}
 		return err
 	})
@@ -166,7 +187,7 @@ func (r *Repository) GetAlarm(ctx context.Context, tenant, id string) (model.Ala
 	var version int64
 	err := r.pool.QueryRow(ctx, `SELECT body,version FROM alarm_record WHERE tenant_id=$1 AND id=$2`, tenant, id).Scan(&b, &version)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return v, ErrNotFound
+		return v, model.ErrNotFound
 	}
 	if err == nil {
 		err = json.Unmarshal(b, &v)
@@ -245,24 +266,7 @@ func (r *Repository) ListAlarms(ctx context.Context, f ports.AlarmFilter) ([]mod
 	if f.Summary {
 		projection = "body - 'details'"
 	}
-	rows, err := r.pool.Query(ctx, fmt.Sprintf(`SELECT %s FROM alarm_record%s ORDER BY last_triggered_at DESC,id DESC LIMIT $%d OFFSET $%d`, projection, where, len(args)-1, len(args)), args...)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	out := []model.Alarm{}
-	for rows.Next() {
-		var b []byte
-		var v model.Alarm
-		if err := rows.Scan(&b); err != nil {
-			return nil, err
-		}
-		if err := json.Unmarshal(b, &v); err != nil {
-			return nil, err
-		}
-		out = append(out, v)
-	}
-	return out, rows.Err()
+	return queryJSON[model.Alarm](ctx, r.pool, limit, fmt.Sprintf(`SELECT %s FROM alarm_record%s ORDER BY last_triggered_at DESC,id DESC LIMIT $%d OFFSET $%d`, projection, where, len(args)-1, len(args)), args...)
 }
 func (r *Repository) CountAlarms(ctx context.Context, f ports.AlarmFilter) (int, error) {
 	var total int
@@ -274,7 +278,7 @@ func (r *Repository) UpdateAlarm(ctx context.Context, v model.Alarm) error {
 	b, _ := json.Marshal(v)
 	tag, err := r.pool.Exec(ctx, `UPDATE alarm_record SET status=$3,level=$4,last_triggered_at=$5,body=$6,version=version+1 WHERE tenant_id=$1 AND id=$2`, v.TenantID, v.ID, v.Status, v.AlarmLevel, v.LastTriggeredAt, b)
 	if err == nil && tag.RowsAffected() == 0 {
-		return ErrNotFound
+		return model.ErrNotFound
 	}
 	return err
 }
@@ -291,7 +295,7 @@ func updateAlarmVersioned(ctx context.Context, q pgxQuerier, v model.Alarm, body
 	}
 	var exists bool
 	if err = q.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM alarm_record WHERE tenant_id=$1 AND id=$2)`, v.TenantID, v.ID).Scan(&exists); err == nil && !exists {
-		err = ErrNotFound
+		err = model.ErrNotFound
 	}
 	return false, err
 }

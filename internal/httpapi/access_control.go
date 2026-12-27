@@ -151,18 +151,19 @@ func (s *Server) accessStore() (ports.AccessStore, error) {
 
 // managedIdentity resolves a managed account's current permissions and device
 // scope; it needs only the request context, so background work can call it.
-func (s *Server) managedIdentity(ctx context.Context, c auth.Claims) (model.PlatformUser, map[string]bool, error) {
-	state, err := s.authorizationAccess(ctx, c.TenantID)
+func (s *Server) managedIdentity(ctx context.Context, c auth.Claims) (model.PlatformUser, map[string]bool, cachedAccess, error) {
+	access, err := s.authorizationAccess(ctx, c.TenantID)
+	state := access.state
 	if err != nil {
-		return model.PlatformUser{}, nil, err
+		return model.PlatformUser{}, nil, cachedAccess{}, err
 	}
 	for _, u := range state.Users {
 		if u.Username == c.Username && u.Enabled && u.SessionVersion == c.SessionVersion {
 			permissions := effectivePermissions(state, u)
-			return resolveUserDeviceScope(state, u), permissions, nil
+			return resolveUserDeviceScope(state, u), permissions, access, nil
 		}
 	}
-	return model.PlatformUser{}, nil, errors.New("account disabled or session revoked")
+	return model.PlatformUser{}, nil, cachedAccess{}, errors.New("account disabled or session revoked")
 }
 func (s *Server) accessRoutes() {
 	s.router.GET("/api/v1/events", s.authorize("viewer"), s.endpoint(s.userEvents))
@@ -188,17 +189,14 @@ func (s *Server) currentIdentity(w http.ResponseWriter, r *http.Request) {
 	name := c.Username
 	var roles []string
 	if c.TokenUse == "user" {
-		u, p, err := s.managedIdentity(r.Context(), c)
+		u, p, access, err := s.managedIdentity(r.Context(), c)
 		if err != nil {
 			problem(w, 401, err.Error())
 			return
 		}
 		perms = permissionList(p)
 		name = u.DisplayName
-		// The access state was just loaded by managedIdentity and is cached.
-		if state, err := s.authorizationAccess(r.Context(), c.TenantID); err == nil {
-			roles = roleNames(state, u)
-		}
+		roles = roleNames(access.state, u)
 	}
 	write(w, 200, map[string]any{"username": c.Username, "displayName": name, "tenantId": c.TenantID, "role": c.Role, "roleNames": roles, "permissions": perms, "accessVersion": requestAccessVersion(r.Context(), c), "platformVersion": version.Version})
 }
@@ -208,7 +206,7 @@ func (s *Server) canConfigureAI(r *http.Request) bool {
 	if c.TokenUse != "user" {
 		return c.Role == "admin"
 	}
-	_, p, err := s.managedIdentity(r.Context(), c)
+	_, p, _, err := s.managedIdentity(r.Context(), c)
 	return err == nil && p["menu:aiProviders"] && (p["PUT /api/v1/ai/providers/config"] || p["POST /api/v1/ai/providers/test"])
 }
 func (s *Server) accessState(w http.ResponseWriter, r *http.Request) (model.AccessState, bool) {
@@ -376,6 +374,10 @@ func (s *Server) accessSaveUser(w http.ResponseWriter, r *http.Request) {
 		problem(w, 404, "用户不存在")
 		return
 	}
+	if index >= 0 && !grantsWithinCaller(r, state, state.Users[index].Permissions, state.Users[index].RoleIDs) {
+		problem(w, 403, "不能管理权限超出自身范围的用户")
+		return
+	}
 	u := model.PlatformUser{Username: in.Username, DisplayName: in.DisplayName, Email: in.Email, Phone: in.Phone, Enabled: in.Enabled, RoleIDs: in.RoleIDs, Permissions: in.Permissions, DeviceScope: in.DeviceScope, DeviceIDs: in.DeviceIDs, UnitIDs: in.UnitIDs, SessionVersion: time.Now().UnixNano()}
 	if index >= 0 {
 		u.PasswordHash = state.Users[index].PasswordHash
@@ -420,6 +422,10 @@ func (s *Server) accessDeleteUser(w http.ResponseWriter, r *http.Request) {
 	i := slices.IndexFunc(state.Users, func(u model.PlatformUser) bool { return u.Username == id })
 	if i < 0 {
 		problem(w, 404, "用户不存在")
+		return
+	}
+	if !grantsWithinCaller(r, state, state.Users[i].Permissions, state.Users[i].RoleIDs) {
+		problem(w, 403, "不能管理权限超出自身范围的用户")
 		return
 	}
 	state.Users = slices.Delete(state.Users, i, i+1)
@@ -500,6 +506,10 @@ func (s *Server) accessSaveRole(w http.ResponseWriter, r *http.Request) {
 		problem(w, 404, "角色不存在")
 		return
 	}
+	if index >= 0 && !grantsWithinCaller(r, state, state.Roles[index].Permissions, nil) {
+		problem(w, 403, "不能管理权限超出自身范围的角色")
+		return
+	}
 	if index < 0 {
 		state.Roles = append(state.Roles, role)
 	} else {
@@ -528,6 +538,10 @@ func (s *Server) accessDeleteRole(w http.ResponseWriter, r *http.Request) {
 	i := slices.IndexFunc(state.Roles, func(v model.PlatformRole) bool { return v.ID == id })
 	if i < 0 {
 		problem(w, 404, "角色不存在")
+		return
+	}
+	if !grantsWithinCaller(r, state, state.Roles[i].Permissions, nil) {
+		problem(w, 403, "不能管理权限超出自身范围的角色")
 		return
 	}
 	state.Roles = slices.Delete(state.Roles, i, i+1)
@@ -621,7 +635,7 @@ func (s *Server) platformActionAllowed(r *http.Request) bool {
 	}
 	p, ok := r.Context().Value(permissionsKey{}).(map[string]bool)
 	if !ok {
-		_, resolved, err := s.managedIdentity(r.Context(), c)
+		_, resolved, _, err := s.managedIdentity(r.Context(), c)
 		if err != nil {
 			return false
 		}

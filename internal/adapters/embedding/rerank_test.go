@@ -2,6 +2,7 @@ package embedding
 
 import (
 	"context"
+	"iot-platform/internal/adapters/ai/endpoint"
 	"math"
 	"net/http"
 	"net/http/httptest"
@@ -16,8 +17,8 @@ func TestRerankerPreservesNormalizedProbabilitiesAndSendsAPIKey(t *testing.T) {
 		_, _ = w.Write([]byte(`{"results":[{"index":0,"relevance_score":0.92},{"index":1,"relevance_score":0.15}]}`))
 	}))
 	defer server.Close()
-	defer SetLocalHosts(getLocalHosts())
-	SetLocalHosts("127.0.0.1")
+	defer endpoint.SetLocalHosts(endpoint.LocalHosts())
+	endpoint.SetLocalHosts("127.0.0.1")
 
 	r, err := NewReranker(server.URL, time.Second)
 	if err != nil {
@@ -41,8 +42,8 @@ func TestRerankerNormalizesMixedLogitsMonotonically(t *testing.T) {
 		_, _ = w.Write([]byte(`{"results":[{"index":0,"relevance_score":1.1},{"index":1,"relevance_score":0.9}]}`))
 	}))
 	defer server.Close()
-	defer SetLocalHosts(getLocalHosts())
-	SetLocalHosts("127.0.0.1")
+	defer endpoint.SetLocalHosts(endpoint.LocalHosts())
+	endpoint.SetLocalHosts("127.0.0.1")
 
 	r, err := NewReranker(server.URL, time.Second)
 	if err != nil {

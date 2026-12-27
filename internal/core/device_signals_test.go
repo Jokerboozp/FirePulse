@@ -2,10 +2,14 @@ package core
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
+	"iot-platform/internal/adapters/local"
+	"iot-platform/internal/metrics"
 	"iot-platform/internal/model"
 	"iot-platform/internal/ports"
 )
@@ -19,7 +23,7 @@ func (c fixedClock) Now() time.Time { return c.at }
 // stands out among six devices of a template.
 func signalFixture(t *testing.T) (*Engine, time.Time) {
 	t.Helper()
-	e, repo, _ := newBusinessEngine(t, nil)
+	e, repo := newTestEngine(t)
 	e.DeviceSignals, e.TelemetryStats = repo, repo
 	now := time.Date(2026, 10, 5, 12, 0, 0, 0, time.UTC)
 	e.Clock = fixedClock{now}
@@ -137,5 +141,28 @@ func TestDeviceSignalsJobStoresAndOptionallyAlarms(t *testing.T) {
 	}
 	if open, _ := e.Repo.ListAlarms(ctx, ports.AlarmFilter{TenantID: "t1", Source: signalAlarmSource, Status: "ACTIVE"}); len(open) != 0 {
 		t.Fatalf("signal alarms not recovered: %+v", open)
+	}
+}
+
+type failingPublishBus struct {
+	*local.Bus
+	err error
+}
+
+func (b *failingPublishBus) Publish(context.Context, string, string, []byte) error {
+	return b.err
+}
+
+func TestSyncSignalAlarmsRecordsPublishFailures(t *testing.T) {
+	e, _ := signalFixture(t)
+	reg := metrics.New()
+	e.Metrics = reg
+	e.Bus = &failingPublishBus{Bus: local.NewBus(), err: errors.New("bus down")}
+	e.SignalOptions.RaiseAlarms = true
+	if err := e.ComputeDeviceSignalsOnce(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if out := reg.Prometheus(); !strings.Contains(out, "event_publish_failed_total ") {
+		t.Fatalf("expected event_publish_failed_total metric on signal alarm publish failure, got:\n%s", out)
 	}
 }

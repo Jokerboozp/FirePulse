@@ -119,6 +119,10 @@ func TestCamerasAlarmLinkageSnapshotAndTenantIsolation(t *testing.T) {
 		t.Fatalf("expected 1 linked camera, got %+v", linked)
 	}
 
+	// Malformed options must not start a default recording or playback session.
+	a.request(t, http.MethodPost, "/api/v1/alarms/alm-cam-1/cameras/"+camID+"/record-clip", tokA, map[string]any{"seconds": "bad"}, http.StatusBadRequest)
+	a.request(t, http.MethodPost, "/api/v1/cameras/"+camID+"/play-session", tokA, map[string]any{"profile": 1}, http.StatusBadRequest)
+
 	// Play session issues signed token and URLs
 	session := a.request(t, http.MethodPost, "/api/v1/cameras/"+camID+"/play-session", tokA, map[string]any{"alarmId": "alm-cam-1"}, http.StatusOK)
 	if session["token"] == "" || session["webrtcUrl"] == "" || session["flvUrl"] == "" {

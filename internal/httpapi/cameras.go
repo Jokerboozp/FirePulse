@@ -436,6 +436,27 @@ func (s *Server) alarmLinkedCameras(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+func decodeCameraBody(w http.ResponseWriter, r *http.Request, v any, limit int64, optional bool) bool {
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, limit))
+	if err != nil {
+		var tooLarge *http.MaxBytesError
+		if errors.As(err, &tooLarge) {
+			problem(w, 413, "请求体过大")
+		} else {
+			problem(w, 400, "无法读取请求体")
+		}
+		return false
+	}
+	body = bytes.TrimSpace(body)
+	if len(body) == 0 && optional {
+		return true
+	}
+	if len(body) == 0 || body[0] != '{' || json.Unmarshal(body, v) != nil {
+		problem(w, 400, "无效的摄像头请求参数")
+		return false
+	}
+	return true
+}
 func (s *Server) startCameraPlaySession(w http.ResponseWriter, r *http.Request) {
 	if !s.requireCameras(w) {
 		return
@@ -446,8 +467,8 @@ func (s *Server) startCameraPlaySession(w http.ResponseWriter, r *http.Request) 
 		Profile string `json:"profile"`
 		AlarmID string `json:"alarmId"`
 	}
-	if r.Body != nil {
-		_ = json.NewDecoder(io.LimitReader(r.Body, 8<<10)).Decode(&in)
+	if !decodeCameraBody(w, r, &in, 8<<10, true) {
+		return
 	}
 	cam, err := s.cameras.GetCamera(r.Context(), c.TenantID, camID)
 	if err != nil {
@@ -577,21 +598,10 @@ func (s *Server) recordAlarmCameraClip(w http.ResponseWriter, r *http.Request) {
 	if !s.requireCameras(w) {
 		return
 	}
-	if s.engine.Archive == nil {
-		problem(w, 503, "对象存储未配置，无法保存录像附件")
-		return
-	}
 	c := claims(r)
-	alarmID := r.PathValue("id")
-	cameraID := r.PathValue("cameraId")
-	alarm, err := s.engine.Repo.GetAlarm(r.Context(), c.TenantID, alarmID)
-	if err == nil && alarm.Status == "CLOSED" {
-		err = model.ErrAlarmClosed
-	} else if err == nil && len(alarm.Attachments) >= model.MaxAlarmAttachments {
-		err = model.ErrTooManyAttachments
-	}
-	if err != nil {
-		s.attachmentProblem(w, r, err)
+	alarmID, cameraID := r.PathValue("id"), r.PathValue("cameraId")
+	alarm, ok := s.loadAttachableAlarm(w, r, c.TenantID, alarmID, "对象存储未配置，无法保存录像附件")
+	if !ok {
 		return
 	}
 	cam, ok := s.loadAlarmCamera(w, r, c.TenantID, cameraID, alarm)
@@ -601,8 +611,8 @@ func (s *Server) recordAlarmCameraClip(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		Seconds int `json:"seconds"`
 	}
-	if r.Body != nil {
-		_ = json.NewDecoder(io.LimitReader(r.Body, 4<<10)).Decode(&in)
+	if !decodeCameraBody(w, r, &in, 4<<10, true) {
+		return
 	}
 	if in.Seconds <= 0 {
 		in.Seconds = 30
@@ -846,7 +856,9 @@ func (s *Server) zlmHook(w http.ResponseWriter, r *http.Request) {
 		Stream   string `json:"stream"`
 		StreamID string `json:"stream_id"`
 	}
-	_ = json.NewDecoder(io.LimitReader(r.Body, 64<<10)).Decode(&payload)
+	if !decodeCameraBody(w, r, &payload, 64<<10, false) {
+		return
+	}
 
 	switch r.PathValue("event") {
 	case "on_stream_none_reader":

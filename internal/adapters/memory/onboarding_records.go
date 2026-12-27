@@ -75,16 +75,7 @@ func (r *Repository) ListOnboardingRecords(ctx context.Context, tenant, owner, k
 		}
 		return out[i].UpdatedAt > out[j].UpdatedAt
 	})
-	if limit <= 0 {
-		limit = 20
-	}
-	if limit > 100 {
-		limit = 100
-	}
-	if offset < 0 {
-		offset = 0
-	}
-	return page(out, offset, limit), len(out), nil
+	return page(out, offset, onboardingPageLimit(limit)), len(out), nil
 }
 
 func (r *Repository) ListPendingOnboardingRecords(ctx context.Context, kind string, limit int) ([]model.OnboardingRecord, error) {
@@ -105,11 +96,12 @@ func (r *Repository) ListPendingOnboardingRecords(ctx context.Context, kind stri
 		}
 		return out[i].UpdatedAt < out[j].UpdatedAt
 	})
+	return page(out, 0, onboardingPageLimit(limit)), nil
+}
+
+func onboardingPageLimit(limit int) int {
 	if limit <= 0 {
-		limit = 20
+		return 20
 	}
-	if limit > 100 {
-		limit = 100
-	}
-	return page(out, 0, limit), nil
+	return min(limit, 100)
 }

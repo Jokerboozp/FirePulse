@@ -1,7 +1,7 @@
-import { errorMessage } from './presentation'
+import { errorMessage } from './presentation.js'
 import { UiMessage } from './ui/feedback.js'
 
-import { consumeSSE } from './sse'
+import { consumeSSE } from './sse.ts'
 import { loadAllPages } from './listPagination.js'
 import type { AIWorkflowEvent, ProblemBody } from './types/api.ts'
 
@@ -186,8 +186,7 @@ export async function apiResponse(path: string, options: RequestInit = {}, accep
 // Protected attachments use the same session/error handling as JSON requests.
 // Callers own object URL lifetime and only request attachments after user action.
 export async function apiBlob(path: string, options: RequestInit = {}): Promise<Blob> {
-  const response = await send(path, { cache: 'no-store', ...options, headers: headersFor(options) })
-  if (!response.ok) throw await responseError(path, response)
+  const response = await apiResponse(path, options)
   return response.blob()
 }
 
@@ -226,9 +225,7 @@ export async function apiStream(path: string, options: RequestInit = {}, onEvent
 }
 
 export async function download(path: string, filename: string, options: RequestInit = {}) {
-  const response = await send(path, { cache: 'no-store', ...options, headers: headersFor({ ...options, body: null }) })
-  if (!response.ok) throw await responseError(path, response)
-  saveBlob(await response.blob(), filename)
+  saveBlob(await apiBlob(path, options), filename)
 }
 
 export function notifyError(error: unknown) {

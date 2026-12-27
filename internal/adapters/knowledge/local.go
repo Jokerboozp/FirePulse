@@ -23,14 +23,15 @@ type document struct {
 }
 
 func NewLocal() *Local { return &Local{docs: map[string][]document{}} }
-func (k *Local) DeleteKnowledgeDocument(_ context.Context, tenant, documentID, _ string) error {
+func (k *Local) DeleteKnowledgeDocument(_ context.Context, tenant, documentID, workflowID string) error {
 	k.mu.Lock()
 	defer k.mu.Unlock()
 	kept := k.docs[tenant][:0]
 	for _, item := range k.docs[tenant] {
-		if item.documentID != documentID {
-			kept = append(kept, item)
+		if item.documentID == documentID && (workflowID == "" || item.workflow == workflowID) {
+			continue
 		}
+		kept = append(kept, item)
 	}
 	k.docs[tenant] = kept
 	return nil

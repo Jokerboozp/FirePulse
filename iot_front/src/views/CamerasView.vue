@@ -32,6 +32,10 @@ const mediaConfigured = ref(true)
 const cameras = ref([])
 const gbDevices = ref([])
 const sipInfo = ref({ enabled: false, sipId: '', sipDomain: '', sipHost: '', sipPort: 5060 })
+const sipAddress = computed(() => {
+  const host = sipInfo.value.sipHost?.trim()
+  return host ? `${host}:${sipInfo.value.sipPort || 5060}` : ''
+})
 
 const sitesState = ref({ units: [], buildings: [], floors: [] })
 
@@ -110,17 +114,15 @@ const unitNameMap = computed(() => Object.fromEntries((sitesState.value.units ||
 const buildingNameMap = computed(() => Object.fromEntries((sitesState.value.buildings || []).map(b => [b.id, b.name])))
 const floorNameMap = computed(() => Object.fromEntries((sitesState.value.floors || []).map(f => [f.id, f.name])))
 
-const filterBuildings = computed(() =>
-  (sitesState.value.buildings || []).filter(b => !filterSiteId.value || b.unitId === filterSiteId.value)
-)
-const formBuildings = computed(() =>
-  (sitesState.value.buildings || []).filter(b => !cameraForm.siteId || b.unitId === cameraForm.siteId)
-)
+function buildingsFor(siteId) {
+  const buildings = sitesState.value.buildings || []
+  return siteId ? buildings.filter(b => b.unitId === siteId) : buildings
+}
+const filterBuildings = computed(() => buildingsFor(filterSiteId.value))
+const formBuildings = computed(() => buildingsFor(cameraForm.siteId))
+const gbFormBuildings = computed(() => buildingsFor(gbForm.siteId))
 const formFloors = computed(() =>
   (sitesState.value.floors || []).filter(f => !cameraForm.buildingId || f.buildingId === cameraForm.buildingId)
-)
-const gbFormBuildings = computed(() =>
-  (sitesState.value.buildings || []).filter(b => !gbForm.siteId || b.unitId === gbForm.siteId)
 )
 
 const filteredCameras = computed(() => {
@@ -128,7 +130,7 @@ const filteredCameras = computed(() => {
   return cameras.value.filter(c => {
     if (filterSiteId.value && c.siteId !== filterSiteId.value) return false
     if (filterBuildingId.value && c.buildingId !== filterBuildingId.value) return false
-    if (filterAccessType.value && c.accessType !== filterAccessType.value) return false
+    if (activeTab.value === 'inventory' && filterAccessType.value && c.accessType !== filterAccessType.value) return false
     if (!kw) return true
     return [c.name, c.code, c.gbDeviceId, c.gbChannelId, c.vendor].join(' ').toLowerCase().includes(kw)
   })
@@ -136,7 +138,7 @@ const filteredCameras = computed(() => {
 
 const wallCameras = computed(() => {
   const byId = new Map(cameras.value.map(c => [c.id, c]))
-  return wallSlots.value.map(id => byId.get(id)).filter(Boolean).slice(0, gridLayout.value)
+  return wallSlots.value.map(id => byId.get(id)).filter(Boolean)
 })
 
 function locationLabel(item) {
@@ -170,6 +172,8 @@ async function loadCameras() {
     const res = await camerasLoader.run(signal => api('/api/v1/cameras', { signal }))
     cameras.value = res.items || []
     mediaConfigured.value = res.mediaConfigured !== false
+    const available = new Set(cameras.value.map(c => c.id))
+    wallSlots.value = wallSlots.value.filter(id => available.has(id))
     if (!wallSlots.value.length && cameras.value.length) {
       wallSlots.value = cameras.value
         .filter(c => c.enabled)
@@ -202,17 +206,17 @@ watch(activeTab, tab => {
   if (tab === 'gb28181' && !gbLoaded.value) void loadGBDevices()
 })
 
+watch(gridLayout, size => {
+  if (wallSlots.value.length > size) wallSlots.value = wallSlots.value.slice(0, size)
+})
+
 function toggleWallCamera(id) {
   const idx = wallSlots.value.indexOf(id)
   if (idx >= 0) {
     wallSlots.value = wallSlots.value.filter(v => v !== id)
     return
   }
-  const next = [...wallSlots.value, id]
-  if (next.length > gridLayout.value) {
-    next.shift()
-  }
-  wallSlots.value = next
+  wallSlots.value = [...wallSlots.value, id].slice(-gridLayout.value)
 }
 
 function openCameraDialog(cam = null) {
@@ -339,6 +343,7 @@ async function openBindings(cam) {
   try {
     const res = await api(`/api/v1/cameras/${encodeURIComponent(cam.id)}/bindings`)
     bindingRows.value = (res.items || []).map(b => ({
+      key: Symbol(),
       targetType: b.targetType,
       targetId: b.targetId,
       priority: b.priority || 100,
@@ -353,7 +358,7 @@ async function openBindings(cam) {
 }
 
 function addBindingRow() {
-  bindingRows.value.push({ targetType: 'device', targetId: '', priority: (bindingRows.value.length + 1) * 10, autoPopup: true })
+  bindingRows.value.push({ key: Symbol(), targetType: 'device', targetId: '', priority: (bindingRows.value.length + 1) * 10, autoPopup: true })
 }
 
 function removeBindingRow(idx) {
@@ -371,10 +376,6 @@ const bindingTargetOptions = computed(() => ({
   })),
   unit: (sitesState.value.units || []).map(u => ({ value: u.id, label: u.name }))
 }))
-
-function targetOptionsFor(type) {
-  return bindingTargetOptions.value[type] || []
-}
 
 async function saveBindings() {
   if (!bindingCamera.value || bindingSaving.value) return
@@ -411,7 +412,7 @@ onBeforeUnmount(() => {
 
 <template>
   <div class="cameras-page">
-    <ui-alert v-if="!mediaConfigured" type="warning" :closable="false" show-icon class="cameras-banner">
+    <ui-alert v-if="!mediaConfigured" type="warning" :closable="false" class="cameras-banner">
       <template #title>当前尚未配置流媒体网关（IOT_ZLM_URL），可先维护摄像头台账与报警联动绑定；启动 <code>docker compose --profile video up -d</code> 并配置 <code>IOT_ZLM_URL</code> 后即可实时直播与抓拍。</template>
     </ui-alert>
 
@@ -588,8 +589,8 @@ onBeforeUnmount(() => {
             </div>
             <div class="sip-info-item">
               <span>SIP 服务器地址与端口</span>
-              <code>{{ sipInfo.sipHost || '宿主机内网 IP' }}:{{ sipInfo.sipPort || 5060 }}（UDP / TCP）</code>
-              <button type="button" class="sip-copy-btn" @click="copyField(`${sipInfo.sipHost}:${sipInfo.sipPort}`, 'SIP 地址')"><Copy /></button>
+              <code>{{ sipAddress || `宿主机内网 IP:${sipInfo.sipPort || 5060}` }}（UDP / TCP）</code>
+              <button v-if="sipAddress" type="button" class="sip-copy-btn" aria-label="复制 SIP 地址" @click="copyField(sipAddress, 'SIP 地址')"><Copy /></button>
             </div>
           </div>
         </div>
@@ -773,7 +774,7 @@ onBeforeUnmount(() => {
         <p class="binding-editor__hint">
           告警触发时按「精确设备 &gt; 同楼层 &gt; 同建筑」自动匹配最多 4 路关联摄像头；即使不逐台绑定设备，也可直接绑定楼层或设置摄像头所属楼层实现自动联动。
         </p>
-        <div v-for="(row, idx) in bindingRows" :key="idx" class="binding-row">
+        <div v-for="(row, idx) in bindingRows" :key="row.key" class="binding-row">
           <ui-select v-model="row.targetType" class="binding-row__type" @change="row.targetId = ''">
             <ui-option v-for="opt in targetTypeOptions" :key="opt.value" :value="opt.value" :label="opt.label" />
           </ui-select>
@@ -784,7 +785,7 @@ onBeforeUnmount(() => {
             placeholder="搜索并选择联动设备"
           />
           <ui-select v-else v-model="row.targetId" class="binding-row__target" placeholder="选择联动目标">
-            <ui-option v-for="opt in targetOptionsFor(row.targetType)" :key="opt.value" :value="opt.value" :label="opt.label" />
+            <ui-option v-for="opt in bindingTargetOptions[row.targetType] || []" :key="opt.value" :value="opt.value" :label="opt.label" />
           </ui-select>
           <ui-input v-model.number="row.priority" type="number" class="binding-row__prio" placeholder="优先级" />
           <ui-button size="small" plain type="danger" @click="removeBindingRow(idx)"><Trash2 /></ui-button>

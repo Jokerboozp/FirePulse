@@ -181,6 +181,7 @@ async function toggleEnabled(kind, row, nextEnabled) {
 }
 
 function openTest(row) {
+  saveError.value = ''
   testing.value = row.id
   testTarget.emails = ''
   testTarget.mobiles = ''

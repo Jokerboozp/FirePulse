@@ -178,25 +178,31 @@ async function executeBatchAction(action, ids) {
   }
 }
 
+async function promptAffectedDisable(ids, mode) {
+  const affected = await fetchAffectedDevices(ids)
+  if (affected.total <= 0) return false
+  Object.assign(disableConfirm, {
+    mode,
+    productIds: ids,
+    total: affected.total,
+    devices: affected.devices
+  })
+  disableConfirmOpen.value = true
+  return true
+}
+
 async function runBatchAction(action) {
   const ids = [...selectedProductIds.value]
   if (!ids.length || batchSubmitting.value) return
   if (action === 'disable') {
     batchAction.value = 'disable'
-    let affected
+    let prompted
     try {
-      affected = await fetchAffectedDevices(ids)
+      prompted = await promptAffectedDisable(ids, 'batch')
     } finally {
       batchAction.value = ''
     }
-    if (affected.total > 0) {
-      disableConfirm.mode = 'batch'
-      disableConfirm.productIds = ids
-      disableConfirm.total = affected.total
-      disableConfirm.devices = affected.devices
-      disableConfirmOpen.value = true
-      return
-    }
+    if (prompted) return
     const allAlreadyDisabled = ids.every(id => products.value.find(p => p.id === id)?.status === 'DISABLED')
     if (allAlreadyDisabled) {
       UiMessage.info('所选设备模板及关联设备均已处于停用状态')
@@ -232,13 +238,14 @@ async function confirmDisableWithDevices() {
 onBeforeUnmount(() => clearTimeout(searchTimer))
 
 // 方案 A 精简产品编辑弹窗：基本信息 + 绑定协议包（自动继承物模型/品类/故障码）+ TCP/UDP 监听端口
+const DEFAULT_RELEASE_KEY = 'iot-standard@1.0.0'
 const editorOpen = ref(false)
 const saving = ref(false)
 const rollingBack = ref(false)
 const isEditing = ref(false)
 const originalStatus = ref('ENABLED')
 const currentBinding = ref(null)
-const selectedReleaseKey = ref('iot-standard@1.0.0')
+const selectedReleaseKey = ref(DEFAULT_RELEASE_KEY)
 
 const form = reactive({
   id: '',
@@ -348,8 +355,16 @@ function resetForm(product = null) {
     network: base.listener?.network || (String(form.transport).toUpperCase() === 'UDP' ? 'udp' : 'tcp'),
     host: base.listener?.host || '0.0.0.0',
     port: base.listener?.port || 26875,
-    idleTimeoutSec: base.listener?.idleTimeoutSec || 30
+    idleTimeoutSec: base.listener?.idleTimeoutSec || 30,
+    frameMaxBytes: base.listener?.frameMaxBytes ?? 0
   }
+}
+
+function applyInitialReleaseKey(key) {
+  if (selectedReleaseKey.value) return
+  const wasDirty = editorGuard.dirty()
+  selectedReleaseKey.value = key
+  if (!wasDirty) editorGuard.reset()
 }
 
 function openCreate() {
@@ -358,7 +373,7 @@ function openCreate() {
   currentBinding.value = null
   bindingImpact.value = null
   resetForm(null)
-  selectedReleaseKey.value = 'iot-standard@1.0.0'
+  selectedReleaseKey.value = DEFAULT_RELEASE_KEY
   editorOpen.value = true
 }
 
@@ -375,14 +390,14 @@ async function openEdit(product) {
     if (!editorOpen.value || form.id !== product.id || !isEditing.value) return
     if (binding?.protocolId && binding?.version) {
       currentBinding.value = binding
-      if (!selectedReleaseKey.value) {
-        const wasDirty = editorGuard.dirty()
-        selectedReleaseKey.value = `${binding.protocolId}@${binding.version}`
-        if (!wasDirty) editorGuard.reset()
-      }
+      applyInitialReleaseKey(`${binding.protocolId}@${binding.version}`)
+    } else {
+      applyInitialReleaseKey(DEFAULT_RELEASE_KEY)
     }
   } catch {
+    if (!editorOpen.value || form.id !== product.id || !isEditing.value) return
     /* 未绑定过 v2 协议时默认选中内置标准协议 */
+    applyInitialReleaseKey(DEFAULT_RELEASE_KEY)
   }
 }
 
@@ -394,20 +409,13 @@ async function saveProduct() {
   }
   if (isEditing.value && form.status === 'DISABLED' && originalStatus.value !== 'DISABLED') {
     saving.value = true
-    let affected
+    let prompted
     try {
-      affected = await fetchAffectedDevices([form.id])
+      prompted = await promptAffectedDisable([form.id], 'single')
     } finally {
       saving.value = false
     }
-    if (affected.total > 0) {
-      disableConfirm.mode = 'single'
-      disableConfirm.productIds = [form.id]
-      disableConfirm.total = affected.total
-      disableConfirm.devices = affected.devices
-      disableConfirmOpen.value = true
-      return
-    }
+    if (prompted) return
   }
   await submitSaveProduct()
 }
@@ -483,15 +491,7 @@ async function toggleProductStatus(row) {
   togglingProductId.value = row.id
   try {
     if (disabling) {
-      const affected = await fetchAffectedDevices([row.id])
-      if (affected.total > 0) {
-        disableConfirm.mode = 'batch'
-        disableConfirm.productIds = [row.id]
-        disableConfirm.total = affected.total
-        disableConfirm.devices = affected.devices
-        disableConfirmOpen.value = true
-        return
-      }
+      if (await promptAffectedDisable([row.id], 'batch')) return
       const ok = await confirmed(`确定停用设备模板“${row.name || row.id}”吗？`, '停用设备模板', {
         type: 'warning',
         confirmButtonText: '确定停用',

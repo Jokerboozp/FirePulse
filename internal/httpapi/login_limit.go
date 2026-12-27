@@ -1,7 +1,6 @@
 package httpapi
 
 import (
-	"context"
 	"math"
 	"net/http"
 	"strconv"
@@ -22,14 +21,13 @@ const (
 
 // loginLimiter counts failed logins per account in fixed windows of
 // loginFailureWindow; reaching loginMaxFailures locks the account until the
-// window ends (at most loginLockout). With a cluster-wide limiter every API
-// replica sees the same count.
+// window ends (at most loginLockout).
 type loginLimiter struct {
-	limiter ratelimit.Limiter
+	limiter *ratelimit.Local
 	now     func() time.Time
 }
 
-func newLoginLimiter(shared ratelimit.Limiter) *loginLimiter {
+func newLoginLimiter(shared *ratelimit.Local) *loginLimiter {
 	l := &loginLimiter{limiter: shared, now: time.Now}
 	if l.limiter == nil {
 		local := ratelimit.NewLocal()
@@ -46,10 +44,9 @@ func (l *loginLimiter) retryAfter(account string) time.Duration {
 	if l == nil {
 		return 0
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
-	defer cancel()
-	n, reset, err := l.limiter.Hits(ctx, loginKey(account), loginFailureWindow)
-	if err != nil || n < loginMaxFailures {
+
+	n, reset := l.limiter.Hits(loginKey(account), loginFailureWindow)
+	if n < loginMaxFailures {
 		return 0
 	}
 	return min(reset, loginLockout)
@@ -59,13 +56,12 @@ func (l *loginLimiter) record(account string, success bool) {
 	if l == nil {
 		return
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
-	defer cancel()
+
 	if success {
-		_ = l.limiter.Reset(ctx, loginKey(account), loginFailureWindow)
+		l.limiter.Reset(loginKey(account))
 		return
 	}
-	_, _ = l.limiter.Allow(ctx, loginKey(account), math.MaxInt32, loginFailureWindow)
+	l.limiter.Allow(loginKey(account), math.MaxInt32, loginFailureWindow)
 }
 
 // statusRecorder remembers the status a handler wrote.

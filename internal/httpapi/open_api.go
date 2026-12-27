@@ -149,7 +149,8 @@ func (s *Server) authorizeAPIKey(capability, consoleMethod, consolePath string) 
 			fail(http.StatusTooManyRequests, "API key rate limit exceeded")
 			return
 		}
-		state, err := s.authorizationAccess(c.Request.Context(), tenantID)
+		access, err := s.authorizationAccess(c.Request.Context(), tenantID)
+		state := access.state
 		if err != nil {
 			fail(http.StatusServiceUnavailable, "access storage unavailable")
 			return
@@ -177,7 +178,7 @@ func (s *Server) authorizeAPIKey(capability, consoleMethod, consolePath string) 
 		user := state.Users[userIndex]
 		permissions := effectivePermissions(state, user)
 		user = resolveUserDeviceScope(state, user)
-		scope := s.scopeFor(user, permissions, tenantID)
+		scope := access.scopeFor(user, permissions, tenantID)
 		ctx := devicescope.With(c.Request.Context(), scope)
 		ctx = context.WithValue(ctx, permissionsKey{}, permissions)
 		claimsValue := auth.Claims{Username: user.Username, TenantID: tenantID, Role: "operator", TokenUse: "user", SessionVersion: user.SessionVersion}
@@ -332,7 +333,11 @@ func (s *Server) openReportMessages(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	// The scoped repository hides devices outside the bound user's scope.
-	devicesByID, _ := loadDevicesByIDs(ctx, s.engine.Repo, tenantID, deviceIDs)
+	devicesByID, err := loadDevicesByIDs(ctx, s.engine.Repo, tenantID, deviceIDs)
+	if err != nil {
+		s.fail(w, r, err, "读取设备信息失败")
+		return
+	}
 	productIDs := make([]string, 0, len(devicesByID))
 	seenProducts := make(map[string]struct{}, len(devicesByID))
 	for _, dev := range devicesByID {
@@ -346,9 +351,12 @@ func (s *Server) openReportMessages(w http.ResponseWriter, r *http.Request) {
 	}
 	productsByID := map[string]model.Product{}
 	if len(productIDs) > 0 {
-		if loaded, err := s.engine.Repo.GetProductsByIDs(ctx, tenantID, productIDs); err == nil {
-			productsByID = loaded
+		loaded, prodErr := s.engine.Repo.GetProductsByIDs(ctx, tenantID, productIDs)
+		if prodErr != nil {
+			s.fail(w, r, prodErr, "读取产品信息失败")
+			return
 		}
+		productsByID = loaded
 	}
 	results := make([]openIngestResult, 0, len(in.Messages))
 	accepted, rateLimited := 0, 0
@@ -393,7 +401,7 @@ func (s *Server) openAlarmAction(w http.ResponseWriter, r *http.Request) {
 	}
 	v, err := s.engine.SetAlarmStatus(r.Context(), c.TenantID, r.PathValue("id"), action, c.Username+" (API "+key.Name+")")
 	if err != nil {
-		problem(w, 422, err.Error())
+		s.fail(w, r, err, "处置告警失败")
 		return
 	}
 	s.audit(r, "openapi.alarm.action", "alarm", v.ID, map[string]any{"action": v.Status, "apiKeyId": key.ID})
@@ -504,6 +512,16 @@ func (s *Server) createAPIKey(w http.ResponseWriter, r *http.Request) {
 	write(w, 201, map[string]any{"item": key, "apiKey": formatAPIKey(c.TenantID, key.ID, secret)})
 }
 
+func apiKeyTargetWithinCaller(r *http.Request, state model.AccessState, username string) bool {
+	userIndex := slices.IndexFunc(state.Users, func(u model.PlatformUser) bool { return u.Username == username })
+	if userIndex < 0 {
+		// Only the built-in administrator may clean up orphaned keys.
+		return !claims(r).ManagedUser
+	}
+	targetUser := state.Users[userIndex]
+	return grantsWithinCaller(r, state, targetUser.Permissions, targetUser.RoleIDs)
+}
+
 func (s *Server) updateAPIKey(w http.ResponseWriter, r *http.Request) {
 	var in apiKeyInput
 	if decode(w, r, &in) != nil {
@@ -523,6 +541,10 @@ func (s *Server) updateAPIKey(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	key := &state.APIKeys[index]
+	if !apiKeyTargetWithinCaller(r, state, key.Username) {
+		problem(w, 403, "不能修改高于自身权限账户的开放接口密钥")
+		return
+	}
 	if in.Username != "" && in.Username != key.Username {
 		problem(w, 422, "绑定用户创建后不能修改，请新建密钥")
 		return
@@ -551,6 +573,10 @@ func (s *Server) deleteAPIKey(w http.ResponseWriter, r *http.Request) {
 		problem(w, 404, "开放接口密钥不存在")
 		return
 	}
+	if !apiKeyTargetWithinCaller(r, state, state.APIKeys[index].Username) {
+		problem(w, 403, "不能删除高于自身权限账户的开放接口密钥")
+		return
+	}
 	state.APIKeys = slices.Delete(state.APIKeys, index, index+1)
 	if !s.saveAccessState(w, r, state) {
 		return
@@ -567,6 +593,10 @@ func (s *Server) rotateAPIKey(w http.ResponseWriter, r *http.Request) {
 	index := slices.IndexFunc(state.APIKeys, func(k model.APIKey) bool { return k.ID == r.PathValue("id") })
 	if index < 0 {
 		problem(w, 404, "开放接口密钥不存在")
+		return
+	}
+	if !apiKeyTargetWithinCaller(r, state, state.APIKeys[index].Username) {
+		problem(w, 403, "不能轮换高于自身权限账户的开放接口密钥")
 		return
 	}
 	secret := randomHex(24)

@@ -3,6 +3,10 @@ package postgres
 import (
 	"context"
 	"encoding/json"
+	"errors"
+
+	"github.com/jackc/pgx/v5"
+
 	"iot-platform/internal/model"
 )
 
@@ -48,6 +52,10 @@ func (r *Repository) ChangeDeviceCredential(ctx context.Context, t, id, access, 
 	defer tx.Rollback(ctx)
 	var b []byte
 	e = tx.QueryRow(ctx, `SELECT body FROM device_registry WHERE tenant_id=$1 AND id=$2 FOR UPDATE`, t, id).Scan(&b)
+	if errors.Is(e, pgx.ErrNoRows) {
+		e = model.ErrNotFound
+		return
+	}
 	if e != nil {
 		return
 	}

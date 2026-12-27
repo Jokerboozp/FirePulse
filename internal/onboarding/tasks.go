@@ -109,6 +109,9 @@ func (s *TaskService) ListDrafts(ctx context.Context, tenant string, owner TaskO
 	if purpose != "" && purpose != "preparation" && purpose != "device" {
 		return nil, 0, invalid("草稿用途必须为 preparation 或 device")
 	}
+	if tenant == "" || owner.Username == "" {
+		return nil, 0, &EnrollError{Status: 403, Message: "接入任务身份或权限不可用"}
+	}
 	_, regularErr := s.authorize(ctx, tenant, owner)
 	templateErr := errors.New("template draft permission unavailable")
 	if s.TemplateDraftAuthorize != nil {
@@ -577,9 +580,12 @@ func (s *TaskService) ClaimCredentials(ctx context.Context, tenant string, owner
 			return BatchCredentials{}, err
 		}
 		r, e := s.Service.Repo.GetOnboardingRecord(ctx, tenant, batchRowID(id, index))
-		if e != nil {
+		if errors.Is(e, model.ErrNotFound) {
 			result.Unavailable = append(result.Unavailable, BatchCredentialUnavailable{Index: index, Reason: "尚未生成"})
 			continue
+		}
+		if e != nil {
+			return BatchCredentials{}, e
 		}
 		var row BatchRow
 		if e = json.Unmarshal(r.Body, &row); e != nil {

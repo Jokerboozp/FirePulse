@@ -10,7 +10,7 @@ deployment_options "$@"
 [[ "$target" == generic || "$target" == openeuler-24.03-lts-sp4 ]] || exit 2
 mkdir -p "$output"
 bundle="$(mktemp -d "$output/iot-platform-offline-XXXXXXXX")"
-mkdir -p "$bundle/scripts/lib"
+mkdir -p "$bundle/scripts/lib" "$bundle/deploy/zlmediakit"
 generated=true
 if [ -n "$env_file" ]; then
   generated=false
@@ -36,6 +36,7 @@ docker save -o "$bundle/images.tar" $images
 deployment_hash "$bundle/images.tar" > "$bundle/images.sha256"
 printf '{"generatedCredentials":%s}\n' "$generated" > "$bundle/manifest.json"
 cp "$root"/compose{,.offline}.yaml "$bundle/"
+cp "$root"/deploy/zlmediakit/config.ini "$bundle/deploy/zlmediakit/"
 cp "$root"/scripts/deploy-offline.sh "$bundle/scripts/"
 cp "$root"/scripts/lib/{deployment.sh,docker-bootstrap.sh} "$bundle/scripts/lib/"
 if [ "$skip_runtime" = 0 ]; then

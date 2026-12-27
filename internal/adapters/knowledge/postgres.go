@@ -20,6 +20,7 @@ import (
 
 	"iot-platform/internal/idgen"
 
+	"iot-platform/internal/adapters/embedding"
 	"iot-platform/internal/model"
 	"iot-platform/internal/ports"
 )
@@ -41,7 +42,7 @@ type PostgresOptions struct {
 	DecryptSecret func(string) (string, error)
 	// Reranker, when set, reorders the best candidates; on failure or timeout
 	// the hybrid order is kept.
-	Reranker ports.Reranker
+	Reranker *embedding.Reranker
 }
 
 // Postgres shares the platform repository pool. It owns neither the pool nor
@@ -266,6 +267,8 @@ func (p *Postgres) createVersion(ctx context.Context, tx pgx.Tx, status string) 
 	return id, nil
 }
 
+const initialRebuildCheckSQL = `SELECT EXISTS(SELECT 1 FROM ai_knowledge_doc WHERE status<>'DELETING' AND (status='INDEXED' OR metadata @> '{"rebuildRequired":true}'::jsonb))`
+
 func (p *Postgres) NeedsRebuild(ctx context.Context) (bool, error) {
 	if err := p.configured(); err != nil {
 		return false, err
@@ -276,7 +279,7 @@ func (p *Postgres) NeedsRebuild(ctx context.Context) (bool, error) {
 		var present bool
 		// Pending/failed uploads belong to the durable document worker. Only
 		// already indexed historical documents require an initial full rebuild.
-		err = p.pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM ai_knowledge_doc WHERE status='INDEXED' OR metadata @> '{"rebuildRequired":true}'::jsonb)`).Scan(&present)
+		err = p.pool.QueryRow(ctx, initialRebuildCheckSQL).Scan(&present)
 		return present, err
 	}
 	if err != nil {
@@ -575,7 +578,7 @@ func (p *Postgres) PersistActiveEmbeddingConfig(ctx context.Context) error {
 
 func (p *Postgres) readVersion(ctx context.Context) (string, error) {
 	p.mu.Lock()
-	sig, cachedID := p.signature, p.readID
+	cachedID := p.readID
 	p.mu.Unlock()
 
 	var id, signature string
@@ -586,17 +589,15 @@ func (p *Postgres) readVersion(ctx context.Context) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if signature == sig {
+	if signature == p.signature {
 		p.mu.Lock()
-		if p.signature == sig {
-			p.readID = id
-		}
+		p.readID = id
 		p.mu.Unlock()
 		return id, nil
 	}
 	if cachedID != "" {
 		var present bool
-		err = p.pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM ai_knowledge_index_version WHERE id=$1 AND signature=$2 AND status IN ('active','retired'))`, cachedID, sig).Scan(&present)
+		err = p.pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM ai_knowledge_index_version WHERE id=$1 AND signature=$2 AND status IN ('active','retired'))`, cachedID, p.signature).Scan(&present)
 		if err != nil {
 			return "", err
 		}
@@ -608,12 +609,10 @@ func (p *Postgres) readVersion(ctx context.Context) (string, error) {
 	// or while its active configuration is being persisted. Recover the last
 	// fully activated snapshot for this exact vector space; a partial build must
 	// never be eligible. NeedsRebuild still reports the current mismatch.
-	err = p.pool.QueryRow(ctx, `SELECT id FROM ai_knowledge_index_version WHERE signature=$1 AND status='retired' ORDER BY activated_at DESC NULLS LAST,created_at DESC LIMIT 1`, sig).Scan(&id)
+	err = p.pool.QueryRow(ctx, `SELECT id FROM ai_knowledge_index_version WHERE signature=$1 AND status='retired' ORDER BY activated_at DESC NULLS LAST,created_at DESC LIMIT 1`, p.signature).Scan(&id)
 	if err == nil {
 		p.mu.Lock()
-		if p.signature == sig {
-			p.readID = id
-		}
+		p.readID = id
 		p.mu.Unlock()
 		return id, nil
 	}
@@ -665,11 +664,10 @@ func (p *Postgres) SearchKnowledge(ctx context.Context, input ports.KnowledgeSea
 	if !searchable {
 		return []ports.KnowledgeHit{}, nil
 	}
-	limit := min(max(input.Limit, 1), 100)
-	if input.Limit <= 0 {
+	limit := min(input.Limit, 100)
+	if limit <= 0 {
 		limit = 5
 	}
-	candidateLimit := min(max(limit*5, 30), 500)
 	poolLimit := rerankPool(limit)
 	useBigm := p.hasPGExtension(ctx, "pg_bigm")
 
@@ -685,9 +683,10 @@ func (p *Postgres) SearchKnowledge(ctx context.Context, input ports.KnowledgeSea
 		if ctx.Err() != nil {
 			return nil, fmt.Errorf("knowledge query embedding: %w", err)
 		}
-		return p.keywordSearch(ctx, input.Question, where, args, candidateLimit, poolLimit, limit, input.MinScore, useBigm)
+		return p.keywordSearch(ctx, input.Question, where, args, poolLimit, limit, input.MinScore, useBigm)
 	}
 
+	candidateLimit := min(max(limit*5, 30), 500)
 	terms := extractSearchTerms(input.Question, maxLexicalSearchTerms)
 	query := buildHybridRRFQuery(where, p.options.Dimensions, useBigm, len(terms))
 	args = append(args, vectorLiteral(vectors[0]), candidateLimit, input.Question, input.MinScore, poolLimit)
@@ -967,12 +966,12 @@ const queryEmbeddingTimeout = 10 * time.Second
 
 // keywordSearch falls back to pg_bigm full-text search (or ILIKE when pg_bigm
 // is unavailable) when the embedding service is down.
-func (p *Postgres) keywordSearch(ctx context.Context, question, where string, args []any, candidates, poolLimit, limit int, minScore float64, useBigm bool) ([]ports.KnowledgeHit, error) {
+func (p *Postgres) keywordSearch(ctx context.Context, question, where string, args []any, poolLimit, limit int, minScore float64, useBigm bool) ([]ports.KnowledgeHit, error) {
 	fields := `document_id,chunk_id,workflow_id,product_id,category,tags,content,chunk_index,start_char,end_char,character_count,overlap_chars,(SELECT d.filename FROM ai_knowledge_doc d WHERE d.id=ai_knowledge_chunk.document_id AND d.tenant_id=ai_knowledge_chunk.tenant_id)`
 	terms := extractSearchTerms(question, maxLexicalSearchTerms)
 	lexicalPred, lexicalScore, lexicalOrder := buildLexicalMatchSQL(useBigm, 6, 9, len(terms))
 	query := `SELECT ` + fields + `,` + lexicalScore + ` AS score FROM ai_knowledge_chunk WHERE ` + where + ` AND ` + lexicalPred + ` AND (` + lexicalScore + `) >= $7 ORDER BY ` + lexicalOrder + ` LIMIT $8`
-	args = append(args, question, minScore, min(candidates, poolLimit))
+	args = append(args, question, minScore, poolLimit)
 	for _, term := range terms {
 		args = append(args, term)
 	}

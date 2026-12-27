@@ -27,7 +27,6 @@ const summary = computed(() => `${props.title}：${segments.value.map(item => `$
     <ui-empty
       v-else-if="!available || !total"
       :description="!available ? '尚未获取统计数据' : unit === '台' ? '暂无已登记设备' : '所选时段暂无新增告警'"
-      :image-size="65"
     />
     <template v-else>
       <div v-if="variant === 'ring'" class="ring-layout">

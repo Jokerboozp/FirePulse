@@ -252,10 +252,8 @@ func (s DeviceState) OfflineCheckAt() int64 {
 		return 0
 	}
 	deadline := s.OfflineDeadline()
-	if s.DataStatus == "SILENT" && s.BusinessStatus == s.OfflineStatus() && s.OfflineAt == deadline {
+	if s.DataStatus == "SILENT" && (s.BusinessStatus == "ALARM" || s.BusinessStatus == s.OfflineStatus()) && s.OfflineAt == deadline {
 		return s.OfflineRetryAt
 	}
 	return deadline
 }
-
-// Product describes a managed device product and the protocol package used to

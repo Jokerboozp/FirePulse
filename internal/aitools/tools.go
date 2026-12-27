@@ -14,6 +14,7 @@ import (
 	"iot-platform/internal/auth"
 	"iot-platform/internal/core"
 	"iot-platform/internal/devicescope"
+	"iot-platform/internal/idgen"
 	"iot-platform/internal/model"
 	"iot-platform/internal/plugin"
 	"iot-platform/internal/ports"
@@ -567,10 +568,15 @@ func QueryKnowledgeBase(ctx context.Context, engine *core.Engine, opts Options, 
 	if opts.StrictScope {
 		limit = BoundedLimit(in.Limit, 5, 20)
 	}
-	workflowID := in.WorkflowID
+	workflowID := strings.TrimSpace(in.WorkflowID)
 	minScore := in.MinScore
-	if c, ok := auth.ClaimsFromContext(ctx); ok && c.TokenUse == auth.TokenWorkflowMCP && c.Knowledge != nil {
-		workflowID = c.Knowledge.WorkflowID
+	if c, ok := auth.ClaimsFromContext(ctx); ok && c.TokenUse == auth.TokenWorkflowMCP {
+		if c.Knowledge == nil || strings.TrimSpace(c.Knowledge.WorkflowID) == "" {
+			scopeErr := errors.New("当前运行未获此工作流的知识库访问范围")
+			recordAudit(ctx, engine, ToolQueryKnowledgeBase, map[string]any{"question": in.Question, "workflowId": workflowID, "limit": limit, "minScore": minScore}, nil, scopeErr)
+			return nil, scopeErr
+		}
+		workflowID = strings.TrimSpace(c.Knowledge.WorkflowID)
 		if c.Knowledge.TopK > 0 && limit > c.Knowledge.TopK {
 			limit = c.Knowledge.TopK
 		}
@@ -578,8 +584,13 @@ func QueryKnowledgeBase(ctx context.Context, engine *core.Engine, opts Options, 
 			minScore = c.Knowledge.MinScore
 		}
 	}
+	if workflowID == "" {
+		wfErr := errors.New("workflowId is required")
+		recordAudit(ctx, engine, ToolQueryKnowledgeBase, map[string]any{"question": in.Question, "workflowId": workflowID, "limit": limit, "minScore": minScore}, nil, wfErr)
+		return nil, wfErr
+	}
 	var productIDs, categories, tags []string
-	if workflowID != "" && engine.Repo != nil {
+	if engine.Repo != nil {
 		binding, bindErr := engine.Repo.GetWorkflowKnowledgeBinding(ctx, tenant, workflowID)
 		if bindErr != nil {
 			bindErr = fmt.Errorf("读取智能体知识策略失败：%w", bindErr)
@@ -626,8 +637,13 @@ func QueryKnowledgeBase(ctx context.Context, engine *core.Engine, opts Options, 
 // CreateRuleDraft validates and persists a disabled alarm rule draft requiring
 // human confirmation before enabling.
 func CreateRuleDraft(ctx context.Context, engine *core.Engine, opts Options, in CreateRuleDraftInput) (map[string]any, error) {
-	tenant, err := tenantForTool(ctx, auth.ScopeCreateRuleDraft, opts.StrictScope)
-	if !opts.StrictScope {
+	var (
+		tenant string
+		err    error
+	)
+	if opts.StrictScope {
+		tenant, err = tenantForTool(ctx, auth.ScopeCreateRuleDraft, true)
+	} else {
 		// Browser sessions carry no per-action permissions here; only the
 		// built-in administrator may save drafts outside a scoped AI run.
 		tenant, err = builtinAdminTenant(ctx)
@@ -646,21 +662,15 @@ func CreateRuleDraft(ctx context.Context, engine *core.Engine, opts Options, in 
 	v, draftErr := aioutput.DecodeRuleDraft(ruleJSON)
 	if draftErr == nil {
 		v.TenantID, v.Enabled, v.Expression = tenant, false, ""
-		if v.ID == "" {
-			v.ID = fmt.Sprintf("rule_draft_%d", time.Now().UnixNano())
-		}
-		if v.Match == "" {
-			v.Match = "all"
-		}
-		if v.Version == 0 {
-			v.Version = 1
-		}
+		v.ID, v.Version = idgen.Prefixed("rule_draft"), 1
 		_, _, draftErr = engine.ValidateRuleDraft(ctx, v)
 		if draftErr == nil {
 			now := time.Now().UnixMilli()
 			v.CreatedAt, v.UpdatedAt = now, now
-			draftErr = engine.Repo.SaveRule(ctx, v)
-			engine.RulesChanged(tenant)
+			draftErr = engine.Repo.CreateRule(ctx, v)
+			if draftErr == nil {
+				engine.RulesChanged(tenant)
+			}
 		}
 	}
 	output := map[string]any{"kind": "ruleDraft", "draft": v, "persisted": draftErr == nil, "requiresHumanApproval": true}
@@ -970,6 +980,9 @@ func InvokePluginReadOnlyTool(ctx context.Context, engine *core.Engine, opts Opt
 }
 
 func recordAudit(ctx context.Context, engine *core.Engine, tool string, input map[string]any, v any, err error) {
+	if engine == nil || engine.Repo == nil {
+		return
+	}
 	c, _ := auth.ClaimsFromContext(ctx)
 	traceID := fmt.Sprintf("tool_%d", time.Now().UnixNano())
 	if c.RunID != "" {

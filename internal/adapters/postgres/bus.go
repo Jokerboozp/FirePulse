@@ -7,7 +7,6 @@ import (
 	"log/slog"
 	"math"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -251,8 +250,7 @@ func (s *pgBusStore) ping(ctx context.Context) error {
 	return s.pool.Ping(ctx)
 }
 
-// Bus is a durable PostgreSQL-backed EventBus for lightweight single-node
-// deployments when IOT_KAFKA_BROKERS is unset. It preserves per-key lane
+// Bus is the durable PostgreSQL-backed EventBus. It preserves per-key lane
 // ordering, contiguous offset commits, transient-outage blocking, dead-letter
 // topics, and lag metrics.
 type Bus struct {
@@ -452,7 +450,7 @@ func (b *Bus) Subscribe(ctx context.Context, topic, group string, h ports.Handle
 			}
 			b.mu.Unlock()
 		}()
-		busSupervise(subCtx, topic, group, busMaxRestartDelay, b.logger, "postgres event bus", b.isClosed, b.state, func() error {
+		b.supervise(subCtx, topic, group, busMaxRestartDelay, func() error {
 			return b.consume(subCtx, topic, group, fullGroup, lanes, h)
 		})
 	}()
@@ -467,7 +465,6 @@ func (b *Bus) consume(ctx context.Context, topic, group, fullGroup string, lanes
 	b.state.ClearError(group)
 	loopCtx, stopLoop := context.WithCancel(ctx)
 	defer stopLoop()
-	var laneAborted atomic.Bool
 	tracker := newSeqTracker(committed)
 	queues := make([]chan busRecord, lanes)
 	var workers sync.WaitGroup
@@ -476,16 +473,9 @@ func (b *Bus) consume(ctx context.Context, topic, group, fullGroup string, lanes
 		workers.Add(1)
 		go func(queue <-chan busRecord) {
 			defer workers.Done()
-			aborted := false
 			for rec := range queue {
-				if !aborted && loopCtx.Err() == nil {
-					if b.handle(loopCtx, topic, group, h, rec) {
-						tracker.finish(rec.ID)
-					} else {
-						aborted = true
-						laneAborted.Store(true)
-						stopLoop()
-					}
+				if loopCtx.Err() == nil && b.handle(loopCtx, topic, group, h, rec) {
+					tracker.finish(rec.ID)
 				}
 				b.state.Finished(group, b.now())
 			}
@@ -559,10 +549,30 @@ func (b *Bus) consume(ctx context.Context, topic, group, fullGroup string, lanes
 	stopLoop()
 	stopCommits()
 	<-commitDone
-	if fetchErr == nil && laneAborted.Load() && ctx.Err() == nil {
-		return errors.New("postgres event bus lane aborted")
-	}
 	return fetchErr
+}
+
+// supervise restarts consume with exponential backoff until ctx ends or the bus
+// closes, clearing any transient group error when the subscription exits.
+func (b *Bus) supervise(ctx context.Context, topic, group string, maxDelay time.Duration, consume func() error) {
+	defer b.state.ClearError(group)
+	delay := time.Second
+	for ctx.Err() == nil && !b.isClosed() {
+		err := consume()
+		if err == nil || ctx.Err() != nil || b.isClosed() {
+			return
+		}
+		b.state.SetError(group, err, b.isClosed())
+		b.logger().Error("postgres event bus consumer stopped; restarting", "topic", topic, "group", group, "retryIn", delay.String(), "error", err)
+		timer := time.NewTimer(delay)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return
+		case <-timer.C:
+		}
+		delay = min(delay*2, maxDelay)
+	}
 }
 
 func (b *Bus) commitReady(ctx context.Context, fullGroup, topic string, tracker *seqTracker) {
@@ -577,13 +587,64 @@ func (b *Bus) commitReady(ctx context.Context, fullGroup, topic string, tracker 
 	}
 }
 
+// handle runs h until the message is settled or ctx ends:
+//   - success settles it;
+//   - model.ErrPermanent dead-letters it at once;
+//   - other errors retry with backoff; if other messages in the same group
+//     succeed meanwhile or maxBlock elapses, the message is dead-lettered.
 func (b *Bus) handle(ctx context.Context, topic, group string, h ports.Handler, rec busRecord) bool {
-	return b.tracker.HandleMessage(ctx, busHandleOptions{
-		Now:        b.now,
-		RetryDelay: b.retryDelay,
-		PublishDLQ: b.publishDLQ,
-		Logger:     b.logger,
-	}, topic, group, rec.Key, rec.Payload, h)
+	var handleErr error
+	firstFailure := time.Time{}
+	blockID := uint64(0)
+	defer func() {
+		if blockID != 0 {
+			b.tracker.Unblock(group, blockID, b.now())
+		}
+	}()
+	for attempt := 1; ; attempt++ {
+		handleErr = h(ctx, rec.Payload)
+		if handleErr == nil {
+			b.tracker.Succeeded(group, b.now())
+			return true
+		}
+		if ctx.Err() != nil {
+			return false
+		}
+		if errors.Is(handleErr, model.ErrPermanent) {
+			break
+		}
+		now := b.now()
+		if firstFailure.IsZero() {
+			firstFailure = now
+		}
+		if attempt >= busInitialAttempts {
+			if b.tracker.SucceededSince(group, firstFailure) || now.Sub(firstFailure) >= b.tracker.MaxBlockDuration() {
+				break
+			}
+			if blockID == 0 {
+				blockID = b.tracker.Block(group, firstFailure, now)
+				b.logger().Warn("message processing blocked by a transient failure; retrying until dependencies recover", "topic", topic, "group", group, "error", handleErr)
+			}
+			b.tracker.Count("consumer_retry_total")
+			b.tracker.UpdateBlockedGauge(group, now)
+		}
+		timer := time.NewTimer(b.retryDelay(attempt))
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return false
+		case <-timer.C:
+		}
+	}
+	dlq := encodeDeadLetter(topic, group, handleErr, rec.Payload)
+	if busRetryUntilSuccess(ctx, 250*time.Millisecond, func() error {
+		return b.publishDLQ(ctx, model.DLQTopic(group), rec.Key, dlq)
+	}) != nil {
+		return false
+	}
+	b.tracker.Count("dlq_published_total", "dlq_published_"+MetricGroup(group)+"_total")
+	b.logger().Error("message moved to dead-letter topic", "topic", topic, "group", group, "error", handleErr)
+	return true
 }
 
 func (b *Bus) Health(ctx context.Context) error {

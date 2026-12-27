@@ -280,7 +280,7 @@ onBeforeUnmount(() => {
         </div>
         <ui-button :loading="loading" :disabled="actionBusy" @click="load">刷新</ui-button>
       </div>
-      <ui-alert v-if="error" title="设备详情加载失败" :description="error" type="error" :closable="false" show-icon />
+      <ui-alert v-if="error" title="设备详情加载失败" :description="error" type="error" :closable="false" />
       <ui-empty v-if="!data && !loading && !error" description="暂无设备信息" />
       <ui-tabs v-if="data" v-model="activeTab" class="device-detail-tabs">
         <ui-tab-pane name="info" label="实例信息">
@@ -367,7 +367,6 @@ onBeforeUnmount(() => {
               :description="data.profile?.lastError || data.ingest?.parseError"
               type="warning"
               :closable="false"
-              show-icon
             />
             <div v-if="data.profiles?.length > 1" class="profile-picker">
               <p>设备关联了多个接入点，请根据用途、地址和状态选择。</p>
@@ -423,7 +422,7 @@ onBeforeUnmount(() => {
                 ><code>{{ data.latest.messageId }}</code></ui-descriptions-item
               >
             </ui-descriptions>
-            <ui-empty v-else description="暂无已解析报文" :image-size="48" />
+            <ui-empty v-else description="暂无已解析报文" />
             <ui-collapse v-if="data.latest?.messageId" class="message-detail"
               ><ui-collapse-item title="查看完整标准消息" name="message">
                 <pre>{{ pretty(data.latest) }}</pre>
@@ -457,7 +456,6 @@ onBeforeUnmount(() => {
               v-model:current-page="lists.history.page"
               :page-size="10"
               :total="lists.history.total"
-              layout="prev, pager, next"
               @current-change="loadList('history')"
             />
           </section>
@@ -480,7 +478,6 @@ onBeforeUnmount(() => {
               v-model:current-page="lists.events.page"
               :page-size="10"
               :total="lists.events.total"
-              layout="prev, pager, next"
               @current-change="loadList('events')"
             />
           </section>

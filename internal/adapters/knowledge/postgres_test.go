@@ -2,8 +2,15 @@ package knowledge
 
 import (
 	"slices"
+	"strings"
 	"testing"
 )
+
+func TestInitialRebuildCheckExcludesDeletingDocuments(t *testing.T) {
+	if !strings.Contains(initialRebuildCheckSQL, "status<>'DELETING'") {
+		t.Fatalf("initialRebuildCheckSQL must exclude DELETING documents: %s", initialRebuildCheckSQL)
+	}
+}
 
 func TestExtractSearchTermsChineseWithoutSpaces(t *testing.T) {
 	terms := extractSearchTerms("消防水泵压力异常排查方法", maxLexicalSearchTerms)

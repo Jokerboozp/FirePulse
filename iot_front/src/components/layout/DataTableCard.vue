@@ -29,7 +29,6 @@ const emit = defineEmits(['update:page', 'update:pageSize', 'retry'])
         :page-size="pageSize"
         :total="total"
         :page-sizes="pageSizes"
-        layout="sizes, prev, pager, next"
         @update:current-page="value => emit('update:page', value)"
         @update:page-size="value => emit('update:pageSize', value)"
       />

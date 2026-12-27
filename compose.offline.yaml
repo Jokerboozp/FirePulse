@@ -8,6 +8,8 @@ services:
     pull_policy: never
   emqx:
     pull_policy: never
+  zlmediakit:
+    pull_policy: never
   protocol-runner:
     pull_policy: never
   embedding:

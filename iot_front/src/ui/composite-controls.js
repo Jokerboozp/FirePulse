@@ -1,4 +1,4 @@
-import { Comment, Fragment, computed, defineAsyncComponent, defineComponent, h, nextTick, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, defineComponent, h, nextTick, ref, watch } from 'vue'
 import {
   AccordionContent,
   AccordionHeader,
@@ -28,22 +28,7 @@ import {
 } from 'reka-ui'
 import { Check, ChevronDown, ChevronLeft, ChevronRight, Loader2, Search, X } from '@lucide/vue'
 import { UiFeedbackHost } from './feedback.js'
-
-function nested(nodes, result = []) {
-  for (const node of nodes || []) {
-    if (!node || node.type === Comment) continue
-    if (Array.isArray(node)) {
-      nested(node, result)
-      continue
-    }
-    if (node.type === Fragment) {
-      nested(node.children, result)
-      continue
-    }
-    result.push(node)
-  }
-  return result
-}
+import { flattenSlotNodes } from './slot-nodes.js'
 
 export const UiOption = defineComponent({
   name: 'UiOption',
@@ -67,7 +52,6 @@ export const UiSelect = defineComponent({
     disabled: Boolean,
     placeholder: String,
     collapseTags: Boolean,
-    collapseTagsTooltip: Boolean,
     allowCreate: Boolean
   },
   emits: ['update:modelValue', 'change', 'search', 'focus'],
@@ -89,7 +73,7 @@ export const UiSelect = defineComponent({
     return () => {
       const allOptions = Array.isArray(props.options)
         ? props.options
-        : nested(slots.default?.())
+        : flattenSlotNodes(slots.default?.())
             .filter(node => node.type === UiOption || node.type?.name === 'UiOption')
             .map(node => ({
               label: node.props?.label ?? String(node.props?.value ?? ''),
@@ -310,8 +294,7 @@ export const UiDialog = defineComponent({
     closeOnClickModal: { type: Boolean, default: false },
     closeOnPressEscape: { type: Boolean, default: true },
     showClose: { type: Boolean, default: true },
-    destroyOnClose: Boolean,
-    top: String
+    destroyOnClose: Boolean
   },
   emits: ['update:modelValue', 'close', 'closed'],
   setup(props, { attrs, slots, emit }) {
@@ -347,7 +330,7 @@ export const UiDialog = defineComponent({
                         ...attrs,
                         forceMount: !props.destroyOnClose,
                         class: ['ui-dialog', !props.modelValue && 'is-hidden', attrs.class],
-                        style: { width: widthVal, maxWidth: '94vw', ...(attrs.style || {}) },
+                        style: [{ width: widthVal, maxWidth: '94vw' }, attrs.style],
                         onPointerDownOutside: event => {
                           if (!props.closeOnClickModal) event.preventDefault()
                         },
@@ -396,8 +379,7 @@ export const UiDrawer = defineComponent({
     direction: String,
     closeOnClickModal: { type: Boolean, default: false },
     withHeader: { type: Boolean, default: true },
-    showMask: { type: Boolean, default: true },
-    destroyOnClose: Boolean
+    showMask: { type: Boolean, default: true }
   },
   emits: ['update:modelValue', 'close'],
   setup(props, { attrs, slots, emit }) {
@@ -427,7 +409,7 @@ export const UiDrawer = defineComponent({
                       {
                         ...attrs,
                         class: ['ui-drawer', `ui-drawer--${placement}`, !props.showMask && 'ui-drawer--floating', attrs.class],
-                        style: { ...dimStyle, ...(attrs.style || {}) },
+                        style: [dimStyle, attrs.style],
                         onPointerDownOutside: event => {
                           if (!props.closeOnClickModal || !props.showMask) event.preventDefault()
                         },
@@ -466,10 +448,7 @@ export const UiPagination = defineComponent({
     currentPage: { type: Number, default: 1 },
     pageSize: { type: Number, default: 10 },
     total: { type: Number, default: 0 },
-    pageSizes: Array,
-    layout: String,
-    background: Boolean,
-    small: Boolean
+    pageSizes: Array
   },
   emits: ['update:currentPage', 'update:pageSize', 'current-change', 'size-change'],
   setup(props, { attrs, emit }) {
@@ -495,7 +474,6 @@ export const UiPagination = defineComponent({
     })
 
     return () => {
-      const sizes = props.pageSizes?.length ? props.pageSizes : [10, 20, 50, 100]
       return h('nav', { ...attrs, class: ['ui-pagination', attrs.class], 'aria-label': '分页' }, [
         h(
           'button',
@@ -547,7 +525,7 @@ export const UiPagination = defineComponent({
                   emit('size-change', next)
                 }
               },
-              sizes.map(s => h('option', { key: s, value: String(s) }, `${s} / 页`))
+              props.pageSizes.map(s => h('option', { key: s, value: String(s) }, `${s} / 页`))
             )
           : null
       ])
@@ -568,10 +546,10 @@ export const UiTabs = defineComponent({
   name: 'UiTabs',
   inheritAttrs: false,
   props: { modelValue: [String, Number], type: String },
-  emits: ['update:modelValue', 'tab-change', 'tab-click'],
+  emits: ['update:modelValue'],
   setup(props, { attrs, slots, emit }) {
     return () => {
-      const panes = nested(slots.default?.())
+      const panes = flattenSlotNodes(slots.default?.())
         .filter(node => node.type === UiTabPane || node.type?.name === 'UiTabPane')
         .map(node => {
           const p = node.props || {}
@@ -594,10 +572,7 @@ export const UiTabs = defineComponent({
           modelValue: activeKey,
           'onUpdate:modelValue': val => {
             const matched = panes.find(p => p.key === val)
-            const next = matched ? matched.rawKey : val
-            emit('update:modelValue', next)
-            emit('tab-change', next)
-            emit('tab-click', { props: { name: next } })
+            emit('update:modelValue', matched ? matched.rawKey : val)
           }
         },
         {
@@ -713,8 +688,8 @@ export const UiDropdown = defineComponent({
   emits: ['command'],
   setup(_, { attrs, slots, emit }) {
     return () => {
-      const menus = nested(slots.dropdown?.()).flatMap(node =>
-        node.type === UiDropdownMenu || node.type?.name === 'UiDropdownMenu' ? nested(node.children?.default?.()) : [node]
+      const menus = flattenSlotNodes(slots.dropdown?.()).flatMap(node =>
+        node.type === UiDropdownMenu || node.type?.name === 'UiDropdownMenu' ? flattenSlotNodes(node.children?.default?.()) : [node]
       )
       const items = menus.filter(node => node.type === UiDropdownItem || node.type?.name === 'UiDropdownItem')
       const { class: triggerClass, style: triggerStyle } = attrs

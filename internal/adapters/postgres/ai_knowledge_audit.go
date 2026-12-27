@@ -69,7 +69,7 @@ func (r *Repository) GetKnowledgeDoc(ctx context.Context, tenant, id string) (mo
 		return model.KnowledgeDoc{}, err
 	}
 	if len(docs) == 0 {
-		return model.KnowledgeDoc{}, ErrNotFound
+		return model.KnowledgeDoc{}, model.ErrNotFound
 	}
 	return docs[0], nil
 }
@@ -168,7 +168,7 @@ func (r *Repository) SaveWorkflowKnowledgeBinding(ctx context.Context, v model.W
 
 func (r *Repository) GetWorkflowKnowledgeBinding(ctx context.Context, tenant, workflowID string) (model.WorkflowKnowledgeBinding, error) {
 	v, err := queryJSONOne[model.WorkflowKnowledgeBinding](ctx, r.pool, `SELECT body FROM ai_workflow_knowledge_binding WHERE tenant_id=$1 AND workflow_id=$2`, tenant, workflowID)
-	if errors.Is(err, ErrNotFound) {
+	if errors.Is(err, model.ErrNotFound) {
 		return v, nil
 	}
 	return v, err
@@ -183,11 +183,6 @@ func replayActive(status string) bool {
 func (r *Repository) SaveReplay(ctx context.Context, v model.ReplayRequest) error {
 	b, _ := json.Marshal(v)
 	_, err := r.pool.Exec(ctx, `INSERT INTO replay_task(id,tenant_id,status,body) VALUES($1,$2,$3,$4)`, v.ID, v.TenantID, v.Status, b)
-	return err
-}
-func (r *Repository) UpdateReplay(ctx context.Context, v model.ReplayRequest) error {
-	b, _ := json.Marshal(v)
-	_, err := r.pool.Exec(ctx, `UPDATE replay_task SET status=$2,body=$3,updated_at=now() WHERE id=$1`, v.ID, v.Status, b)
 	return err
 }
 
@@ -242,7 +237,7 @@ func (r *Repository) UpdateReplayProgress(ctx context.Context, req model.ReplayR
 		var b []byte
 		if err := tx.QueryRow(ctx, `SELECT status, body FROM replay_task WHERE id=$1 FOR UPDATE`, req.ID).Scan(&existingStatus, &b); err != nil {
 			if errors.Is(err, pgx.ErrNoRows) {
-				return ErrNotFound
+				return model.ErrNotFound
 			}
 			return err
 		}
@@ -277,19 +272,19 @@ func (r *Repository) RequestReplayCancel(ctx context.Context, tenant, id string,
 		var createdAt time.Time
 		if err := tx.QueryRow(ctx, `SELECT tenant_id, status, body, created_at FROM replay_task WHERE id=$1 FOR UPDATE`, id).Scan(&rowTenant, &rowStatus, &b, &createdAt); err != nil {
 			if errors.Is(err, pgx.ErrNoRows) {
-				return ErrNotFound
+				return model.ErrNotFound
 			}
 			return err
 		}
 		if rowTenant != tenant {
-			return ErrNotFound
+			return model.ErrNotFound
 		}
 		var existing model.ReplayRequest
 		if err := json.Unmarshal(b, &existing); err != nil {
 			return err
 		}
 		if existing.TenantID != "" && existing.TenantID != tenant {
-			return ErrNotFound
+			return model.ErrNotFound
 		}
 		if !replayActive(rowStatus) {
 			return model.ErrReplayNotRunning
@@ -330,8 +325,11 @@ func (r *Repository) ListReplays(ctx context.Context, tenant string, limit int) 
 	return queryJSON[model.ReplayRequest](ctx, r.pool, limit, `SELECT body FROM replay_task WHERE tenant_id=$1 ORDER BY created_at DESC, id DESC LIMIT $2`, tenant, limit)
 }
 func (r *Repository) SaveAudit(ctx context.Context, v model.AuditLog) error {
-	b, _ := json.Marshal(v.Details)
-	_, err := r.pool.Exec(ctx, `INSERT INTO audit_log(id,tenant_id,actor,action,target_type,target_id,details,created_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8)`, v.ID, v.TenantID, v.Actor, v.Action, v.TargetType, v.TargetID, b, v.CreatedAt)
+	b, err := json.Marshal(v.Details)
+	if err != nil {
+		return fmt.Errorf("marshal audit log details: %w", err)
+	}
+	_, err = r.pool.Exec(ctx, `INSERT INTO audit_log(id,tenant_id,actor,action,target_type,target_id,details,created_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8)`, v.ID, v.TenantID, v.Actor, v.Action, v.TargetType, v.TargetID, b, v.CreatedAt)
 	return err
 }
 func (r *Repository) ListAudits(ctx context.Context, f ports.AuditFilter) ([]model.AuditLog, int, error) {
@@ -388,19 +386,28 @@ func (r *Repository) ListAudits(ctx context.Context, f ports.AuditFilter) ([]mod
 			return nil, 0, err
 		}
 		if len(raw) > 0 {
-			_ = json.Unmarshal(raw, &v.Details)
+			if err = json.Unmarshal(raw, &v.Details); err != nil {
+				return nil, 0, fmt.Errorf("unmarshal audit log %s details: %w", v.ID, err)
+			}
 		}
 		out = append(out, v)
 	}
 	return out, total, rows.Err()
 }
 func (r *Repository) SaveAIToolCall(ctx context.Context, v model.AIToolCallLog) error {
-	in, _ := json.Marshal(v.Input)
-	out, _ := json.Marshal(v.Output)
-	if v.Error != "" {
-		out, _ = json.Marshal(map[string]any{"error": v.Error, "output": v.Output})
+	in, err := json.Marshal(v.Input)
+	if err != nil {
+		return fmt.Errorf("marshal ai tool call input: %w", err)
 	}
-	_, err := r.pool.Exec(ctx, `INSERT INTO ai_tool_call_log(tenant_id,actor,tool,trace_id,input,output,success,created_at) VALUES($1,$2,$3,$4,$5,$6,$7,to_timestamp($8::double precision/1000))`, v.TenantID, v.Actor, v.Tool, v.ID, in, out, v.Success, v.CreatedAt)
+	outVal := v.Output
+	if v.Error != "" {
+		outVal = map[string]any{"error": v.Error, "output": v.Output}
+	}
+	out, err := json.Marshal(outVal)
+	if err != nil {
+		return fmt.Errorf("marshal ai tool call output: %w", err)
+	}
+	_, err = r.pool.Exec(ctx, `INSERT INTO ai_tool_call_log(tenant_id,actor,tool,trace_id,input,output,success,created_at) VALUES($1,$2,$3,$4,$5,$6,$7,to_timestamp($8::double precision/1000))`, v.TenantID, v.Actor, v.Tool, v.ID, in, out, v.Success, v.CreatedAt)
 	return err
 }
 func (r *Repository) LoadAIProviderConfig(ctx context.Context) (ports.AIPluginConfig, bool, error) {
@@ -507,25 +514,6 @@ func withReceivedAt(q string, args []any, receivedAt int64) (string, []any) {
 	return q + fmt.Sprintf(" AND received_at=$%d", len(args)), args
 }
 
-func (r *Repository) UpdateDeviceAccessStatus(ctx context.Context, expected model.DeviceAccessProfile, status, message string, at int64) (bool, error) {
-	snapshot, err := json.Marshal(expected)
-	if err != nil {
-		return false, err
-	}
-	patch := map[string]any{"runtimeStatus": status, "lastError": message}
-	if status == "ONLINE" || (status == "LISTENING" && at > 0) {
-		patch["lastSuccessAt"] = at
-	} else if status == "ERROR" {
-		patch["lastErrorAt"] = at
-	}
-	change, err := json.Marshal(patch)
-	if err != nil {
-		return false, err
-	}
-	result, err := r.pool.Exec(ctx, `UPDATE device_access_profile SET body=body || $4::jsonb WHERE tenant_id=$1 AND id=$2 AND (body - ARRAY['runtimeStatus','lastError','lastSuccessAt','lastErrorAt']) = ($3::jsonb - ARRAY['runtimeStatus','lastError','lastSuccessAt','lastErrorAt'])`, expected.TenantID, expected.ID, snapshot, change)
-	return result.RowsAffected() == 1, err
-}
-
 // HasOpenAlarm reads the trigger-maintained counter (migration 0012).
 func (r *Repository) HasOpenAlarm(ctx context.Context, tenant, device string) (bool, error) {
 	var exists bool
@@ -544,7 +532,7 @@ FROM (SELECT 1) one LEFT JOIN device_state s ON s.tenant_id=$1 AND s.device_id=$
 		return v, false, err
 	}
 	if version == nil {
-		return v, open, ErrNotFound
+		return v, open, model.ErrNotFound
 	}
 	if err = json.Unmarshal(body, &v); err != nil {
 		return v, open, err
@@ -586,7 +574,7 @@ SELECT (SELECT count(*) FROM s), (SELECT count(*) FROM m)`, args...).Scan(&writt
 	if marked == 0 {
 		var current int64
 		if err = tx.QueryRow(ctx, `SELECT claim_token FROM standard_message WHERE tenant_id=$1 AND message_id=$2`, tenant, messageID).Scan(&current); errors.Is(err, pgx.ErrNoRows) {
-			return false, ErrNotFound
+			return false, model.ErrNotFound
 		} else if err != nil {
 			return false, err
 		}

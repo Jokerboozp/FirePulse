@@ -84,10 +84,6 @@ func (p ExternalParser) Parse(raw model.RawMessage) (*model.StandardMessage, err
 	return nil, errors.New("go protocol parser requires an uploaded artifact")
 }
 
-func (p ExternalParser) ParseWithConfig(raw model.RawMessage, config map[string]any) (*model.StandardMessage, error) {
-	return p.ParseWithContext(context.Background(), raw, config)
-}
-
 // ParseWithContext lets publication cancel a sample worker when its request or
 // the overall validation budget expires.
 func (p ExternalParser) ParseWithContext(parent context.Context, raw model.RawMessage, config map[string]any) (*model.StandardMessage, error) {
@@ -197,12 +193,15 @@ func (p ExternalParser) Invoke(parent context.Context, config map[string]any, re
 	input = append(input, '\n')
 	cmd.Stdin = bytes.NewReader(input)
 	stdout := &boundedBuffer{limit: maxExternalOutput}
-	stderr := &boundedBuffer{limit: 64 << 10}
+	stderr := &boundedBuffer{limit: 64 << 10, discardOverflow: true}
 	cmd.Stdout = stdout
 	cmd.Stderr = stderr
 	err = cmd.Run()
 	if ctx.Err() == context.DeadlineExceeded {
 		return nil, fmt.Errorf("external parser timed out after %s", timeout)
+	}
+	if stdout.truncated {
+		return nil, fmt.Errorf("external parser output exceeds %d bytes", maxExternalOutput)
 	}
 	if err != nil {
 		message := strings.TrimSpace(stderr.String())
@@ -210,9 +209,6 @@ func (p ExternalParser) Invoke(parent context.Context, config map[string]any, re
 			message = err.Error()
 		}
 		return nil, fmt.Errorf("external parser failed: %s", message)
-	}
-	if stdout.truncated {
-		return nil, fmt.Errorf("external parser output exceeds %d bytes", maxExternalOutput)
 	}
 	return stdout.Bytes(), nil
 }
@@ -389,21 +385,31 @@ func externalEnvironment() []string {
 }
 
 type boundedBuffer struct {
-	bytes.Buffer
-	limit     int
-	truncated bool
+	buf             bytes.Buffer
+	limit           int
+	truncated       bool
+	discardOverflow bool
 }
 
 func (b *boundedBuffer) Write(p []byte) (int, error) {
-	remaining := b.limit - b.Len()
+	remaining := b.limit - b.buf.Len()
 	if remaining <= 0 {
 		b.truncated = true
+		if b.discardOverflow {
+			return len(p), nil
+		}
 		return 0, errors.New("output limit exceeded")
 	}
 	if len(p) > remaining {
-		_, _ = b.Buffer.Write(p[:remaining])
+		_, _ = b.buf.Write(p[:remaining])
 		b.truncated = true
+		if b.discardOverflow {
+			return len(p), nil
+		}
 		return remaining, errors.New("output limit exceeded")
 	}
-	return b.Buffer.Write(p)
+	return b.buf.Write(p)
 }
+
+func (b *boundedBuffer) Bytes() []byte  { return b.buf.Bytes() }
+func (b *boundedBuffer) String() string { return b.buf.String() }

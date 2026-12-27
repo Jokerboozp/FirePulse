@@ -121,3 +121,7 @@ const toolNames = {
   create_rule_draft: '生成规则草稿'
 }
 export const toolName = value => displayName(toolNames, String(value || '').replace(/^mcp__iot__/, ''), '业务查询工具')
+
+export function providerLabel(provider, fallback = provider === 'disabled' ? '未启用' : provider) {
+  return aiProviderOptions.find(item => item.id === provider)?.label || fallback || '未配置'
+}

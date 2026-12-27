@@ -2,6 +2,7 @@ package model
 
 import (
 	"encoding/json"
+	"math"
 	"strings"
 	"testing"
 )
@@ -72,7 +73,7 @@ func TestLegacyQueuedCommandIsUnknownAndHidesExecutionToken(t *testing.T) {
 	if err := json.Unmarshal([]byte(`{"id":"old-command","status":"QUEUED","execution":{"nodeId":"old-node","token":"legacy-secret"}}`), &c); err != nil {
 		t.Fatal(err)
 	}
-	observed := c.ObservedOutcome(100).Public()
+	observed := c.ObservedOutcome(100)
 	if observed.Status != "UNKNOWN" || observed.LastError == "" || c.Status != "QUEUED" {
 		t.Fatal("legacy queue claimed execution or mutated history", observed)
 	}
@@ -121,5 +122,39 @@ func TestNewAuditIDIsUniqueAndPrefixed(t *testing.T) {
 	a, b := NewAuditID(), NewAuditID()
 	if a == b || len(a) != len("audit_")+20 || a[:6] != "audit_" {
 		t.Fatalf("unexpected audit IDs %q %q", a, b)
+	}
+}
+
+func TestAlarmEventsSanitizeNonFinitePayload(t *testing.T) {
+	nan := math.NaN()
+	inf := math.Inf(1)
+	report := Alarm{
+		ID:         "a1",
+		TenantID:   "t1",
+		DeviceID:   "d1",
+		Status:     "ACTIVE",
+		Confidence: nan,
+		Location:   &AlarmLocation{UnitID: "u1", PointID: "p1", X: &nan, Y: &inf},
+		Details: map[string]any{
+			"ok":     42.5,
+			"bad":    nan,
+			"nested": map[string]any{"inf": inf, "list": []any{1.0, math.Inf(-1)}},
+		},
+	}
+	saved := Alarm{ID: "a1", FirstTriggeredAt: 1000, TriggerCount: 2, Status: "ACTIVE"}
+	for name, ev := range map[string]OutboxEvent{
+		"report":    AlarmReportEvent(saved, report),
+		"recovered": AlarmRecoveredEvent(report),
+	} {
+		var decoded Alarm
+		if len(ev.Payload) == 0 || json.Unmarshal(ev.Payload, &decoded) != nil {
+			t.Fatalf("%s produced undecodable payload: %q", name, ev.Payload)
+		}
+		if decoded.ID != "a1" || decoded.Confidence != 0 || decoded.Details["ok"] != 42.5 || decoded.Details["bad"] != nil {
+			t.Fatalf("%s unexpected decoded alarm: %+v", name, decoded)
+		}
+	}
+	if !math.IsNaN(report.Details["bad"].(float64)) {
+		t.Fatal("sanitization mutated caller Details map")
 	}
 }

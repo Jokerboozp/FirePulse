@@ -48,7 +48,7 @@ func (r *Repository) ChangeDeviceCredential(_ context.Context, t, id, access, ha
 	v := model.CredentialRevocation{ID: "revoke_" + d.ID + "_" + d.AccessKey, TenantID: t, DeviceID: id, Username: d.AccessKey, Status: "PENDING", CreatedAt: now, UpdatedAt: now}
 	if access != "" {
 		for _, other := range r.devices {
-			if other.AccessKey == access {
+			if other.AccessKey == access && (other.TenantID != t || other.ID != id) {
 				return d, v, errors.New("duplicate access key")
 			}
 		}

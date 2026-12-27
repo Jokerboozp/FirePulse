@@ -1190,8 +1190,7 @@
   border-top: 1px solid var(--border);
   flex: none;
 }
-.ui-dialog.alarm-detail-dialog > .ui-dialog__body > pre,
-.ui-dialog.alarm-detail-dialog > .ui-dialog__body > .raw-detail > pre {
+.ui-dialog.alarm-detail-dialog .raw-detail > pre {
   max-height: none;
   overflow: visible;
 }

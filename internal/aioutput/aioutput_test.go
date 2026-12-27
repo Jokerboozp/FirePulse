@@ -40,6 +40,11 @@ func TestDecodeRuleDraftNormalizesObjectShapedModelOutput(t *testing.T) {
 	if len(rule.Actions) != 1 || rule.Actions[0].Type != "OPEN_PAGE" || rule.Actions[0].Page != "alarms" {
 		t.Fatalf("unexpected actions: %#v", rule.Actions)
 	}
+	for _, invalid := range []string{"null", "  null\n", "[]"} {
+		if _, err := DecodeRuleDraft(invalid); err == nil {
+			t.Fatalf("DecodeRuleDraft(%q) unexpectedly succeeded", invalid)
+		}
+	}
 }
 
 func TestExtractJSONMatchesBracesOutsideStrings(t *testing.T) {

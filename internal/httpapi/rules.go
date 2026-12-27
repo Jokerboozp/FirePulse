@@ -9,11 +9,23 @@ import (
 	"iot-platform/internal/core"
 	"iot-platform/internal/devicescope"
 	"iot-platform/internal/model"
+	"iot-platform/internal/ports"
 )
 
 func (s *Server) rules(w http.ResponseWriter, r *http.Request) {
 	pagination := parseListPagination(r)
-	v, total, err := s.engine.Repo.ListRulesPage(r.Context(), claims(r).TenantID, pagination.PageSize, pagination.Offset)
+	query := r.URL.Query()
+	filter := ports.RuleFilter{Keyword: strings.TrimSpace(query.Get("keyword"))}
+	switch status := query.Get("status"); status {
+	case "enabled", "disabled":
+		enabled := status == "enabled"
+		filter.Enabled = &enabled
+	case "":
+	default:
+		problem(w, 422, "规则状态无效")
+		return
+	}
+	v, total, err := s.engine.Repo.ListRulesPage(r.Context(), claims(r).TenantID, filter, pagination.PageSize, pagination.Offset)
 	if err != nil {
 		s.fail(w, r, err, "")
 		return
@@ -30,7 +42,7 @@ func (s *Server) ruleFields(w http.ResponseWriter, r *http.Request) {
 	}
 	product, err := s.engine.Repo.GetProduct(r.Context(), claims(r).TenantID, productID)
 	if err != nil {
-		problem(w, http.StatusNotFound, "设备模板不存在")
+		s.fail(w, r, err, "读取设备模板失败")
 		return
 	}
 	write(w, http.StatusOK, map[string]any{"items": core.RuleFields(product)})
@@ -145,7 +157,11 @@ func (s *Server) saveRule(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if err := s.engine.Repo.SaveRule(r.Context(), v); err != nil {
+	save := s.engine.Repo.SaveRule
+	if status == http.StatusCreated {
+		save = s.engine.Repo.CreateRule
+	}
+	if err := save(r.Context(), v); err != nil {
 		s.fail(w, r, err, "")
 		return
 	}
@@ -157,7 +173,7 @@ func (s *Server) saveRule(w http.ResponseWriter, r *http.Request) {
 func (s *Server) deleteRule(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	if err := s.engine.DeleteRule(r.Context(), claims(r).TenantID, id); err != nil {
-		problem(w, 404, "rule not found")
+		s.fail(w, r, err, "删除告警规则失败")
 		return
 	}
 	s.audit(r, "rule.delete", "rule", id, nil)

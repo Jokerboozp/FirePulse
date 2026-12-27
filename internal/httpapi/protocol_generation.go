@@ -169,7 +169,7 @@ func (s *Server) previewGeneratedRelease(w http.ResponseWriter, r *http.Request)
 			}
 		}
 		actual = map[string]any{"standardMessage": message}
-	} else if release.ParserType == parser.GoProtocolParserName {
+	} else {
 		// Preview uses standalone invocations. Do not use a live resident
 		// Worker, ingest a RawMessage, or trust browser-provided artifact paths.
 		if artifact, ok := config["artifact"].(map[string]any); ok {
@@ -252,6 +252,7 @@ func previewRaw(release model.ProtocolRelease, device string, now int64, payload
 		// vendor metadata. Only the sample bytes and frame state are editable.
 		raw = *snapshot
 		raw.Payload = value
+		raw.PayloadFormat = release.PayloadFormat
 		raw.Metadata, _ = jsonValue(snapshot.Metadata).(map[string]any)
 		if raw.Metadata == nil {
 			raw.Metadata = map[string]any{}
@@ -305,7 +306,11 @@ func (s *Server) previewIngress(ctx context.Context, release model.ProtocolRelea
 			}
 			frameHex := strings.ToUpper(hex.EncodeToString(buffer[:response.Consumed]))
 			attempt["frameHex"] = frameHex
-			message, decodeErr := s.previewDecode(ctx, release, response.DeviceID, input.Now, frameHex, state, snapshot)
+			// Live TCP/UDP listeners always forward consumed frames as hex
+			// (protocolruntime/listeners.go), regardless of the manifest format.
+			frameRelease := release
+			frameRelease.PayloadFormat = "hex"
+			message, decodeErr := s.previewDecode(ctx, frameRelease, response.DeviceID, input.Now, frameHex, state, snapshot)
 			if decodeErr != nil {
 				attempt["decodeError"] = decodeErr.Error()
 			} else {

@@ -64,12 +64,8 @@ func aiRunIdentity(ctx context.Context, c auth.Claims) ports.AIRunIdentity {
 	}
 }
 
-// AuthorizeRun implements aiworkflow.Authorizer for business workflows.
+// AuthorizeRun refreshes permissions before a business workflow reads or sends data.
 func (s *Server) AuthorizeRun(ctx context.Context, tenantID, workflowID string) (context.Context, error) {
-	return s.authorizeAIRun(ctx, tenantID, workflowID)
-}
-
-func (s *Server) authorizeAIRun(ctx context.Context, tenantID, workflowID string) (context.Context, error) {
 	identity, ok := ports.AIRunIdentityFrom(ctx)
 	if !ok || identity.TenantID != tenantID {
 		return ctx, ports.AIRejected(http.StatusForbidden, "AI 运行身份与租户不符")
@@ -78,7 +74,7 @@ func (s *Server) authorizeAIRun(ctx context.Context, tenantID, workflowID string
 		return ctx, nil
 	}
 	c := auth.Claims{TenantID: tenantID, Username: identity.Username, SessionVersion: identity.SessionVersion}
-	user, permissions, err := s.managedIdentity(ctx, c)
+	user, permissions, access, err := s.managedIdentity(ctx, c)
 	if err != nil {
 		return ctx, ports.AIRejected(http.StatusUnauthorized, "账户已停用或会话已失效，请重新登录")
 	}
@@ -89,10 +85,11 @@ func (s *Server) authorizeAIRun(ctx context.Context, tenantID, workflowID string
 	} else if !chatAllowed(permissions) {
 		return ctx, ports.AIRejected(http.StatusForbidden, "无智能助手访问权限")
 	}
-	if identity.AccessVersion == "" || identity.AccessVersion != s.accessVersion(user, permissions, tenantID) {
+	scope := access.scopeFor(user, permissions, tenantID)
+	if identity.AccessVersion == "" || identity.AccessVersion != scopeAccessVersion(scope, permissions, user.SessionVersion) {
 		return ctx, ports.AIRejected(http.StatusConflict, "权限或设备范围已变化，请重新发起 AI 任务")
 	}
-	ctx = devicescope.With(ctx, s.scopeFor(user, permissions, tenantID))
+	ctx = devicescope.With(ctx, scope)
 	ctx = context.WithValue(ctx, permissionsKey{}, permissions)
 	identity.Scopes = intersectScopes(identity.Scopes, workflowScopes(ctx))
 	identity.Permissions = permissionList(permissions)
@@ -153,11 +150,6 @@ func intersectScopes(issued, current []string) []string {
 		}
 	}
 	return out
-}
-
-func (s *Server) accessVersion(user model.PlatformUser, permissions map[string]bool, tenant string) string {
-	scope := s.scopeFor(user, permissions, tenant)
-	return scopeAccessVersion(scope, permissions, user.SessionVersion)
 }
 
 func requestAccessVersion(ctx context.Context, claims auth.Claims) string {

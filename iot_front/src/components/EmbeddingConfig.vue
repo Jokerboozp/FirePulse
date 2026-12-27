@@ -187,7 +187,7 @@ onBeforeUnmount(loader.cancel)
 
 <template>
   <div class="embedding-layout" v-loading="loading">
-    <ui-card class="surface-card embedding-config" shadow="never">
+    <ui-card class="surface-card embedding-config">
       <template #header
         ><div class="card-header">
           <div>
@@ -197,8 +197,8 @@ onBeforeUnmount(loader.cancel)
           <ui-button v-if="canRead" size="small" plain :loading="loading" :disabled="saving || testing" @click="load">刷新配置</ui-button>
         </div></template
       >
-      <ui-alert v-if="loadError" class="embedding-alert" :title="loadError" type="error" :closable="false" show-icon />
-      <ui-form label-position="top" :model="form" :disabled="busy || (!canSave && !canTest) || Boolean(loadError)">
+      <ui-alert v-if="loadError" class="embedding-alert" :title="loadError" type="error" :closable="false" />
+      <ui-form label-position="top" :disabled="busy || (!canSave && !canTest) || Boolean(loadError)">
         <div class="embedding-grid">
           <ui-form-item label="服务地址"
             ><ui-input v-model="form.baseUrl" placeholder="本地服务地址，或 https://API 服务地址/v1"
@@ -252,7 +252,7 @@ onBeforeUnmount(loader.cancel)
           </div>
         </div>
       </ui-form>
-      <ui-alert v-if="error" class="embedding-result" :title="error" type="error" :closable="false" show-icon />
+      <ui-alert v-if="error" class="embedding-result" :title="error" type="error" :closable="false" />
       <div v-if="result" class="embedding-result">
         <ui-tag :type="result.success ? 'success' : 'danger'" size="small">{{ result.success ? '连接测试通过' : '连接测试失败' }}</ui-tag
         ><span v-if="result.success">返回 {{ result.dimensions }} 维向量</span
@@ -260,7 +260,7 @@ onBeforeUnmount(loader.cancel)
       </div>
     </ui-card>
 
-    <ui-card class="surface-card embedding-side" shadow="never">
+    <ui-card class="surface-card embedding-side">
       <template #header
         ><div class="embedding-side-title"><strong>服务状态</strong><small>向量计算与检索重排运行概览</small></div></template
       >

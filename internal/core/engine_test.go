@@ -21,7 +21,6 @@ import (
 	"iot-platform/internal/model"
 	"iot-platform/internal/parser"
 	"iot-platform/internal/ports"
-	"iot-platform/internal/sites"
 )
 
 // recordingBus records published topics; the engine's background outbox
@@ -54,6 +53,17 @@ func hasTopic(topics []string, wanted string) bool {
 	return false
 }
 
+func newTestEngine(t *testing.T) (*Engine, *memory.Repository) {
+	t.Helper()
+	repo := memory.NewRepository()
+	archive, err := local.NewArchive(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	e := New(repo, archive, local.NewBus(), local.NewRealtime(), parser.NewRegistry(parser.JSONParser{}), slog.New(slog.NewTextHandler(io.Discard, nil)))
+	return e, repo
+}
+
 func TestParsedMessageFanoutRequiresSuccessfulParsing(t *testing.T) {
 	ctx := context.Background()
 	repo := memory.NewRepository()
@@ -71,26 +81,31 @@ func TestParsedMessageFanoutRequiresSuccessfulParsing(t *testing.T) {
 	if _, _, err = e.IngestRaw(ctx, normal); err != nil {
 		t.Fatal(err)
 	}
-	if !hasTopic(bus.seen(), model.TopicRaw) || !hasTopic(bus.seen(), model.TopicDeviceBusiness) {
-		t.Fatalf("normal parsed message did not reach bus topics: %#v", bus.seen())
+	normalTopics := bus.seen()
+	if !hasTopic(normalTopics, model.TopicRaw) || !hasTopic(normalTopics, model.TopicDeviceBusiness) {
+		t.Fatalf("normal parsed message did not reach bus topics: %#v", normalTopics)
 	}
 	foundStateMQTT := false
-	for _, published := range realtime.Messages {
+	stateSnapshot := realtime.Snapshot()
+	for _, published := range stateSnapshot {
 		if published.Topic == "/iot/device/state/t1/json_sensor/device_fanout" {
 			foundStateMQTT = true
 			break
 		}
 	}
 	if !foundStateMQTT {
-		t.Fatalf("normal parsed message did not update device state via MQTT: %#v", realtime.Messages)
+		t.Fatalf("normal parsed message did not update device state via MQTT: %#v", stateSnapshot)
 	}
+	afterNormal := len(bus.seen())
 	event := model.RawMessage{MessageID: "raw_fanout_event", TenantID: "t1", ProductID: "json_sensor", DeviceID: "device_fanout", Protocol: "json", PayloadFormat: "json", ReceivedAt: 1001, Payload: json.RawMessage(`{"event":{"type":"FAULT"}}`)}
 	if _, _, err = e.IngestRaw(ctx, event); err != nil {
 		t.Fatal(err)
 	}
-	if !hasTopic(bus.seen(), model.TopicDeviceBusiness) {
-		t.Fatalf("event parsed message did not reach bus topic: %#v", bus.seen())
+	eventTopics := bus.seen()[afterNormal:]
+	if !hasTopic(eventTopics, model.TopicDeviceBusiness) {
+		t.Fatalf("event parsed message did not reach bus topic: %#v", eventTopics)
 	}
+	afterEvent := len(bus.seen())
 	failure := model.RawMessage{MessageID: "raw_fanout_failure", TenantID: "t1", ProductID: "json_sensor", DeviceID: "device_fanout", Protocol: "json", PayloadFormat: "json", ReceivedAt: 1002, Payload: json.RawMessage(`[]`)}
 	// Device state updates of the earlier messages may still be published
 	// meanwhile; only parsed-data topics must not grow.
@@ -111,8 +126,9 @@ func TestParsedMessageFanoutRequiresSuccessfulParsing(t *testing.T) {
 	if indexErr != nil || idx.ParseError == "" || idx.ParseAttemptedAt == 0 {
 		t.Fatal("parse failure not persisted", idx, indexErr)
 	}
-	if parsedTopics() != before || hasTopic(bus.seen(), model.TopicParseFailed) {
-		t.Fatalf("parse failure was forwarded: topics=%#v realtime=%#v", bus.seen(), realtime.Snapshot())
+	failureTopics := bus.seen()[afterEvent:]
+	if parsedTopics() != before || hasTopic(failureTopics, model.TopicDeviceBusiness) || hasTopic(failureTopics, model.TopicParseFailed) {
+		t.Fatalf("parse failure was forwarded: topics=%#v realtime=%#v", failureTopics, realtime.Snapshot())
 	}
 }
 
@@ -373,7 +389,7 @@ func TestAlarmReportsIncludeRepeatedTriggers(t *testing.T) {
 			repo, bus := memory.NewRepository(), local.NewBus()
 			e := New(repo, nil, bus, local.NewRealtime(), nil, nil)
 			// New alarms copy the device's or component's site position.
-			placement := e.Locator.(*sites.Service)
+			placement := e.Locator
 			unit, err := placement.SaveUnit(ctx, "t", "admin", model.SiteUnit{Name: "示例单位"})
 			if err != nil {
 				t.Fatal(err)
@@ -657,7 +673,7 @@ func (p *flakyReceiptPublisher) Publish(_ context.Context, topic string, body []
 	return nil
 }
 func TestMQTTArchiveReceiptRetryAndConflict(t *testing.T) {
-	e, repo, _ := newBusinessEngine(t, nil)
+	e, repo := newTestEngine(t)
 	p := &flakyReceiptPublisher{RealtimePublisher: local.NewRealtime()}
 	e.Realtime = p
 	raw := model.RawMessage{MessageID: "raw-r", TenantID: "t", ProductID: "p", DeviceID: "d", Protocol: "json", PayloadFormat: "json", ReceivedAt: 1, Payload: json.RawMessage(`{"id":"device-r","properties":{"value":1}}`), Metadata: map[string]any{"clientMessageId": "device-r"}}
@@ -855,7 +871,7 @@ func TestThingModelQualityIsMarkedNotRejected(t *testing.T) {
 // verification request are ignored.
 func TestVerifyAlarmSnapshotsTheAIAnalysis(t *testing.T) {
 	ctx := context.Background()
-	e, repo, _ := newBusinessEngine(t, nil)
+	e, repo := newTestEngine(t)
 	for _, id := range []string{"a-analysed", "a-failed", "a-none"} {
 		if _, _, err := repo.UpsertAlarm(ctx, model.Alarm{ID: id, TenantID: "t1", RuleID: "r-" + id, DeviceID: "d1", AlarmType: "FIRE", Status: "ACTIVE", FirstTriggeredAt: 1, LastTriggeredAt: 1}); err != nil {
 			t.Fatal(err)
@@ -892,7 +908,7 @@ func TestVerifyAlarmSnapshotsTheAIAnalysis(t *testing.T) {
 // changed configuration and their offline check time with it.
 func TestDeviceReportingTimingComesFromTemplateAndDevice(t *testing.T) {
 	ctx := context.Background()
-	e, repo, _ := newBusinessEngine(t, nil)
+	e, repo := newTestEngine(t)
 	if err := e.Start(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -1089,5 +1105,45 @@ func TestParseFailureTruncatesLongChineseErrorWithoutBreakingUTF8(t *testing.T) 
 	}
 	if !utf8.ValidString(idx.ParseError) || strings.ContainsRune(idx.ParseError, 0) || utf8.RuneCountInString(idx.ParseError) != 512 {
 		t.Fatalf("invalid truncated ParseError: runes=%d valid=%v", utf8.RuneCountInString(idx.ParseError), utf8.ValidString(idx.ParseError))
+	}
+}
+
+type failingSiteRepo struct {
+	*memory.Repository
+	err error
+}
+
+func (r *failingSiteRepo) SiteRevision(context.Context, string) (int64, error) {
+	return 0, r.err
+}
+
+func TestFireComplianceReportPropagatesSiteErrorAndRendersZeroMsAck(t *testing.T) {
+	ctx := context.Background()
+	siteErr := errors.New("site store unavailable")
+	repo := &failingSiteRepo{Repository: memory.NewRepository(), err: siteErr}
+	e := New(repo, nil, local.NewBus(), local.NewRealtime(), parser.NewRegistry(parser.JSONParser{}), slog.New(slog.NewTextHandler(io.Discard, nil)))
+	if _, err := e.FireComplianceReport(ctx, "t1", time.Date(2026, 10, 1, 0, 0, 0, 0, time.UTC)); !errors.Is(err, siteErr) {
+		t.Fatalf("expected site snapshot error %v, got %v", siteErr, err)
+	}
+
+	instantPDF, err := RenderFireCompliancePDF(model.FireComplianceReport{
+		Month: "2026-10",
+		SLA:   model.AlarmSLAStats{AckedCount: 1, AvgAckMs: 0, P90AckMs: 0},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(instantPDF), inspectionPDFTextHex("秒")) {
+		t.Fatalf("expected 0ms instant ack to render seconds instead of dash")
+	}
+	noSamplePDF, err := RenderFireCompliancePDF(model.FireComplianceReport{
+		Month: "2026-10",
+		SLA:   model.AlarmSLAStats{AckedCount: 0, AvgAckMs: 0, P90AckMs: 0},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(noSamplePDF), inspectionPDFTextHex("—")) {
+		t.Fatalf("expected zero-sample ack duration to render dash")
 	}
 }

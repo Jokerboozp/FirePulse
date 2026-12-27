@@ -43,7 +43,7 @@ func (r *Repository) SwitchProductProtocol(ctx context.Context, v model.Protocol
 	// Lock the template so concurrent switches compare against the same binding.
 	var exists []byte
 	if err = tx.QueryRow(ctx, `SELECT body FROM iot_product WHERE tenant_id=$1 AND id=$2 FOR UPDATE`, v.Product.TenantID, v.Product.ID).Scan(&exists); errors.Is(err, pgx.ErrNoRows) {
-		return ErrNotFound
+		return model.ErrNotFound
 	} else if err != nil {
 		return err
 	}

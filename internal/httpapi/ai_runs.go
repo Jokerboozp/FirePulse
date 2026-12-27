@@ -49,7 +49,7 @@ func (s *Server) stopAIWorkflowRun(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := strings.TrimSpace(r.PathValue("id"))
-	if !validAIModelName(id) || strings.ContainsAny(id, "/\\?#%") {
+	if !validWorkflowIdentifier(id) {
 		problem(w, http.StatusUnprocessableEntity, "工作流运行编号无效")
 		return
 	}

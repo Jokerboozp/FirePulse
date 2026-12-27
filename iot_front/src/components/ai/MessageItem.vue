@@ -26,9 +26,6 @@ const tokens = computed(() => {
     ? Number(usage.inputTokens || 0) + Number(usage.outputTokens || 0)
     : null
 })
-function actionSummary(action) {
-  return formatRuleAction(action)
-}
 </script>
 
 <template>
@@ -47,7 +44,7 @@ function actionSummary(action) {
           </div>
           <small
             >{{ message.ruleDraft.conditions?.length || 0 }} 个条件 ·
-            {{ message.ruleDraft.actions?.map(actionSummary).join('、') || '仅告警' }}</small
+            {{ message.ruleDraft.actions?.map(formatRuleAction).join('、') || '仅告警' }}</small
           ><ui-button v-permission="'menu:rules'" type="primary" size="small" :disabled="draft.disabled" @click="emit('edit-rule-draft', message)">{{
             draft.action
           }}</ui-button>

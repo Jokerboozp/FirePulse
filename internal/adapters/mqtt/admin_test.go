@@ -3,6 +3,7 @@ package mqttadapter
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -21,6 +22,9 @@ func TestAdminBanBeforeKickAndRetry(t *testing.T) {
 		calls = append(calls, r.Method+" "+r.URL.Path)
 		switch {
 		case r.Method == "POST":
+			if r.Header.Get("Content-Type") != "application/json" {
+				t.Errorf("POST missing JSON content-type: %q", r.Header.Get("Content-Type"))
+			}
 			var v map[string]any
 			json.NewDecoder(r.Body).Decode(&v)
 			if v["who"] != "device-key" || v["as"] != "username" || v["until"] != "infinity" {
@@ -33,8 +37,14 @@ func TestAdminBanBeforeKickAndRetry(t *testing.T) {
 			banned = true
 			w.WriteHeader(200)
 		case r.URL.Path == "/api/v5/banned":
+			if b, _ := io.ReadAll(r.Body); len(b) != 0 || r.Header.Get("Content-Type") != "" {
+				t.Errorf("GET /banned should not carry body or Content-Type: body=%q ct=%q", b, r.Header.Get("Content-Type"))
+			}
 			json.NewEncoder(w).Encode(map[string]any{"data": []any{map[string]any{"as": "username", "who": "device-key", "until": "infinity"}}})
 		case r.Method == "GET":
+			if b, _ := io.ReadAll(r.Body); len(b) != 0 || r.Header.Get("Content-Type") != "" {
+				t.Errorf("GET %s should not carry body or Content-Type: body=%q ct=%q", r.URL.Path, b, r.Header.Get("Content-Type"))
+			}
 			if !banned {
 				t.Error("listed before banned")
 			}
@@ -47,6 +57,9 @@ func TestAdminBanBeforeKickAndRetry(t *testing.T) {
 				w.Write([]byte(`{"data":[{"clientid":"client-1","username":"device-key"}]}`))
 			}
 		case r.Method == "DELETE":
+			if b, _ := io.ReadAll(r.Body); len(b) != 0 || r.Header.Get("Content-Type") != "" {
+				t.Errorf("DELETE %s should not carry body or Content-Type: body=%q ct=%q", r.URL.Path, b, r.Header.Get("Content-Type"))
+			}
 			kicked = true
 			w.WriteHeader(204)
 		}

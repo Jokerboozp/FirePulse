@@ -47,48 +47,42 @@ func hasUnitGrants(state model.AccessState) bool {
 // read-only use; callers must not modify it. Unit grants stay as unit IDs;
 // scopeFor resolves them with the site index cached with the state.
 // Handlers that change access load a private copy with LoadAccessState.
-func (s *Server) authorizationAccess(ctx context.Context, tenant string) (model.AccessState, error) {
+func (s *Server) authorizationAccess(ctx context.Context, tenant string) (cachedAccess, error) {
 	store, err := s.accessStore()
 	if err != nil {
-		return model.AccessState{}, err
+		return cachedAccess{}, err
 	}
 	revision, err := store.AccessRevision(ctx, tenant)
 	if err != nil {
-		return model.AccessState{}, err
+		return cachedAccess{}, err
 	}
 	s.access.mu.Lock()
 	cached, ok := s.access.entries[tenant]
 	s.access.mu.Unlock()
 	if ok && revision != 0 && cached.state.Revision == revision {
 		if !cached.hasUnits {
-			return cached.state, nil
+			return cached, nil
 		}
 		siteRevision, err := s.sites.Revision(ctx, tenant)
 		if err != nil {
-			return model.AccessState{}, err
+			return cachedAccess{}, err
 		}
 		if cached.siteRevision == siteRevision {
-			return cached.state, nil
+			return cached, nil
 		}
 	}
 	state, err := store.LoadAccessState(ctx, tenant)
 	if err != nil {
-		return state, err
+		return cachedAccess{}, err
 	}
-	hasUnits := hasUnitGrants(state)
-	entry := cachedAccess{state: state, hasUnits: hasUnits}
-	if hasUnits {
-		siteState, err := s.sites.Snapshot(ctx, tenant)
-		if err != nil {
-			return state, err
-		}
-		entry.siteRevision = siteState.Revision
-		entry.sites = devicescope.NewUnitIndex(siteState)
+	entry, err := s.accessSnapshot(ctx, tenant, state)
+	if err != nil {
+		return cachedAccess{}, err
 	}
 	if revision == 0 && len(state.Users) == 0 && len(state.Roles) == 0 && len(state.APIKeys) == 0 {
 		// A tenant without stored access grants nobody anything; caching it
 		// would only let invented tenant names fill the cache.
-		return state, nil
+		return entry, nil
 	}
 	s.access.mu.Lock()
 	if s.access.entries == nil {
@@ -104,13 +98,20 @@ func (s *Server) authorizationAccess(ctx context.Context, tenant string) (model.
 		s.access.entries[tenant] = entry
 	}
 	s.access.mu.Unlock()
-	return state, nil
+	return entry, nil
 }
 
-// cachedSiteIndex returns the site index cached with the tenant's access
-// state, loaded by the authorizationAccess call that preceded it.
-func (s *Server) cachedSiteIndex(tenant string) *devicescope.UnitIndex {
-	s.access.mu.Lock()
-	defer s.access.mu.Unlock()
-	return s.access.entries[tenant].sites
+// Keep the unit index with its authorization snapshot, even after cache eviction.
+func (s *Server) accessSnapshot(ctx context.Context, tenant string, state model.AccessState) (cachedAccess, error) {
+	hasUnits := hasUnitGrants(state)
+	entry := cachedAccess{state: state, hasUnits: hasUnits}
+	if hasUnits {
+		siteState, err := s.sites.Snapshot(ctx, tenant)
+		if err != nil {
+			return cachedAccess{}, err
+		}
+		entry.siteRevision = siteState.Revision
+		entry.sites = devicescope.NewUnitIndex(siteState)
+	}
+	return entry, nil
 }

@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log/slog"
 	"sort"
 	"strings"
 	"sync"
@@ -15,7 +14,6 @@ import (
 
 	"iot-platform/internal/auth"
 	"iot-platform/internal/core"
-	"iot-platform/internal/metrics"
 	"iot-platform/internal/model"
 	"iot-platform/internal/ports"
 )
@@ -29,25 +27,17 @@ const (
 	defaultStreamTimeout = 90 * time.Second
 )
 
-// TokenVerifier parses the short-lived MCPToken attached to AIWorkflowRequest
-// so in-process Eino tool calls carry the exact same scoped Claims as /mcp.
-type TokenVerifier interface {
-	Parse(token string) (auth.Claims, error)
-}
-
 // Options configures the embedded Eino AI workflow runtime.
 type Options struct {
 	Engine            *core.Engine
 	ManifestStore     ports.AIWorkflowManifestStore
 	ConversationStore ports.AIConversationStore
-	ActiveRuns        ActiveRunStore
-	TokenVerifier     TokenVerifier
+	ActiveRuns        *PostgresActiveRunStore
+	TokenVerifier     *auth.Manager
 	ProviderConfig    ports.AIPluginConfig
 	LocalAIHosts      string
 	DefaultTimeout    time.Duration
 	ModelFactory      ModelFactory
-	Metrics           *metrics.Registry
-	Log               *slog.Logger
 }
 
 // Runtime implements ports.AIWorkflowRuntime, ports.AIWorkflowManager,
@@ -57,13 +47,11 @@ type Runtime struct {
 	engine        *core.Engine
 	manifestStore ports.AIWorkflowManifestStore
 	conversations ports.AIConversationStore
-	activeRuns    ActiveRunStore
-	tokenVerifier TokenVerifier
+	activeRuns    *PostgresActiveRunStore
+	tokenVerifier *auth.Manager
 	localAIHosts  string
 	defaultTO     time.Duration
 	modelFactory  ModelFactory
-	metrics       *metrics.Registry
-	log           *slog.Logger
 
 	// providerConfig is swapped atomically so hot provider switches never block
 	// or fail with 409 RUNS_ACTIVE while in-flight runs finish on their snapshot.
@@ -109,8 +97,6 @@ func New(opts Options) (*Runtime, error) {
 		localAIHosts:  opts.LocalAIHosts,
 		defaultTO:     opts.DefaultTimeout,
 		modelFactory:  opts.ModelFactory,
-		metrics:       opts.Metrics,
-		log:           opts.Log,
 		builtins:      builtins,
 		memDynamic:    map[string]ports.AIWorkflowManifest{},
 		localRuns:     newLocalRunRegistry(),
@@ -123,11 +109,10 @@ func New(opts Options) (*Runtime, error) {
 // StartStopListener subscribes to PostgreSQL NOTIFY stop signals when a
 // PostgresActiveRunStore is configured.
 func (r *Runtime) StartStopListener(ctx context.Context) {
-	pgStore, ok := r.activeRuns.(*PostgresActiveRunStore)
-	if !ok || pgStore == nil {
+	if r.activeRuns == nil {
 		return
 	}
-	go pgStore.ListenStops(ctx, func(tenantID, runID string) {
+	go r.activeRuns.ListenStops(ctx, func(tenantID, runID string) {
 		r.localRuns.cancelRun(tenantID, runID)
 	})
 }

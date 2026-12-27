@@ -58,8 +58,7 @@ func knowledgeWorkflowPlugins(items []ports.AIWorkflowPlugin) []ports.AIWorkflow
 }
 
 func (s *Server) aiWorkflowManifests(w http.ResponseWriter, r *http.Request) {
-	if !s.platformActionAllowed(r) {
-		problem(w, http.StatusForbidden, "模型、向量服务与智能体配置对全平台生效，只能由平台管理员或运维租户修改")
+	if !s.requirePlatformAIConfig(w, r) {
 		return
 	}
 	pagination := parseListPagination(r)
@@ -97,8 +96,7 @@ func (s *Server) updateAIWorkflow(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) upsertAIWorkflow(w http.ResponseWriter, r *http.Request, update bool) {
-	if !s.platformActionAllowed(r) {
-		problem(w, http.StatusForbidden, "模型、向量服务与智能体配置对全平台生效，只能由平台管理员或运维租户修改")
+	if !s.requirePlatformAIConfig(w, r) {
 		return
 	}
 	manager, ok := s.engine.AIWorkflows.(ports.AIWorkflowManager)
@@ -166,8 +164,7 @@ func (s *Server) upsertAIWorkflow(w http.ResponseWriter, r *http.Request, update
 }
 
 func (s *Server) deleteAIWorkflow(w http.ResponseWriter, r *http.Request) {
-	if !s.platformActionAllowed(r) {
-		problem(w, http.StatusForbidden, "模型、向量服务与智能体配置对全平台生效，只能由平台管理员或运维租户修改")
+	if !s.requirePlatformAIConfig(w, r) {
 		return
 	}
 	manager, ok := s.engine.AIWorkflows.(ports.AIWorkflowAdminManager)
@@ -275,4 +272,12 @@ func validWorkflowIdentifier(value string) bool {
 func boundedText(value string, maximum int) bool {
 	length := len([]rune(strings.TrimSpace(value)))
 	return length > 0 && length <= maximum
+}
+
+func (s *Server) requirePlatformAIConfig(w http.ResponseWriter, r *http.Request) bool {
+	if s.platformActionAllowed(r) {
+		return true
+	}
+	problem(w, http.StatusForbidden, "模型、向量服务与智能体配置对全平台生效，只能由平台管理员或运维租户修改")
+	return false
 }

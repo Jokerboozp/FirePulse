@@ -17,7 +17,6 @@ import {
   fieldConfiguration,
   isSensitiveKey,
   modeLabels,
-  preflightQuery,
   usesPlatformIdentity,
   restoreEnrollDraft
 } from '../onboardingPlan'
@@ -90,23 +89,29 @@ async function saveDraft() {
   try {
     while (draftDirty && activeIdentity()) {
       draftDirty = false
-      const request = enrollRequest(draft, plan.value || { mode: '' })
-      request.device.tags = Object.fromEntries(
-        Object.entries(request.device.tags || {}).filter(([key]) => !isSensitiveKey(key))
-      )
-      const record = await api(`/api/v1/onboarding/drafts/${encodeURIComponent(serverDraftId.value)}`, {
-        method: 'PUT',
-        body: JSON.stringify({ revision: draftRevision.value, step: draftSteps[draft.step], productId: draft.productId, request })
-      })
-      draftRevision.value = record.revision
-      draftSavedAt.value = record.updatedAt
-      draftError.value = ''
-      persist()
+      const targetDraftId = serverDraftId.value
+      try {
+        const request = enrollRequest(draft, plan.value || { mode: '' })
+        request.device.tags = Object.fromEntries(
+          Object.entries(request.device.tags || {}).filter(([key]) => !isSensitiveKey(key))
+        )
+        const record = await api(`/api/v1/onboarding/drafts/${encodeURIComponent(targetDraftId)}`, {
+          method: 'PUT',
+          body: JSON.stringify({ revision: draftRevision.value, step: draftSteps[draft.step], productId: draft.productId, request })
+        })
+        if (serverDraftId.value !== targetDraftId || !activeIdentity()) continue
+        draftRevision.value = record.revision
+        draftSavedAt.value = record.updatedAt
+        draftError.value = ''
+        persist()
+      } catch (cause) {
+        if (serverDraftId.value !== targetDraftId) continue
+        draftDirty = false
+        draftError.value = cause.message || '草稿保存失败'
+        if (cause.status === 409) draftReady = false
+        break
+      }
     }
-  } catch (cause) {
-    draftDirty = false
-    draftError.value = cause.message || '草稿保存失败'
-    if (cause.status === 409) draftReady = false
   } finally {
     draftSaving.value = false
     draftWaiters.splice(0).forEach(resolve => resolve())
@@ -230,7 +235,8 @@ async function runPreflight() {
   preflightError.value = ''
   if (!draft.productId) return preflightLoader.cancel()
   try {
-    const result = await preflightLoader.run(signal => api(`/api/v1/onboarding/preflight?${preflightQuery(draft)}`, { signal }))
+    const query = new URLSearchParams({ productId: draft.productId })
+    const result = await preflightLoader.run(signal => api(`/api/v1/onboarding/preflight?${query}`, { signal }))
     if (!activeIdentity()) return
     preflight.value = result
     prepareConnection(result.plan)
@@ -267,7 +273,7 @@ function validate() {
     return '设备编号须为 1 至 128 位字母、数字、点、横线或下划线，且以字母或数字开头'
   const c = draft.connection
   if (mode.value === 'listener') {
-    if (!c.choice || c.choice === 'new') return '请选择模板已有的公共连接'
+    if (!c.choice) return '请选择模板已有的公共连接'
   }
   if (mode.value === 'dial' || mode.value === 'poll') {
     if (!c.host.trim()) return '请填写平台可以访问的设备 IP 或域名'
@@ -420,7 +426,15 @@ async function openDetail() {
   emit('detail', id)
 }
 function restart() {
+  clearTimeout(draftTimer)
+  preflightLoader.cancel()
   forget()
+  serverDraftId.value = createClientId()
+  draftRevision.value = 0
+  draftSavedAt.value = 0
+  draftError.value = ''
+  draftDirty = false
+  if (activeIdentity()) draftReady = true
   Object.assign(draft, fresh())
   credential.value = null
   status.value = null
@@ -500,7 +514,7 @@ onBeforeUnmount(() => {
       @click="reloadDraft"
       >重新加载服务器草稿</ui-button
     ><ui-button v-if="draftError && draftReady" size="small" @click="saveDraft">重试保存草稿</ui-button>
-    <ui-alert v-if="loadError" class="onboarding__alert" :title="loadError" type="error" :closable="false" show-icon />
+    <ui-alert v-if="loadError" class="onboarding__alert" :title="loadError" type="error" :closable="false" />
 
     <section v-if="draft.step === 0" class="onboarding__card" aria-labelledby="onboarding-step-template">
       <h3 id="onboarding-step-template" class="onboarding__title">这台设备使用哪个模板？</h3>
@@ -527,7 +541,7 @@ onBeforeUnmount(() => {
 
       <section v-if="checking || preflight || preflightError" class="onboarding__preflight" aria-live="polite">
         <p v-if="checking" class="onboarding__muted">正在检查接入条件…</p>
-        <ui-alert v-else-if="preflightError" :title="preflightError" type="warning" :closable="false" show-icon />
+        <ui-alert v-else-if="preflightError" :title="preflightError" type="warning" :closable="false" />
         <template v-else-if="preflight">
           <div class="onboarding__plan">
             <span>接入方式</span>
@@ -561,7 +575,7 @@ onBeforeUnmount(() => {
         <strong>{{ templateName }}</strong
         ><span>{{ modeLabels[mode] || '接入方式待确认' }}</span>
       </p>
-      <ui-alert v-if="!plan" title="接入条件未确认，请返回上一步重新选择设备模板。" type="warning" :closable="false" show-icon />
+      <ui-alert v-if="!plan" title="接入条件未确认，请返回上一步重新选择设备模板。" type="warning" :closable="false" />
 
       <div class="onboarding__grid">
         <ui-form-item label="设备名称" required
@@ -662,7 +676,7 @@ onBeforeUnmount(() => {
         <ui-button size="small" @click="draft.labels.push({ key: '', value: '' })">添加标签</ui-button>
       </details>
 
-      <ui-alert v-if="saveError" class="onboarding__alert" :title="saveError" type="error" :closable="false" show-icon />
+      <ui-alert v-if="saveError" class="onboarding__alert" :title="saveError" type="error" :closable="false" />
       <footer class="onboarding__actions">
         <ui-button :disabled="saving" @click="draft.step = 0">上一步</ui-button>
         <ui-button type="primary" :loading="saving" :disabled="!plan" @click="submit">保存并生成接入信息</ui-button>
@@ -986,9 +1000,6 @@ onBeforeUnmount(() => {
 }
 .onboarding__section-head h4 {
   flex: 1 1 auto;
-  margin: 0;
-}
-.onboarding__section-head .onboarding__muted {
   margin: 0;
 }
 .onboarding__options {

@@ -3,9 +3,6 @@ import { ref } from 'vue'
 import { api, notifyError } from '../api'
 import { UiMessage } from '../ui/feedback'
 
-const props = defineProps({
-  productId: { type: String, default: '' }
-})
 const emit = defineEmits(['saved', 'busy'])
 
 const file = ref(null)
@@ -30,9 +27,6 @@ async function submit() {
     const body = new FormData()
     body.append('package', file.value)
     body.append('publish', publish.value ? 'true' : 'false')
-    if (props.productId && publish.value) {
-      body.append('productId', props.productId)
-    }
     const result = await api('/api/v2/protocols/packages', { method: 'POST', body })
     UiMessage.success(`协议包 ${result.definition?.name || result.release?.protocolId} @ ${result.release?.version} 已上传并校验通过`)
     emit('saved', result)

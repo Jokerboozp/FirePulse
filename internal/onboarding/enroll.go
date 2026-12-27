@@ -146,7 +146,7 @@ func (s *Service) enroll(ctx context.Context, tenant string, q EnrollRequest, ex
 	} else if !errors.Is(err, model.ErrNotFound) {
 		return EnrollResult{}, err
 	}
-	b, result, err := s.planEnroll(ctx, tenant, q)
+	b, result, err := s.planEnrollWithCache(ctx, tenant, q, nil)
 	var e *EnrollError
 	if errors.As(err, &e) && e.Status == 409 {
 		// A concurrent identical request may have saved the template or
@@ -291,10 +291,6 @@ func (s *Service) newEnrollCache(ctx context.Context, tenant, productID string) 
 	cache.product = product
 	cache.plan = plan
 	return cache
-}
-
-func (s *Service) planEnroll(ctx context.Context, tenant string, q EnrollRequest) (model.OnboardingBundle, EnrollResult, error) {
-	return s.planEnrollWithCache(ctx, tenant, q, nil)
 }
 
 func (s *Service) planEnrollWithCache(ctx context.Context, tenant string, q EnrollRequest, cache *enrollCache) (model.OnboardingBundle, EnrollResult, error) {

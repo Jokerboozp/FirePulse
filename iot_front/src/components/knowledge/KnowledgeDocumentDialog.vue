@@ -23,7 +23,7 @@ const emit = defineEmits(['retry'])
 
 <template>
   <ui-dialog v-model="visible" title="知识文档详情与切片" width="min(900px, 96vw)">
-    <ui-alert v-if="detailError" :title="detailError" type="error" :closable="false" show-icon />
+    <ui-alert v-if="detailError" :title="detailError" type="error" :closable="false" />
     <div v-loading="detailLoading" class="knowledge-detail">
       <div v-if="selectedDocument" class="knowledge-detail-file">
         <FileText class="document-icon" />
@@ -103,7 +103,7 @@ const emit = defineEmits(['retry'])
             </div>
           </details>
         </div>
-        <ui-empty v-else description="索引中没有可查看的切片" :image-size="56" />
+        <ui-empty v-else description="索引中没有可查看的切片" />
       </section>
     </div>
     <template #footer

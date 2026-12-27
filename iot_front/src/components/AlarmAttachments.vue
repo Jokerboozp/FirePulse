@@ -16,7 +16,6 @@ const input = ref(null),
 const attachments = computed(() => props.alarm.attachments || [])
 const editable = computed(() => props.alarm.status !== 'CLOSED')
 const base = computed(() => `/api/v1/alarms/${encodeURIComponent(props.alarm.alarmId)}/attachments`)
-const size = bytes => formatBytes(bytes)
 
 async function upload(event) {
   const file = event.target.files?.[0]
@@ -79,7 +78,7 @@ function remove(att) {
 </script>
 
 <template>
-  <ui-card shadow="never" class="top-gap">
+  <ui-card class="top-gap">
     <template #header>
       <div class="card-header">
         <strong>现场附件</strong>
@@ -108,7 +107,7 @@ function remove(att) {
         </template>
       </div>
     </template>
-    <ui-empty v-if="!attachments.length" description="暂无附件（支持 PNG、JPEG、PDF、MP4，单个不超过 20 MiB）" :image-size="48" />
+    <ui-empty v-if="!attachments.length" description="暂无附件（支持 PNG、JPEG、PDF、MP4，单个不超过 20 MiB）" />
     <ul v-else class="attachment-list">
       <li v-for="att in attachments" :key="att.id">
         <FileText class="attachment-icon" />
@@ -117,7 +116,7 @@ function remove(att) {
             {{ att.name }}
           </button>
           <span v-else class="attachment-name">{{ att.name }}</span>
-          <small>{{ size(att.size) }} · {{ att.uploadedBy }} · {{ formatTime(att.uploadedAt) }}</small>
+          <small>{{ formatBytes(att.size) }} · {{ att.uploadedBy }} · {{ formatTime(att.uploadedAt) }}</small>
         </div>
         <ui-button size="small" plain type="primary" title="下载" @click="save(att)"><Download />下载</ui-button>
         <ui-button

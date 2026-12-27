@@ -17,7 +17,7 @@ type Protocol interface {
 ```
 
 可选扩展接口：
-- `IngressHandler`：`Ingress(buf []byte, ctx Context) (Frame, error)` — 用于 TCP/UDP 拆帧、心跳应答与设备标识提取。
+- `IngressHandler`：`Ingress(buf []byte, ctx Context) (Frame, error)` — 用于 TCP/UDP 拆帧、心跳应答与设备标识提取。产品监听配置 `frameMaxBytes` 为单帧字节上限（1–65536，0 或省略使用 65536）。TCP 按帧取数据，超限仍未成帧则断开；UDP 丢弃超限数据报。
 - `CommandEncoder`：`Encode(cmd Command, ctx Context) (Frame, error)` — 用于下行指令编码。
 - `OperationSampler`：`OperationSamples() []OperationSample` — 为 `ingress`/`encode` 提供上传期自动验证样例。
 

@@ -16,7 +16,6 @@ import (
 	"iot-platform/internal/parser"
 	"iot-platform/internal/ports"
 	"iot-platform/internal/protocolworker"
-	"iot-platform/internal/ratelimit"
 )
 
 type credentialOutageRepository struct{ ports.Repository }
@@ -28,10 +27,10 @@ func (credentialOutageRepository) GetManagedDeviceByAccessKey(context.Context, s
 // Only a missing or mismatched credential is an authentication failure; a
 // repository failure must let the caller answer "retry later".
 func TestAuthenticateSeparatesOutageFromInvalidCredential(t *testing.T) {
-	if _, err := New(credentialOutageRepository{memory.NewRepository()}, nil, "", nil).Authenticate(context.Background(), "dk_1", "secret"); !errors.Is(err, ErrUnavailable) || errors.Is(err, ErrAuth) {
+	if _, err := New(credentialOutageRepository{memory.NewRepository()}, nil).Authenticate(context.Background(), "dk_1", "secret"); !errors.Is(err, ErrUnavailable) || errors.Is(err, ErrAuth) {
 		t.Fatalf("outage must be ErrUnavailable, got %v", err)
 	}
-	if _, err := New(memory.NewRepository(), nil, "", nil).Authenticate(context.Background(), "dk_missing", "secret"); !errors.Is(err, ErrAuth) {
+	if _, err := New(memory.NewRepository(), nil).Authenticate(context.Background(), "dk_missing", "secret"); !errors.Is(err, ErrAuth) {
 		t.Fatalf("unknown key must be ErrAuth, got %v", err)
 	}
 }
@@ -40,9 +39,9 @@ func TestAuthenticateSeparatesOutageFromInvalidCredential(t *testing.T) {
 // rejecting every device beyond the limit for a minute. The clock is frozen
 // so the fill cannot straddle a window boundary.
 func TestRateTableReleasesEndedWindows(t *testing.T) {
-	s := New(memory.NewRepository(), nil, "", nil)
+	s := New(memory.NewRepository(), nil)
 	now := time.Unix(1000, 0)
-	s.Limiter.(*ratelimit.Local).Now = func() time.Time { return now }
+	s.Limiter.Now = func() time.Time { return now }
 	for i := 0; i < 100000; i++ {
 		if !s.Allow(fmt.Sprintf("tenant\x00device-%d", i)) {
 			t.Fatalf("device %d rejected before the table was full", i)
@@ -139,7 +138,7 @@ func enrollFixture(t *testing.T) (*Service, *memory.Repository) {
 	if err := repo.SaveProduct(context.Background(), model.Product{TenantID: "tenant", ID: "product", Name: "温度", Status: "ENABLED", ProtocolPackageID: StandardPackageID, Transport: "HTTP"}); err != nil {
 		t.Fatal(err)
 	}
-	return New(repo, parser.NewPlatformRegistry(t.TempDir()), t.TempDir(), []string{"127.0.0.0/8"}), repo
+	return New(repo, []string{"127.0.0.0/8"}), repo
 }
 
 func enrollRequest(id string) EnrollRequest {
@@ -533,7 +532,7 @@ func TestStandardEnvelopeAndIdempotency(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		m, err := s.Parsers.Parse(raw)
+		m, err := parser.NewPlatformRegistry(t.TempDir()).Parse(raw)
 		if err != nil || m.RawMessageID != raw.MessageID {
 			t.Fatalf("%s: %v", kind, err)
 		}
@@ -563,7 +562,7 @@ func operationService(t *testing.T) *Service {
 	if e := r.SaveManagedDevice(ctx, model.ManagedDevice{TenantID: "t", ID: "d", ProductID: "p", Status: "ENABLED", AccessKey: "old", SecretHash: Hash("secret"), Connector: "MQTT"}); e != nil {
 		t.Fatal(e)
 	}
-	return New(r, nil, "", nil)
+	return New(r, nil)
 }
 func TestCommandConcurrencyAndEarlyReply(t *testing.T) {
 	s := operationService(t)

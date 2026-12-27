@@ -279,6 +279,9 @@ func DecodeRuleDraft(content string) (model.AlarmRule, error) {
 	if err := json.Unmarshal([]byte(ExtractJSON(content)), &raw); err != nil {
 		return model.AlarmRule{}, err
 	}
+	if raw == nil {
+		return model.AlarmRule{}, fmt.Errorf("decode rule draft: expected json object")
+	}
 	raw["alarmType"] = normalizeAlarmType(stringValue(raw["alarmType"]))
 	raw["level"] = strings.ToUpper(stringValue(raw["level"]))
 	match := strings.ToLower(stringValue(raw["match"]))

@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"iot-platform/internal/auth"
+	"iot-platform/internal/logctx"
 	"iot-platform/internal/model"
 )
 
@@ -107,11 +108,13 @@ func write(w http.ResponseWriter, status int, v any) {
 // storage and dependency errors can carry hosts, SQL or credentials. The
 // reference in the response matches the logged error.
 func (s *Server) internalError(w http.ResponseWriter, r *http.Request, err error) {
-	reference := requestIDFrom(r.Context())
+	reference := logctx.RequestID(r.Context())
 	if reference == "" {
 		reference = randomHex(6)
 	}
-	s.log.ErrorContext(r.Context(), "request failed", "reference", reference, "method", r.Method, "path", r.URL.Path, "error", err)
+	if s.log != nil {
+		s.log.ErrorContext(r.Context(), "request failed", "reference", reference, "method", r.Method, "path", r.URL.Path, "error", err)
+	}
 	write(w, http.StatusInternalServerError, map[string]any{"type": "about:blank", "title": http.StatusText(http.StatusInternalServerError), "status": http.StatusInternalServerError, "detail": "服务内部错误，请稍后重试；如持续出现请提供编号 " + reference + " 联系管理员", "traceId": reference})
 }
 
@@ -187,7 +190,7 @@ func (s *Server) failure(w http.ResponseWriter, r *http.Request, err error, deta
 	if err == nil {
 		err = errors.New(detail)
 	}
-	reference := requestIDFrom(r.Context())
+	reference := logctx.RequestID(r.Context())
 	if reference == "" {
 		reference = randomHex(6)
 	}

@@ -76,5 +76,3 @@ func valueOr(value, fallback string) string {
 	}
 	return fallback
 }
-
-var _ ports.AIPluginRegistry = (*ProviderRegistry)(nil)

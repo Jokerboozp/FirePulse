@@ -7,10 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"iot-platform/internal/aiprompt"
-	"iot-platform/internal/aiworkflow"
-	"iot-platform/internal/devicescope"
-	"iot-platform/internal/sites"
 	"log/slog"
 	"mime/multipart"
 	"net/http"
@@ -27,19 +23,22 @@ import (
 	"iot-platform/internal/adapters/knowledge"
 	"iot-platform/internal/adapters/local"
 	"iot-platform/internal/adapters/memory"
+	"iot-platform/internal/aiprompt"
+	"iot-platform/internal/aiworkflow"
 	"iot-platform/internal/auth"
 	"iot-platform/internal/config"
 	"iot-platform/internal/core"
+	"iot-platform/internal/devicescope"
 	"iot-platform/internal/metrics"
 	"iot-platform/internal/model"
 	"iot-platform/internal/parser"
 	"iot-platform/internal/ports"
+	"iot-platform/internal/sites"
 )
 
 type providerConfigTestRuntime struct {
-	mu      sync.Mutex
-	config  ports.AIPluginConfig
-	updates []ports.AIPluginConfig
+	mu     sync.Mutex
+	config ports.AIPluginConfig
 }
 
 func (r *providerConfigTestRuntime) Chat(context.Context, string, string) (string, error) {
@@ -55,7 +54,6 @@ func (r *providerConfigTestRuntime) Configure(_ context.Context, config ports.AI
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.config = config
-	r.updates = append(r.updates, config)
 	return nil
 }
 func (r *providerConfigTestRuntime) ProviderInfo() ports.AIPluginInfo {
@@ -90,8 +88,8 @@ func TestAIProviderConfigSwitchesRuntimeAndRedactsKey(t *testing.T) {
 	workflow := &providerConfigTestWorkflow{}
 	engine := core.New(devicescope.Wrap(repo), archive, local.NewBus(), local.NewRealtime(), parser.NewRegistry(parser.JSONParser{}), slog.New(slog.NewTextHandler(io.Discard, nil)))
 	engine.AI = runtime
-	engine.AIPlugins = aiadapter.NewProviderRegistry()
 	api := New(config.Config{DevMode: true}, engine, metrics.New(), slog.New(slog.NewTextHandler(io.Discard, nil)))
+	api.AIPlugins = aiadapter.NewProviderRegistry()
 	api.SetAIProviderRuntime(runtime)
 	api.SetAIProviderStore(repo)
 	api.SetAIWorkflowProvider(workflow)
@@ -102,7 +100,7 @@ func TestAIProviderConfigSwitchesRuntimeAndRedactsKey(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	viewerToken, err := api.auth.Issue("viewer", "tenant-a", "viewer", nil, time.Hour)
+	viewerToken, err := api.auth.IssueWithACL("viewer", "tenant-a", "viewer", nil, nil, time.Hour)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -166,8 +164,8 @@ func TestAIProviderConfigSavesWithoutSuccessfulConnectionTest(t *testing.T) {
 	}
 	engine := core.New(devicescope.Wrap(repo), archive, local.NewBus(), local.NewRealtime(), parser.NewRegistry(parser.JSONParser{}), slog.New(slog.NewTextHandler(io.Discard, nil)))
 	engine.AI = runtime
-	engine.AIPlugins = registry
 	api := New(config.Config{DevMode: true}, engine, metrics.New(), slog.New(slog.NewTextHandler(io.Discard, nil)))
+	api.AIPlugins = registry
 	api.SetAIProviderRuntime(runtime)
 	api.SetAIProviderStore(repo)
 	api.SetAIWorkflowProvider(&providerConfigTestWorkflow{})
@@ -223,9 +221,9 @@ func TestAIProviderTestDoesNotApplyAndReusesActiveKey(t *testing.T) {
 	runtime := &providerConfigTestRuntime{config: active}
 	engine := core.New(devicescope.Wrap(repo), archive, local.NewBus(), local.NewRealtime(), parser.NewRegistry(parser.JSONParser{}), slog.New(slog.NewTextHandler(io.Discard, nil)))
 	engine.AI = runtime
-	engine.AIPlugins = aiadapter.NewProviderRegistry()
 	// A newly supplied endpoint must work without an address allowlist.
 	api := New(config.Config{DevMode: true}, engine, metrics.New(), slog.New(slog.NewTextHandler(io.Discard, nil)))
+	api.AIPlugins = aiadapter.NewProviderRegistry()
 	api.SetAIProviderRuntime(runtime)
 	server := newTestHTTPServer(api)
 	defer server.Close()
@@ -250,7 +248,7 @@ func TestAIProviderTestDoesNotApplyAndReusesActiveKey(t *testing.T) {
 			"provider": "deepseek", "baseUrl": invalidURL, "model": "active-model",
 		}, http.StatusUnprocessableEntity)
 	}
-	viewerToken, err := api.auth.Issue("viewer", "tenant-a", "viewer", nil, time.Hour)
+	viewerToken, err := api.auth.IssueWithACL("viewer", "tenant-a", "viewer", nil, nil, time.Hour)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -373,7 +371,7 @@ func TestAIAnalysisProgressCanBeLoadedWithoutJobID(t *testing.T) {
 	server := newTestHTTPServer(api)
 	defer server.Close()
 	defer close(release)
-	viewerToken, err := api.auth.Issue("viewer", "tenant-a", "viewer", nil, time.Hour)
+	viewerToken, err := api.auth.IssueWithACL("viewer", "tenant-a", "viewer", nil, nil, time.Hour)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -550,7 +548,7 @@ func TestHealthInspectionJobCanBeLoadedWithoutJobID(t *testing.T) {
 	server := newTestHTTPServer(api)
 	defer server.Close()
 	defer releaseJob()
-	token, err := api.auth.Issue("viewer", "tenant-a", "viewer", nil, time.Hour)
+	token, err := api.auth.IssueWithACL("viewer", "tenant-a", "viewer", nil, nil, time.Hour)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -599,7 +597,7 @@ func TestHealthInspectionJobIsSharedAcrossServerInstances(t *testing.T) {
 	firstServer, secondServer := newTestHTTPServer(first), newTestHTTPServer(second)
 	defer firstServer.Close()
 	defer secondServer.Close()
-	token, err := first.auth.Issue("viewer", "tenant-a", "viewer", nil, time.Hour)
+	token, err := first.auth.IssueWithACL("viewer", "tenant-a", "viewer", nil, nil, time.Hour)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -633,7 +631,7 @@ func TestHealthInspectionStaleRunningJobIsMarkedInterrupted(t *testing.T) {
 	api := New(config.Config{DevMode: true}, engine, metrics.New(), slog.New(slog.NewTextHandler(io.Discard, nil)))
 	server := newTestHTTPServer(api)
 	defer server.Close()
-	token, err := api.auth.Issue("viewer", "tenant-a", "viewer", nil, time.Hour)
+	token, err := api.auth.IssueWithACL("viewer", "tenant-a", "viewer", nil, nil, time.Hour)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -685,8 +683,6 @@ func TestHealthInspectionStaleRunningJobIsMarkedInterrupted(t *testing.T) {
 
 const testAnalysisAnswer = `{"summary":"研判完成","possibleReasons":["现场存在烟雾"],"suggestions":["核实现场"],"riskLevel":"HIGH","confidence":0.9}`
 
-// installEndpointWorkflows answers every business workflow through the runtime
-// fake: rule drafts and protocol drafts reuse protocolEndpointAI's content.
 func installEndpointWorkflows(engine *core.Engine) *localWorkflows {
 	workflows := &localWorkflows{Answer: func(req ports.AIWorkflowRequest) (string, error) {
 		switch req.WorkflowID {
@@ -850,11 +846,11 @@ func TestWorkflowAPIAndTenantScopedConversation(t *testing.T) {
 	api := New(cfg, engine, registry, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	server := httptest.NewServer(api.Handler())
 	defer server.Close()
-	token, err := api.auth.Issue("alice", "tenant-a", "viewer", nil, time.Hour)
+	token, err := api.auth.IssueWithACL("alice", "tenant-a", "viewer", nil, nil, time.Hour)
 	if err != nil {
 		t.Fatal(err)
 	}
-	operatorToken, err := api.auth.Issue("operator", "tenant-a", "operator", nil, time.Hour)
+	operatorToken, err := api.auth.IssueWithACL("operator", "tenant-a", "operator", nil, nil, time.Hour)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1038,15 +1034,15 @@ func TestKnowledgeUploadAndTenantScopedList(t *testing.T) {
 	server := httptest.NewServer(api.Handler())
 	defer server.Close()
 
-	operatorToken, err := api.auth.Issue("operator", "tenant-a", "operator", nil, time.Hour)
+	operatorToken, err := api.auth.IssueWithACL("operator", "tenant-a", "operator", nil, nil, time.Hour)
 	if err != nil {
 		t.Fatal(err)
 	}
-	viewerToken, err := api.auth.Issue("viewer", "tenant-a", "viewer", nil, time.Hour)
+	viewerToken, err := api.auth.IssueWithACL("viewer", "tenant-a", "viewer", nil, nil, time.Hour)
 	if err != nil {
 		t.Fatal(err)
 	}
-	otherTenantToken, err := api.auth.Issue("viewer", "tenant-b", "viewer", nil, time.Hour)
+	otherTenantToken, err := api.auth.IssueWithACL("viewer", "tenant-b", "viewer", nil, nil, time.Hour)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1344,8 +1340,8 @@ func TestAIProviderTestOnlyReusesStoredKeyForSameAddress(t *testing.T) {
 	}
 	engine := core.New(devicescope.Wrap(repo), archive, local.NewBus(), local.NewRealtime(), parser.NewRegistry(parser.JSONParser{}), slog.New(slog.NewTextHandler(io.Discard, nil)))
 	engine.AI = runtime
-	engine.AIPlugins = registry
 	api := New(config.Config{DevMode: true}, engine, metrics.New(), slog.New(slog.NewTextHandler(io.Discard, nil)))
+	api.AIPlugins = registry
 	api.SetAIProviderRuntime(runtime)
 	api.SetAIProviderStore(repo)
 	api.SetAIWorkflowProvider(&providerConfigTestWorkflow{})
@@ -1591,30 +1587,20 @@ func TestAIQuotaLimitsRunsAndDailyTokens(t *testing.T) {
 const localTestMCPSecret = "test-runtime-secret-for-unit-tests-0123456789"
 
 type localWorkflows struct {
-	mu      sync.Mutex
-	reqs    []ports.AIWorkflowRequest
-	Answer  func(ports.AIWorkflowRequest) (string, error)
-	Plugins []ports.AIWorkflowPlugin
-	Model   string
-	Version string
+	mu     sync.Mutex
+	reqs   []ports.AIWorkflowRequest
+	Answer func(ports.AIWorkflowRequest) (string, error)
 }
 
 func (w *localWorkflows) ListWorkflows(context.Context) ([]ports.AIWorkflowPlugin, error) {
-	return append([]ports.AIWorkflowPlugin(nil), w.Plugins...), nil
+	return nil, nil
 }
 
 func (w *localWorkflows) StreamChat(ctx context.Context, req ports.AIWorkflowRequest, emit func(ports.AIWorkflowEvent) error) (ports.AIWorkflowResult, error) {
 	w.mu.Lock()
 	w.reqs = append(w.reqs, req)
 	w.mu.Unlock()
-	modelName := w.Model
-	if modelName == "" {
-		modelName = "aitest-model"
-	}
-	ver := w.Version
-	if ver == "" {
-		ver = "1.0.0"
-	}
+	const modelName, ver = "aitest-model", "1.0.0"
 	ans := "{}"
 	if w.Answer != nil {
 		var err error
@@ -1651,10 +1637,6 @@ func localAITokens() *auth.Manager { return auth.New(localTestMCPSecret) }
 
 func localAIContext(ctx context.Context) context.Context {
 	return ports.WithAIRunIdentity(ctx, ports.AIRunIdentity{TenantID: "t1", Username: "aitest", Scopes: auth.MCPToolScopes()})
-}
-
-func localAIClaims(req ports.AIWorkflowRequest) (auth.Claims, error) {
-	return localAITokens().Parse(req.MCPToken)
 }
 
 func TestScheduledInspectionConfiguredTenants(t *testing.T) {

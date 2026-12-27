@@ -1,9 +1,18 @@
 package httpapi
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
+	"log/slog"
+	"mime/multipart"
+	"net/http"
+	"strings"
+	"testing"
+	"time"
+
 	"iot-platform/internal/adapters/knowledge"
 	"iot-platform/internal/adapters/local"
 	"iot-platform/internal/adapters/memory"
@@ -11,12 +20,9 @@ import (
 	"iot-platform/internal/core"
 	"iot-platform/internal/devicescope"
 	"iot-platform/internal/metrics"
+	"iot-platform/internal/model"
 	"iot-platform/internal/parser"
 	"iot-platform/internal/ports"
-	"log/slog"
-	"strings"
-	"testing"
-	"time"
 )
 
 type embeddingConfigTestRuntime struct {
@@ -49,7 +55,7 @@ func TestEmbeddingConfigurationPermissionsSecretsAndIndependentTest(t *testing.T
 	if err != nil {
 		t.Fatal(err)
 	}
-	viewer, err := api.auth.Issue("viewer", "tenant-a", "viewer", nil, time.Hour)
+	viewer, err := api.auth.IssueWithACL("viewer", "tenant-a", "viewer", nil, nil, time.Hour)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -112,5 +118,121 @@ func TestEmbeddingConfigurationPermissionsSecretsAndIndependentTest(t *testing.T
 	}
 	if routeMenu("/api/v1/ai/embedding-config") != "aiProviders" || routeMenu("/api/v1/ai/embedding-test") != "aiProviders" {
 		t.Fatal("embedding settings escaped model-management permission scope")
+	}
+}
+
+type toggleFailKB struct {
+	*knowledge.Local
+	indexErr  error
+	searchErr error
+}
+
+func (k *toggleFailKB) IndexKnowledge(ctx context.Context, input ports.KnowledgeIndexInput) error {
+	if k.indexErr != nil {
+		return k.indexErr
+	}
+	return k.Local.IndexKnowledge(ctx, input)
+}
+
+func (k *toggleFailKB) SearchKnowledge(ctx context.Context, query ports.KnowledgeSearchRequest) ([]ports.KnowledgeHit, error) {
+	if k.searchErr != nil {
+		return nil, k.searchErr
+	}
+	return k.Local.SearchKnowledge(ctx, query)
+}
+
+type toggleFailArchive struct {
+	ports.Archive
+	putErr error
+}
+
+func (a *toggleFailArchive) PutObject(ctx context.Context, bucket, key string, r io.Reader, size int64, contentType string) (string, error) {
+	if a.putErr != nil {
+		return "", a.putErr
+	}
+	return a.Archive.PutObject(ctx, bucket, key, r, size, contentType)
+}
+
+func TestKnowledgeNilLoggerAndSeedIndexFailureRecovery(t *testing.T) {
+	repo := memory.NewRepository()
+	baseArchive, err := local.NewArchive(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	archive := &toggleFailArchive{Archive: baseArchive}
+	kb := &toggleFailKB{Local: knowledge.NewLocal()}
+	engine := &core.Engine{Repo: devicescope.Wrap(repo), Archive: archive, KB: kb, Clock: ports.RealClock{}, Bus: local.NewBus(), Realtime: local.NewRealtime()}
+	// Explicitly pass nil logger to verify error paths never panic.
+	api := New(config.Config{DevMode: true, AdminUser: "admin", AdminTenants: []string{"tenant-a"}, JWTSecret: "knowledge-nil-logger-test-secret-012345"}, engine, metrics.New(), nil)
+	server := newTestHTTPServer(api)
+	defer server.Close()
+	admin, err := api.auth.IssueWithVersion("admin", "tenant-a", "admin", api.adminSessionVersion(), time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Search failure with nil logger returns 502 instead of panicking.
+	kb.searchErr = errors.New("vector backend down")
+	requestJSON(t, server.Client(), "POST", server.URL+"/api/v1/ai/workflows/alarm-handler/knowledge-binding/test", admin, map[string]any{"question": "烟感报警怎么排查", "topK": 3, "minScore": 0.1}, 502)
+	kb.searchErr = nil
+
+	// 2. Upload & seed archive PutObject failures with nil logger return 502 instead of panicking.
+	archive.putErr = errors.New("disk full")
+	var body bytes.Buffer
+	mw := multipart.NewWriter(&body)
+	fw, _ := mw.CreateFormFile("file", "sop.md")
+	_, _ = fw.Write([]byte("# SOP\n检查烟感"))
+	_ = mw.WriteField("workflowId", model.AlarmAnalysisWorkflowID)
+	_ = mw.Close()
+	req, _ := http.NewRequest("POST", server.URL+"/api/v1/knowledge/documents", &body)
+	req.Header.Set("Authorization", "Bearer "+admin)
+	req.Header.Set("Content-Type", mw.FormDataContentType())
+	resp, err := server.Client().Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != 502 {
+		t.Fatalf("upload archive error status=%d, want 502", resp.StatusCode)
+	}
+	requestJSON(t, server.Client(), "POST", server.URL+"/api/v1/knowledge/seeds/fire-safety", admin, map[string]any{"workflowId": model.AlarmAnalysisWorkflowID}, 502)
+	archive.putErr = nil
+
+	// 3. Seed sync indexing failure marks docs INDEX_FAILED (not UPLOADED), returns 502, and retries cleanly.
+	kb.indexErr = errors.New("index write failed")
+	requestJSON(t, server.Client(), "POST", server.URL+"/api/v1/knowledge/seeds/fire-safety", admin, map[string]any{"workflowId": model.AlarmAnalysisWorkflowID}, 502)
+	docs, err := repo.ListKnowledgeDocs(context.Background(), "tenant-a")
+	if err != nil || len(docs) == 0 {
+		t.Fatalf("expected failed seed docs to be recorded: len=%d err=%v", len(docs), err)
+	}
+	for _, doc := range docs {
+		if doc.Status != "INDEX_FAILED" || doc.Metadata["indexError"] != kb.indexErr.Error() {
+			t.Fatalf("seed doc stuck in status=%q metadata=%v", doc.Status, doc.Metadata)
+		}
+	}
+	// Older versions left these seeds in UPLOADED on synchronous indexing failure.
+	docs[0].Status = "UPLOADED"
+	if err := repo.SaveKnowledgeDoc(context.Background(), docs[0]); err != nil {
+		t.Fatal(err)
+	}
+	// Once indexing recovers, re-seeding re-indexes the failed docs without creating duplicates.
+	kb.indexErr = nil
+	res := requestJSON(t, server.Client(), "POST", server.URL+"/api/v1/knowledge/seeds/fire-safety", admin, map[string]any{"workflowId": model.AlarmAnalysisWorkflowID}, 200)
+	if int(res["created"].(float64)) != len(docs) || int(res["skipped"].(float64)) != 0 {
+		t.Fatalf("unexpected retry seed response: %+v", res)
+	}
+	docsAfter, err := repo.ListKnowledgeDocs(context.Background(), "tenant-a")
+	if err != nil || len(docsAfter) != len(docs) {
+		t.Fatalf("re-seed duplicated docs: before=%d after=%d err=%v", len(docs), len(docsAfter), err)
+	}
+	for _, doc := range docsAfter {
+		if doc.Status != "INDEXED" {
+			t.Fatalf("expected INDEXED after retry, got %q", doc.Status)
+		}
+	}
+	// Subsequent call is idempotent and skips all indexed seeds.
+	res2 := requestJSON(t, server.Client(), "POST", server.URL+"/api/v1/knowledge/seeds/fire-safety", admin, map[string]any{"workflowId": model.AlarmAnalysisWorkflowID}, 200)
+	if int(res2["created"].(float64)) != 0 || int(res2["skipped"].(float64)) != len(docs) {
+		t.Fatalf("unexpected idempotent seed response: %+v", res2)
 	}
 }

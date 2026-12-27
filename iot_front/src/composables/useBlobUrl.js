@@ -10,8 +10,10 @@ export function useBlobUrl(loadingRef = ref(false)) {
   const url = ref('')
   const loader = useListLoader(loadingRef)
   let currentKey = ''
+  let loadSeq = 0
 
   function release() {
+    loadSeq++
     loader.cancel()
     if (url.value) URL.revokeObjectURL(url.value)
     url.value = ''
@@ -22,13 +24,15 @@ export function useBlobUrl(loadingRef = ref(false)) {
     if (key && key === currentKey && url.value) return true
     release()
     if (!path) return false
+    const seq = ++loadSeq
     currentKey = key
     try {
       const blob = await loader.run(signal => apiBlob(path, { signal }))
+      if (seq !== loadSeq) return false
       url.value = URL.createObjectURL(blob)
       return true
     } catch (err) {
-      currentKey = ''
+      if (seq === loadSeq) currentKey = ''
       if (isAbort(err)) return false
       throw err
     }

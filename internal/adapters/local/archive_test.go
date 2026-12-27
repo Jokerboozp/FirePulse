@@ -2,6 +2,7 @@ package local
 
 import (
 	"context"
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
@@ -62,5 +63,38 @@ func TestArchiveRoundTripAndKeysStayInsideBuckets(t *testing.T) {
 	}
 	if b, _ := os.ReadFile(secret); string(b) != "outside" {
 		t.Fatal("file outside the archive changed")
+	}
+}
+
+type failingReader struct {
+	data []byte
+	err  error
+}
+
+func (f *failingReader) Read(p []byte) (int, error) {
+	if len(f.data) > 0 {
+		n := copy(p, f.data)
+		f.data = f.data[n:]
+		return n, nil
+	}
+	return 0, f.err
+}
+
+func TestPutObjectFailureReturnsEmptyURLAndCleansUp(t *testing.T) {
+	ctx := context.Background()
+	a, err := NewArchive(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantErr := errors.New("read failed")
+	url, err := a.PutObject(ctx, "files", "doc/partial.txt", &failingReader{data: []byte("part"), err: wantErr}, 4, "text/plain")
+	if !errors.Is(err, wantErr) {
+		t.Fatalf("got err=%v want %v", err, wantErr)
+	}
+	if url != "" {
+		t.Fatalf("expected empty URL on failure, got %q", url)
+	}
+	if _, err := a.GetObject(ctx, "files", "doc/partial.txt"); !os.IsNotExist(err) {
+		t.Fatalf("expected partial object removed, got err=%v", err)
 	}
 }

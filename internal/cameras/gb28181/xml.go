@@ -66,7 +66,9 @@ func DecodeMANSCDP(data []byte) (MANSCDPEnvelope, error) {
 		return MANSCDPEnvelope{}, err
 	}
 	env.CmdType = strings.TrimSpace(env.CmdType)
+	env.SN = strings.TrimSpace(env.SN)
 	env.DeviceID = strings.TrimSpace(env.DeviceID)
+	env.Status = strings.TrimSpace(env.Status)
 	for i := range env.DeviceList {
 		env.DeviceList[i].DeviceID = strings.TrimSpace(env.DeviceList[i].DeviceID)
 		env.DeviceList[i].Name = strings.TrimSpace(env.DeviceList[i].Name)
@@ -205,9 +207,9 @@ func FormatSSRC(sipDomain string, seq uint32) string {
 	} else if len(digits) >= 5 {
 		part = string(digits[len(digits)-5:])
 	}
-	n := seq % 9999
-	if n == 0 {
-		n = 1
+	var n uint32 = 1
+	if seq > 0 {
+		n = (seq-1)%9999 + 1
 	}
 	return fmt.Sprintf("0%s%04d", part, n)
 }

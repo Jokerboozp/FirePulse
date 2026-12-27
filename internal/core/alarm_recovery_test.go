@@ -215,7 +215,7 @@ func TestDirectAutoRecoveryBeyond100Boundary(t *testing.T) {
 	clearD1 := model.StandardMessage{
 		MessageID: "clear-d1", RawMessageID: "raw-clear-d1", TenantID: "t", ProductID: "p", DeviceID: "d1",
 		MessageType: model.PropertyReport, Timestamp: 4000,
-		Properties: map[string]any{"fireAlarm": false, "smoke": false},
+		Properties: map[string]any{"fireAlarm": false, "smoke": false, "fault": true},
 	}
 	if err := e.handleStandard(ctx, mustJSON(clearD1)); err != nil {
 		t.Fatal(err)
@@ -573,8 +573,8 @@ func TestOfflineAlarmLoopAndActiveAlarmPreservation(t *testing.T) {
 		t.Fatal(err)
 	}
 	fireState, err := repo.GetDeviceState(ctx, "t", "d-fire")
-	if err != nil || fireState.BusinessStatus != "ALARM" || fireState.DataStatus != "SILENT" {
-		t.Fatalf("active fire alarm masked by offline scan: %+v err=%v", fireState, err)
+	if err != nil || fireState.BusinessStatus != "ALARM" || fireState.DataStatus != "SILENT" || fireState.OfflineCheckAt() != 0 {
+		t.Fatalf("silent fire alarm must stay ALARM without blocking other due devices: %+v err=%v", fireState, err)
 	}
 }
 
@@ -706,14 +706,24 @@ func TestUpsertAlarmUpdatesTriggerIDAndDeduplicatesRedelivery(t *testing.T) {
 
 type failOneOfflineAlarmRepo struct {
 	*memory.Repository
-	failDevice string
+	failDevice  string
+	alarmFailed bool
 }
 
 func (r *failOneOfflineAlarmRepo) UpsertAlarm(ctx context.Context, a model.Alarm) (model.Alarm, bool, error) {
 	if a.DeviceID == r.failDevice {
+		r.alarmFailed = true
 		return a, false, errors.New("simulated offline alarm failure")
 	}
 	return r.Repository.UpsertAlarm(ctx, a)
+}
+
+// A storage outage can outlast the alarm write. Its retry must already be durable.
+func (r *failOneOfflineAlarmRepo) UpsertDeviceStateIf(ctx context.Context, state model.DeviceState) (bool, error) {
+	if r.alarmFailed && state.DeviceID == r.failDevice {
+		return false, errors.New("storage still unavailable")
+	}
+	return r.Repository.UpsertDeviceStateIf(ctx, state)
 }
 
 func TestScanOfflineContinuesAfterSingleAlarmFailureAndSupportsCustomProtocol(t *testing.T) {
@@ -756,6 +766,18 @@ func TestScanOfflineContinuesAfterSingleAlarmFailureAndSupportsCustomProtocol(t 
 	}
 	if alarms, err := base.ListAlarms(ctx, ports.AlarmFilter{TenantID: "t", DeviceID: "dev-ok", RuleID: OfflineTimeoutRuleID}); err != nil || len(alarms) != 1 {
 		t.Fatalf("dev-ok must still get offline alarm, got %+v err=%v", alarms, err)
+	}
+
+	repo.alarmFailed, repo.failDevice = false, ""
+	clk.now = clk.now.Add(31 * time.Second)
+	if err := e.ScanOffline(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if alarms, err := base.ListAlarms(ctx, ports.AlarmFilter{TenantID: "t", DeviceID: "dev-fail", RuleID: OfflineTimeoutRuleID}); err != nil || len(alarms) != 1 {
+		t.Fatalf("missing retried alarm: %v, %v", alarms, err)
+	}
+	if st, err := base.GetDeviceState(ctx, "t", "dev-fail"); err != nil || st.OfflineCheckAt() != 0 {
+		t.Fatalf("recovered storage must clear retry: %+v, %v", st, err)
 	}
 
 	// Custom Go SDK protocol parser can report STATE_CHANGE connectionStatus and COMMAND_REPLY.

@@ -1,6 +1,7 @@
 <script setup>
-import { computed, onMounted, onUnmounted, ref } from 'vue'
-import { api, formatTime } from '../api'
+import { computed, onMounted, ref } from 'vue'
+import { api, formatTime, isAbort } from '../api'
+import { useListLoader } from '../composables/useListLoader'
 import { formatCount } from '../format'
 
 const statusLabels = { SUCCEEDED: '成功', FAILED: '失败', STOPPED: '已停止', TIMEOUT: '超时' }
@@ -18,10 +19,9 @@ const total = ref(0)
 const page = ref(1)
 const pageSize = ref(10)
 const filters = ref({ workflowId: '', status: '', days: 30 })
-const loading = ref(false)
+const { loading, run } = useListLoader()
 const error = ref('')
 const unavailable = ref(false)
-let request
 
 const workflowOptions = computed(() => {
   const ids = new Set(Object.keys(workflowLabels))
@@ -57,9 +57,6 @@ const usageTotals = computed(() => {
 function workflowName(id) {
   return workflowLabels[id] || id
 }
-function tokens(value) {
-  return formatCount(value)
-}
 function seconds(ms) {
   return ms >= 60000 ? `${Math.floor(ms / 60000)} 分 ${Math.round((ms % 60000) / 1000)} 秒` : `${(ms / 1000).toFixed(1)} 秒`
 }
@@ -75,24 +72,21 @@ function query() {
 }
 
 async function load() {
-  request?.abort()
-  request = new AbortController()
-  loading.value = true
   try {
     const q = query()
-    const [history, sums] = await Promise.all([
-      api(`/api/v1/ai/runs/history?${q}`, { signal: request.signal }),
-      api(`/api/v1/ai/runs/usage?${q}`, { signal: request.signal })
-    ])
+    const [history, sums] = await run(signal =>
+      Promise.all([
+        api(`/api/v1/ai/runs/history?${q}`, { signal }),
+        api(`/api/v1/ai/runs/usage?${q}`, { signal })
+      ])
+    )
     items.value = history.items || []
     total.value = history.total || 0
     usage.value = sums.items || []
     unavailable.value = history.available === false
     error.value = ''
   } catch (e) {
-    if (e.name !== 'AbortError') error.value = e.message || 'AI 运行记录读取失败'
-  } finally {
-    loading.value = false
+    if (!isAbort(e)) error.value = e.message || 'AI 运行记录读取失败'
   }
 }
 function filter() {
@@ -100,11 +94,10 @@ function filter() {
   load()
 }
 onMounted(load)
-onUnmounted(() => request?.abort())
 </script>
 
 <template>
-  <ui-card shadow="never" class="surface-card ai-run-history">
+  <ui-card class="surface-card ai-run-history">
     <template #header
       ><div class="history-header">
         <div><strong>AI 运行记录与用量</strong><small>已结束的工作流运行 · 词元用量由模型服务返回</small></div>
@@ -122,8 +115,8 @@ onUnmounted(() => request?.abort())
         ><ui-option v-for="(text, key) in statusLabels" :key="key" :label="text" :value="key"
       /></ui-select>
     </div>
-    <ui-alert v-if="error" :title="error" type="error" :closable="false" show-icon />
-    <ui-alert v-else-if="unavailable" title="当前部署未启用 PostgreSQL，AI 运行记录不会保存。" type="info" :closable="false" show-icon />
+    <ui-alert v-if="error" :title="error" type="error" :closable="false" />
+    <ui-alert v-else-if="unavailable" title="当前部署未启用 PostgreSQL，AI 运行记录不会保存。" type="info" :closable="false" />
     <div v-if="usageTotals.length" class="usage-grid">
       <div v-for="row in usageTotals" :key="row.workflowId" class="usage-item">
         <strong>{{ workflowName(row.workflowId) }}</strong>
@@ -131,8 +124,8 @@ onUnmounted(() => request?.abort())
           >{{ row.runs }} 次运行<template v-if="row.failed"> · {{ row.failed }} 次未成功</template></span
         >
         <small
-          >输入 {{ tokens(row.input) }} · 输出 {{ tokens(row.output) }} 词元<template v-if="row.cacheRead">
-            · 缓存命中 {{ tokens(row.cacheRead) }}</template
+          >输入 {{ formatCount(row.input) }} · 输出 {{ formatCount(row.output) }} 词元<template v-if="row.cacheRead">
+            · 缓存命中 {{ formatCount(row.cacheRead) }}</template
           ></small
         >
         <small>平均耗时 {{ seconds(row.durationMs / row.runs) }} · 工具调用 {{ row.toolCalls }} 次</small>
@@ -157,7 +150,7 @@ onUnmounted(() => request?.abort())
       >
       <ui-table-column label="词元（输入 / 输出）" min-width="150"
         ><template #default="{ row }">{{
-          row.usageReported ? `${tokens(row.usage.inputTokens)} / ${tokens(row.usage.outputTokens)}` : '未上报'
+          row.usageReported ? `${formatCount(row.usage.inputTokens)} / ${formatCount(row.usage.outputTokens)}` : '未上报'
         }}</template></ui-table-column
       >
       <ui-table-column prop="toolCalls" label="工具调用" min-width="90" />
@@ -169,7 +162,7 @@ onUnmounted(() => request?.abort())
         ></ui-table-column
       >
     </ui-table>
-    <ui-empty v-else-if="!error && !loading" description="所选范围内没有 AI 运行记录" :image-size="56" />
+    <ui-empty v-else-if="!error && !loading" description="所选范围内没有 AI 运行记录" />
     <div v-if="total > 0" class="history-pagination">
       <span>共 {{ total }} 条</span>
       <ui-pagination
@@ -177,7 +170,6 @@ onUnmounted(() => request?.abort())
         v-model:page-size="pageSize"
         :total="total"
         :page-sizes="[10, 20, 50, 100]"
-        layout="sizes, prev, pager, next"
         :disabled="loading"
         aria-label="AI 运行记录分页"
         @update:current-page="load"

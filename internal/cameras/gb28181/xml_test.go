@@ -4,6 +4,8 @@ import (
 	"encoding/hex"
 	"strings"
 	"testing"
+
+	"github.com/emiago/sipgo/sip"
 )
 
 func TestEncodePTZCommandAndChecksum(t *testing.T) {
@@ -58,7 +60,9 @@ func TestPlaybackSDPAndRecordInfoDecode(t *testing.T) {
 	xmlBody := []byte(`<?xml version="1.0" encoding="UTF-8"?>
 <Response>
   <CmdType>RecordInfo</CmdType>
-  <SN>42</SN>
+  <SN>
+    42
+  </SN>
   <DeviceID>34020000001320000001</DeviceID>
   <SumNum>1</SumNum>
   <RecordList Num="1">
@@ -75,7 +79,64 @@ func TestPlaybackSDPAndRecordInfoDecode(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if env.CmdType != "RecordInfo" || env.SumNum != 1 || len(env.RecordList) != 1 || env.RecordList[0].StartTime != "2026-12-26T08:00:00" {
+	if env.CmdType != "RecordInfo" || env.SN != "42" || env.SumNum != 1 || len(env.RecordList) != 1 || env.RecordList[0].StartTime != "2026-12-26T08:00:00" {
 		t.Fatalf("unexpected decoded RecordInfo: %+v", env)
+	}
+}
+
+func TestFormatSSRCWraparoundNoCollision(t *testing.T) {
+	domain := "3402000000"
+	cases := []struct {
+		seq  uint32
+		want string
+	}{
+		{0, "0200000001"},
+		{1, "0200000001"},
+		{7, "0200000007"},
+		{9998, "0200009998"},
+		{9999, "0200009999"},
+		{10000, "0200000001"},
+		{10001, "0200000002"},
+	}
+	for _, tc := range cases {
+		if got := FormatSSRC(domain, tc.seq); got != tc.want {
+			t.Fatalf("FormatSSRC(%q, %d) = %q, want %q", domain, tc.seq, got, tc.want)
+		}
+	}
+	if FormatSSRC(domain, 9999) == FormatSSRC(domain, 10000) {
+		t.Fatal("consecutive seq 9999 and 10000 collided")
+	}
+}
+
+func TestHandleByeRemovesDialog(t *testing.T) {
+	s := &Server{
+		dialogs: map[string]*playDialog{
+			"stream-1": {StreamID: "stream-1", CallID: "call-1@host", FromTag: "local-1", ToTag: "remote-1"},
+			"stream-2": {StreamID: "stream-2", CallID: "call-2@host", FromTag: "local-2", ToTag: "remote-2"},
+		},
+	}
+	// Mismatched tags must not remove the dialog.
+	badBye := sip.NewRequest(sip.BYE, sip.Uri{Scheme: "sip", User: "srv", Host: "127.0.0.1"})
+	badCall := sip.CallIDHeader("call-1@host")
+	badBye.AppendHeader(&badCall)
+	badBye.AppendHeader(&sip.FromHeader{Address: sip.Uri{Scheme: "sip", User: "dev", Host: "127.0.0.1"}, Params: tagParams("wrong-remote")})
+	badBye.AppendHeader(&sip.ToHeader{Address: sip.Uri{Scheme: "sip", User: "srv", Host: "127.0.0.1"}, Params: tagParams("local-1")})
+	s.handleBye(badBye, nil)
+	if len(s.dialogs) != 2 {
+		t.Fatalf("mismatched BYE removed dialog: %+v", s.dialogs)
+	}
+
+	// Matching remote BYE removes only stream-1.
+	bye := sip.NewRequest(sip.BYE, sip.Uri{Scheme: "sip", User: "srv", Host: "127.0.0.1"})
+	callID := sip.CallIDHeader("call-1@host")
+	bye.AppendHeader(&callID)
+	bye.AppendHeader(&sip.FromHeader{Address: sip.Uri{Scheme: "sip", User: "dev", Host: "127.0.0.1"}, Params: tagParams("remote-1")})
+	bye.AppendHeader(&sip.ToHeader{Address: sip.Uri{Scheme: "sip", User: "srv", Host: "127.0.0.1"}, Params: tagParams("local-1")})
+	s.handleBye(bye, nil)
+	if _, exists := s.dialogs["stream-1"]; exists {
+		t.Fatal("stream-1 dialog was not cleaned up on remote BYE")
+	}
+	if _, exists := s.dialogs["stream-2"]; !exists {
+		t.Fatal("unrelated stream-2 dialog was removed")
 	}
 }

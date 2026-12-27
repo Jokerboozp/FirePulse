@@ -5,7 +5,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { clientPagination, loadAllPages } from '../src/listPagination.js'
 import { toRealtimeEvent } from '../src/composables/useRealtime.ts'
-import { aiProviderOptions as providerOptions, errorMessage } from '../src/presentation.js'
+import { aiProviderOptions as providerOptions, errorMessage, providerLabel } from '../src/presentation.js'
 import { createClientId } from '../src/clientId.js'
 import { computed, nextTick, reactive, ref, toRef, watch } from 'vue'
 import { alarmNavigation, alarmQuery } from '../src/alarmNavigation.js'
@@ -21,15 +21,23 @@ import {
 
 const root = new URL('../src/views/', import.meta.url)
 // 页面状态恢复与未保存检查依赖地址栏和弹窗确认，由各自测试覆盖；列表行为测试中替换为无副作用实现。
-const pageStubs = {
-  usePageState: () => ({ restored: false }),
-  useUnsavedGuard: () => () => {},
-  trackDialogForm: () => ({ dirty: () => false, reset() {}, clear() {} }),
-  confirmClose: async () => true,
-  toRef,
-  nextTick,
-  clientPagination,
-  errorMessage
+function pageContext(overrides) {
+  return vm.createContext({
+    ref, reactive, computed, watch, toRef, nextTick,
+    usePageState: () => ({ restored: false }),
+    useUnsavedGuard: () => () => {},
+    trackDialogForm: () => ({ dirty: () => false, reset() {}, clear() {} }),
+    confirmClose: async () => true,
+    clientPagination,
+    errorMessage,
+    defineEmits: () => () => {},
+    onMounted() {},
+    onBeforeUnmount() {},
+    setTimeout,
+    clearTimeout,
+    URLSearchParams,
+    ...overrides
+  })
 }
 // Execute the real setup code with Vue reactivity; replace external I/O and
 // lifecycle hooks so response ordering is deterministic without a browser.
@@ -43,20 +51,13 @@ function component(
   base = root
 ) {
   const source = setupScript(new URL(file, base))
-  const context = vm.createContext({
-    ...pageStubs,
-    ref,
-    reactive,
-    computed,
-    watch,
+  const context = pageContext({
     providerOptions,
+    providerLabel,
     can: () => true,
     defineProps: () => ({ section: 'profiles' }),
     api,
     apiAll: (path, options) => loadAllPages(api, path, options),
-    onMounted() {},
-    onBeforeUnmount() {},
-    defineEmits: () => () => {},
     pretty: JSON.stringify,
     parseJSON: JSON.parse,
     crypto: { getRandomValues: bytes => crypto.getRandomValues(bytes) },
@@ -67,10 +68,7 @@ function component(
       getItem() {
         return null
       }
-    },
-    URLSearchParams,
-    setTimeout,
-    clearTimeout
+    }
   }) /* 为 Naive UI 消息入口提供无副作用替身。 */
   return vm.runInContext(source + '\n;({' + exports + '})', context)
 }
@@ -285,12 +283,7 @@ test('device edit triggers gateway search when switching to CHILD and cancels in
   const signals = []
   let unmountHook = () => {}
   const source = setupScript(new URL('DevicesView.vue', root))
-  const context = vm.createContext({
-    ...pageStubs,
-    ref,
-    reactive,
-    computed,
-    watch,
+  const context = pageContext({
     api: (path, options) => {
       if (path.startsWith('/api/v1/device-registry')) {
         signals.push({ path, signal: options?.signal })
@@ -301,18 +294,13 @@ test('device edit triggers gateway search when switching to CHILD and cancels in
       return Promise.resolve({ items: [], total: 0 })
     },
     apiAll: async () => ({ items: [], total: 0 }),
-    onMounted() {},
     onBeforeUnmount(fn) {
       unmountHook = fn
     },
-    defineEmits: () => () => {},
     notifyError: e => {
       throw e
     },
-    UiMessage: { success() {}, warning() {}, info() {} },
-    URLSearchParams,
-    setTimeout,
-    clearTimeout
+    UiMessage: { success() {}, warning() {}, info() {} }
   })
   const c = vm.runInContext(source + '\n;({open,dialog,form,gateways,gatewaysLoading,onGatewaySearch})', context)
 
@@ -621,8 +609,7 @@ test('product creation offers published Go protocol package releases', async () 
 
 async function devicesView(globals) {
   const script = setupScript(new URL('../src/views/DevicesView.vue', import.meta.url))
-  const context = vm.createContext({
-    ...pageStubs,
+  const context = pageContext({
     ref: value => ({ value }),
     reactive: v => v,
     computed: fn => ({
@@ -631,18 +618,12 @@ async function devicesView(globals) {
       }
     }),
     watch: () => {},
-    defineEmits: () => () => {},
     pretty: JSON.stringify,
-    onMounted: () => {},
-    onBeforeUnmount: () => {},
     window: { addEventListener() {} },
     sessionStorage: { getItem: () => null, removeItem() {} },
     notifyError: e => {
       throw e
     },
-    setTimeout,
-    clearTimeout,
-    URLSearchParams,
     ...globals
   })
   vm.runInContext(
@@ -759,20 +740,11 @@ test('设备分组、类型、关键字和运行状态交给服务端筛选，�
 function fixture(api, { allowed = () => false, notified = [] } = {}) {
   const script = setupScript(new URL('../src/views/RawView.vue', import.meta.url))
   const warnings = []
-  const context = vm.createContext({
-    ...pageStubs,
-    ref,
-    reactive,
-    computed,
-    watch,
+  const context = pageContext({
     permissionState: reactive({ accessVersion: 'v1' }),
-    defineEmits() {},
-    onMounted() {},
-    onBeforeUnmount() {},
     api,
     apiAll: (path, options) => loadAllPages(api, path, options),
     can: allowed,
-    URLSearchParams,
     UiMessage: { warning: text => warnings.push(text), success() {} },
     notifyError: error => notified.push(error),
     download: async () => {},
@@ -952,18 +924,11 @@ test('alarm list batches alarm events and ignores device state events', async ()
   const timers = [],
     hooks = [],
     listeners = new Map()
-  let requests = 0
-  const context = vm.createContext({
-    ...pageStubs,
-    ref,
-    reactive,
-    computed,
-    watch,
-    defineEmits: () => () => {},
+  const requests = []
+  const context = pageContext({
     onMounted: fn => hooks.push(fn),
-    onBeforeUnmount() {},
-    api: async () => {
-      requests++
+    api: async path => {
+      requests.push(path.split('?')[0])
       return { items: [], total: 0 }
     },
     alarmQuery: () => '',
@@ -988,7 +953,7 @@ test('alarm list batches alarm events and ignores device state events', async ()
   assert.equal(timers.length, 1)
   timers[0]()
   await new Promise(resolve => setImmediate(resolve))
-  assert.equal(requests, 1)
+  assert.deepEqual(requests, ['/api/v1/alarms', '/api/v1/alarms/statistics/disposition'])
 })
 
 test('告警详情及附件状态刷新拒绝较晚返回的旧选择和旧状态', async () => {
@@ -1061,6 +1026,7 @@ test('trend handles no alarms, small counts and spikes without fractional count 
   for (const values of [[], [0, 0], [1, 0, 1], [0, 12001, 0]]) {
     const chart = trendGeometry(values.map((count, i) => ({ date: String(i), count })))
     assert.ok(chart.ticks.every(t => Number.isInteger(t.value)))
+    assert.equal(chart.points.length, values.length)
     assert.ok(chart.points.every(p => Number.isFinite(p.x) && p.x >= chart.left && p.x <= 672 && p.y >= 32 && p.y <= 204))
   }
   const spike = trendGeometry([
@@ -1086,9 +1052,7 @@ test('dashboard counts abbreviate large values so cards and ring centers stay in
 function dashboardSetup(api, can = () => false) {
   const script = setupScript(new URL('../src/views/DashboardView.vue', import.meta.url))
   let cleanup
-  const context = vm.createContext({
-    ref,
-    computed,
+  const context = pageContext({
     api,
     can,
     deviceSegments,
@@ -1097,11 +1061,7 @@ function dashboardSetup(api, can = () => false) {
     dashboardDistributions,
     alarmLevels: {},
     AbortController,
-    setTimeout,
-    clearTimeout,
     notifyError() {},
-    defineEmits: () => () => {},
-    onMounted() {},
     onBeforeUnmount(fn) {
       cleanup = fn
     },

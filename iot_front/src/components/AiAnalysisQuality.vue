@@ -1,6 +1,7 @@
 <script setup>
-import { computed, onMounted, onUnmounted, ref } from 'vue'
-import { api } from '../api'
+import { computed, onMounted, ref } from 'vue'
+import { api, isAbort } from '../api'
+import { useListLoader } from '../composables/useListLoader'
 import { alarmLevels, dispositionResults } from '../labels'
 
 const stats = ref(null)
@@ -8,11 +9,10 @@ const prior = ref(null)
 const days = ref(90)
 const promptVersion = ref('')
 const versions = ref([])
-const loading = ref(false)
+const { loading, run } = useListLoader()
 const error = ref('')
 const levels = Object.keys(alarmLevels)
 const results = Object.keys(dispositionResults)
-let request
 
 const rows = computed(() =>
   levels.filter(level => stats.value?.matrix?.[level]).map(level => ({ level, counts: stats.value.matrix[level] }))
@@ -20,9 +20,6 @@ const rows = computed(() =>
 const rate = computed(() => (stats.value?.comparable ? `${Math.round(stats.value.agreementRate * 1000) / 10}%` : '—'))
 
 async function load() {
-  request?.abort()
-  request = new AbortController()
-  loading.value = true
   try {
     const end = Date.now()
     const span = days.value * 86400000
@@ -31,8 +28,8 @@ async function load() {
     const previous = new URLSearchParams(params)
     previous.set('end', String(end - span))
     previous.set('start', String(end - 2 * span))
-    const [result, before] = await Promise.all(
-      [params, previous].map(p => api(`/api/v1/alarms/statistics/ai-analysis?${p}`, { signal: request.signal }))
+    const [result, before] = await run(signal =>
+      Promise.all([params, previous].map(p => api(`/api/v1/alarms/statistics/ai-analysis?${p}`, { signal })))
     )
     prior.value = before.stats
     stats.value = result.stats
@@ -42,17 +39,14 @@ async function load() {
         .sort()
     error.value = ''
   } catch (e) {
-    if (e.name !== 'AbortError') error.value = e.message || '研判质量统计读取失败'
-  } finally {
-    loading.value = false
+    if (!isAbort(e)) error.value = e.message || '研判质量统计读取失败'
   }
 }
 onMounted(load)
-onUnmounted(() => request?.abort())
 </script>
 
 <template>
-  <ui-card shadow="never" class="surface-card ai-quality">
+  <ui-card class="surface-card ai-quality">
     <template #header
       ><div class="quality-header">
         <div><strong>AI 研判质量</strong><small>按告警核实结论对照当时的 AI 风险等级 · 仅统计有权查看的设备</small></div>
@@ -67,7 +61,7 @@ onUnmounted(() => request?.abort())
         ><ui-option v-for="item in versions" :key="item" :label="item" :value="item"
       /></ui-select>
     </div>
-    <ui-alert v-if="error" :title="error" type="error" :closable="false" show-icon />
+    <ui-alert v-if="error" :title="error" type="error" :closable="false" />
     <template v-else-if="stats">
       <div class="quality-figures">
         <div
@@ -118,7 +112,7 @@ onUnmounted(() => request?.abort())
           </tbody>
         </table>
       </div>
-      <ui-empty v-else description="所选范围内没有核实前已研判的告警" :image-size="56" />
+      <ui-empty v-else description="所选范围内没有核实前已研判的告警" />
     </template>
   </ui-card>
 </template>

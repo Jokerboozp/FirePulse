@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"io"
-	"iot-platform/internal/devicescope"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -17,6 +16,7 @@ import (
 	"iot-platform/internal/adapters/memory"
 	"iot-platform/internal/config"
 	"iot-platform/internal/core"
+	"iot-platform/internal/devicescope"
 	"iot-platform/internal/metrics"
 	"iot-platform/internal/model"
 	"iot-platform/internal/onboarding"
@@ -42,7 +42,7 @@ func TestStandardOnboardingHTTPChain(t *testing.T) {
 	cfg.DeviceHTTPPublicURL = "https://devices.example.test"
 	cfg.MQTTPublicURL = "mqtts://devices.example.test:8883"
 	srv := New(cfg, engine, metrics.New(), log)
-	token, _ := srv.auth.Issue("tester", "tenant", "admin", nil, time.Hour)
+	token, _ := srv.auth.IssueWithACL("tester", "tenant", "admin", nil, nil, time.Hour)
 	_ = repo.SaveProduct(ctx, model.Product{TenantID: "tenant", ID: "product", Status: "ENABLED", ProtocolPackageID: onboarding.StandardPackageID, Transport: "HTTP"})
 	payload := json.RawMessage(`{"id":"a","timestamp":1788850000000,"data":{"temperature":26.5}}`)
 	q := onboarding.EnrollRequest{Trial: true, RequestID: "req-1", ProductID: "product", Device: onboarding.EnrollDevice{ID: "device", Name: "传感器"}, Connection: onboarding.EnrollConnection{Mode: onboarding.ModeStandard}}

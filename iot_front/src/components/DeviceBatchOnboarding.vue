@@ -375,7 +375,7 @@ onBeforeUnmount(() => {
           ></ui-table-column
         ></ui-table
       >
-      <ui-pagination v-if="batch.total > 30" v-model:current-page="page" :page-size="30" :total="batch.total" layout="prev,pager,next" />
+      <ui-pagination v-if="batch.total > 30" v-model:current-page="page" :page-size="30" :total="batch.total" />
       <section v-if="secrets" class="batch-secrets">
         <strong>设备密钥只在领取时显示</strong
         ><ui-button v-if="secrets.items?.length" size="small" @click="copySecrets">复制本次密钥</ui-button

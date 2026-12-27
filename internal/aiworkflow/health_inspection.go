@@ -248,6 +248,9 @@ func (e *Service) scanHealth(ctx context.Context, req plugin.InspectionRequest, 
 				}
 				item := &items[idx]
 				result.Count++
+				if f.DeviceName == "" {
+					f.DeviceName = item.DeviceName
+				}
 				f.BuildingID = item.BuildingID
 				f.DeviceCategory = item.DeviceCategory
 				f.ProductID = item.ProductID
@@ -363,10 +366,7 @@ func applyGatewayOfflineCascade(items []model.DeviceHealthItem, deviceRole, devi
 		}
 	}
 	for gwID, n := range affectedChildren {
-		idx, ok := itemByID[gwID]
-		if !ok || n <= 0 {
-			continue
-		}
+		idx := itemByID[gwID]
 		items[idx].Findings = append(items[idx].Findings, fmt.Sprintf("影响 %d 台子设备离线", n))
 		items[idx].Evidence = append(items[idx].Evidence, map[string]any{"category": "gateway_cascade", "affectedChildren": n})
 		if n >= 3 {
@@ -579,9 +579,6 @@ const inspectionPageSize = 500
 // prompt: a large tenant would otherwise exceed the model's context window.
 const inspectionPromptLimit = 40
 
-// inspectionPromptSnapshot keeps the most severe devices (items are sorted by
-// severity) and replaces healthy and overflow devices by counts. The full
-// report returned to the page is unchanged.
 // inspectionRetrievalQuery asks for maintenance guidance on the products and
 // findings that need attention, not for the snapshot itself.
 func inspectionRetrievalQuery(items []model.DeviceHealthItem) string {
@@ -661,9 +658,6 @@ func buildInspectionPrompt(now int64, report model.DeviceHealthReport) string {
 			return prompt
 		}
 		next := limit / 2
-		if next == limit {
-			next = limit - 1
-		}
 		limit = next
 	}
 }

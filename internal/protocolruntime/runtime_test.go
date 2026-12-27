@@ -651,7 +651,7 @@ func TestProductListenerAdmission(t *testing.T) {
 	_ = socket.Close()
 	p := model.DeviceAccessProfile{TenantID: "tenant", ID: "access", ProductID: "product", Mode: "listener", Network: "tcp", Host: "127.0.0.1", Port: port, Enabled: true, AutoRegister: true, TimeoutMs: 1000}
 
-	prod := model.Product{TenantID: p.TenantID, ID: p.ProductID, Status: "ENABLED", Transport: "TCP", Listener: &model.ProductListenerConfig{Enabled: true, Host: p.Host, Network: p.Network, Port: p.Port, IdleTimeoutSec: 1}}
+	prod := model.Product{TenantID: p.TenantID, ID: p.ProductID, Status: "ENABLED", Transport: "TCP", Listener: &model.ProductListenerConfig{Enabled: true, Host: p.Host, Network: p.Network, Port: p.Port, IdleTimeoutSec: 1, FrameMaxBytes: 2}}
 	if err := repo.SaveProduct(ctx, prod); err != nil {
 		t.Fatal(err)
 	}
@@ -697,6 +697,9 @@ func TestProductListenerAdmission(t *testing.T) {
 	}
 	defer conn.Close()
 	conn.SetDeadline(time.Now().Add(2 * time.Second))
+	if _, err = conn.Write([]byte{1, 2, 3}); err != nil {
+		t.Fatal(err)
+	}
 	if _, err = conn.Write([]byte{1, 2}); err != nil {
 		t.Fatal(err)
 	}
@@ -704,7 +707,7 @@ func TestProductListenerAdmission(t *testing.T) {
 	if _, err = conn.Read(reply); err != nil || reply[0] != 0x11 {
 		t.Fatalf("UDP reply %x: %v", reply, err)
 	}
-	if raw := <-received; raw.DeviceID != "d1" || raw.TenantID != "tenant" {
+	if raw := <-received; raw.DeviceID != "d1" || raw.TenantID != "tenant" || string(raw.Payload) != `"0102"` {
 		t.Fatal(raw)
 	}
 	p.Port++
@@ -811,5 +814,28 @@ func TestListenerSkipBindsDeviceUpdatesStateAndWakesCommand(t *testing.T) {
 	}
 	if ingested.Load() != 0 {
 		t.Fatalf("skip frames ingested %d raw messages", ingested.Load())
+	}
+}
+
+func TestTCPIdleTimeoutUsesMaxQueryInterval(t *testing.T) {
+	h := &protocolListener{}
+	h.setProfile(model.DeviceAccessProfile{IdleTimeoutSec: 5})
+	if got := h.tcpIdleTimeout(); got != 5*time.Second {
+		t.Fatalf("without queries: got %s, want 5s", got)
+	}
+	h.setProfile(model.DeviceAccessProfile{
+		IdleTimeoutSec: 5,
+		Queries: []model.ProtocolQuery{
+			{Type: "q1", IntervalSec: 10},
+			{Type: "q2", IntervalSec: 20},
+			{Type: "q3", IntervalSec: 15},
+		},
+	})
+	if got := h.tcpIdleTimeout(); got != 25*time.Second {
+		t.Fatalf("with multiple queries: got %s, want 25s (base 5s + max 20s)", got)
+	}
+	h.setProfile(model.DeviceAccessProfile{})
+	if got := h.tcpIdleTimeout(); got != listenerIdle {
+		t.Fatalf("default idle timeout: got %s, want %s", got, listenerIdle)
 	}
 }

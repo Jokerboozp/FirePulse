@@ -502,18 +502,17 @@ func (s *Service) render(ctx context.Context, a model.Alarm, p Policy, stage Sta
 		recipients = append(append(recipients, emails...), mobiles...)
 	}
 	return Message{
-		Title:        head + " " + device,
-		Text:         strings.Join(lines, "\n"),
-		Link:         link,
-		Emails:       emails,
-		Mobiles:      mobiles,
-		AlarmTitle:   head,
-		DeviceName:   device,
-		Location:     location,
-		Level:        model.AlarmLevelName(a.AlarmLevel),
-		Content:      a.Content,
-		HasSnapshots: hasSnapshots,
-		Event:        event,
+		Title:      head + " " + device,
+		Text:       strings.Join(lines, "\n"),
+		Link:       link,
+		Emails:     emails,
+		Mobiles:    mobiles,
+		AlarmTitle: head,
+		DeviceName: device,
+		Location:   location,
+		Level:      model.AlarmLevelName(a.AlarmLevel),
+		Content:    a.Content,
+		Event:      event,
 	}, recipients, nil
 }
 
@@ -543,11 +542,6 @@ func (s *Service) Test(ctx context.Context, tenant, channelID string, emails, mo
 	sendCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
 	return s.Sender.Send(sendCtx, channel, secret, msg)
-}
-
-func (s *Service) resolveStageEmails(ctx context.Context, tenant, deviceID string, stage Stage) ([]string, error) {
-	emails, _, _, err := s.resolveStageContacts(ctx, tenant, deviceID, stage)
-	return emails, err
 }
 
 // SendSummary counts only devices covered by the first stage of a matching
@@ -596,7 +590,7 @@ func (s *Service) SendSummary(ctx context.Context, tenant string, items []model.
 					continue
 				}
 				if !smtpResolved {
-					smtpEmails, err = s.resolveStageEmails(ctx, tenant, item.DeviceID, stage)
+					smtpEmails, _, _, err = s.resolveStageContacts(ctx, tenant, item.DeviceID, stage)
 					if err != nil {
 						return err
 					}

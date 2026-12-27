@@ -63,6 +63,9 @@ func (r *Repository) SaveInspectionCheckpoint(_ context.Context, tenant, id stri
 }
 
 func (r *Repository) InspectionHistory(ctx context.Context, tenant string, limit, offset int) ([]model.DeviceHealthReport, error) {
+	if limit <= 0 {
+		return []model.DeviceHealthReport{}, nil
+	}
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	jobs := []model.HealthInspectionJob{}
@@ -82,7 +85,7 @@ func (r *Repository) InspectionHistory(ctx context.Context, tenant string, limit
 		return a.ID > b.ID
 	})
 	out := []model.DeviceHealthReport{}
-	for _, job := range jobs[min(offset, len(jobs)):min(offset+limit, len(jobs))] {
+	for _, job := range page(jobs, offset, limit) {
 		v := job.Report
 		v.ReportID, v.TotalItems, v.Items, v.AIAdvice = job.ID, len(v.Items), nil, ""
 		out = append(out, v)

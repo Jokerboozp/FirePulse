@@ -18,6 +18,7 @@ export function useKnowledgeBinding(agents) {
   // 检索测试：用当前表单的召回数量和相似度试检索一次，不保存策略也不调用对话模型。
   const testQuestion = ref('')
   const testing = ref(false)
+  const testLoader = useListLoader(testing)
   const testResult = ref(null)
   const testError = ref('')
   const canTestBinding = computed(() => can('POST /api/v1/ai/workflows/:id/knowledge-binding/test'))
@@ -52,6 +53,7 @@ export function useKnowledgeBinding(agents) {
   }
 
   function changeBindingAgent() {
+    testLoader.cancel()
     testResult.value = null
     testError.value = ''
     loadBinding()
@@ -61,18 +63,18 @@ export function useKnowledgeBinding(agents) {
     const question = testQuestion.value.trim()
     if (!question || !bindingWorkflowId.value || testing.value) return
     const workflow = bindingWorkflowId.value
-    testing.value = true
     testError.value = ''
     try {
-      const value = await api(`/api/v1/ai/workflows/${encodeURIComponent(workflow)}/knowledge-binding/test`, {
-        method: 'POST',
-        body: JSON.stringify({ question, topK: knowledgeBinding.value.topK, minScore: knowledgeBinding.value.minScore })
-      })
+      const value = await testLoader.run(signal =>
+        api(`/api/v1/ai/workflows/${encodeURIComponent(workflow)}/knowledge-binding/test`, {
+          method: 'POST',
+          signal,
+          body: JSON.stringify({ question, topK: knowledgeBinding.value.topK, minScore: knowledgeBinding.value.minScore })
+        })
+      )
       if (bindingWorkflowId.value === workflow) testResult.value = { ...value, items: Array.isArray(value.items) ? value.items : [] }
     } catch (error) {
-      testError.value = error.message || '检索测试失败'
-    } finally {
-      testing.value = false
+      if (!isAbort(error) && bindingWorkflowId.value === workflow) testError.value = error.message || '检索测试失败'
     }
   }
 

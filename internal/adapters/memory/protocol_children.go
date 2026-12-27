@@ -33,10 +33,7 @@ func (r *Repository) listChildren(ctx context.Context, tenant, parent string, al
 		}
 	}
 	sort.Slice(items, func(i, j int) bool { return items[i].ID < items[j].ID })
-	total := len(items)
-	offset = max(0, min(offset, total))
-	limit = max(1, min(limit, 100))
-	return items[offset:min(total, offset+limit)], total, nil
+	return page(items, offset, max(1, min(limit, 100))), len(items), nil
 }
 
 func (r *Repository) RegisterProtocolChild(ctx context.Context, expected model.DeviceAccessProfile, parentID string, identity model.ChildIdentity) (model.ManagedDevice, bool, error) {

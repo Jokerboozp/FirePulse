@@ -118,7 +118,7 @@ function renderCalendar({ viewYear, viewMonth, onPrev, onNext, selectedDate, ran
 export const UiTimePicker = defineComponent({
   name: 'UiTimePicker',
   inheritAttrs: false,
-  props: { modelValue: String, valueFormat: String, format: String, placeholder: String, clearable: Boolean, disabled: Boolean },
+  props: { modelValue: String, placeholder: String, clearable: Boolean, disabled: Boolean },
   emits: ['update:modelValue', 'change'],
   setup(props, { attrs, emit }) {
     const open = ref(false)
@@ -645,7 +645,6 @@ export const UiUpload = defineComponent({
   inheritAttrs: false,
   props: {
     drag: Boolean,
-    autoUpload: Boolean,
     disabled: Boolean,
     limit: Number,
     accept: String,
@@ -667,16 +666,16 @@ export const UiUpload = defineComponent({
     function handleFiles(fileList) {
       if (props.disabled || !fileList?.length) return
       const incoming = Array.from(fileList)
-      if (props.limit && incoming.length > props.limit) {
+      if (inputEl.value) inputEl.value.value = ''
+      const next = props.limit === 1 ? incoming : [...files.value, ...incoming]
+      if (props.limit && next.length > props.limit) {
         props.onExceed?.(incoming, files.value)
         return
       }
-      const next = props.limit === 1 ? incoming.slice(0, 1) : [...files.value, ...incoming]
       files.value = next
-      for (const file of incoming.slice(0, props.limit || incoming.length)) {
+      for (const file of incoming) {
         props.onChange?.({ raw: file, size: file.size, name: file.name })
       }
-      if (inputEl.value) inputEl.value.value = ''
     }
 
     function removeFile(index) {

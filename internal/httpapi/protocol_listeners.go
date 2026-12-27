@@ -33,7 +33,8 @@ func (s *Server) protocolDeviceCommand(w http.ResponseWriter, r *http.Request) {
 	if decode(w, r, &command) != nil {
 		return
 	}
-	if strings.TrimSpace(firstNonBlankString(command["type"])) == "" {
+	commandType, _ := command["type"].(string)
+	if strings.TrimSpace(commandType) == "" {
 		problem(w, 422, "请填写协议包支持的命令 type")
 		return
 	}
@@ -92,8 +93,6 @@ func (s *Server) protocolDeviceCommand(w http.ResponseWriter, r *http.Request) {
 	s.audit(r, "protocol.command", "device", r.PathValue("deviceId"), map[string]any{"profileId": r.PathValue("id"), "commandType": command["type"]})
 	write(w, 200, result)
 }
-
-func firstNonBlankString(value any) string { text, _ := value.(string); return text }
 
 func validateListenerProfile(v model.DeviceAccessProfile) error {
 	if !protocolSegmentV2.MatchString(v.ID) || v.ProductID == "" || v.ProtocolID == "" || v.ProtocolVersion == "" {

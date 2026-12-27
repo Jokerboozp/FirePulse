@@ -24,7 +24,6 @@ type DeviceRegistry interface {
 	GetManagedDevice(context.Context, string, string) (model.ManagedDevice, error)
 	GetManagedDeviceByAccessKey(context.Context, string) (model.ManagedDevice, error)
 	ListManagedDevices(context.Context, string) ([]model.ManagedDevice, error)
-	ListManagedDevicesPage(context.Context, string, int, int) ([]model.ManagedDevice, int, error)
 	// ListManagedDevicesFiltered filters before pagination and returns the filtered total.
 	ListManagedDevicesFiltered(context.Context, DeviceFilter, int, int) ([]model.ManagedDevice, int, error)
 }

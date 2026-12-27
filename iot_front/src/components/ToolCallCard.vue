@@ -57,7 +57,7 @@ function safeSummary(value) {
         <strong>输出摘要</strong>
         <pre>{{ safeSummary(tool.outputSummary) }}</pre>
       </section>
-      <ui-alert v-if="tool.error" :title="safeSummary(tool.error)" type="error" :closable="false" show-icon />
+      <ui-alert v-if="tool.error" :title="safeSummary(tool.error)" type="error" :closable="false" />
     </div>
   </article>
 </template>

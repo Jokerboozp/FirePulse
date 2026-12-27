@@ -2,19 +2,19 @@ package core
 
 import (
 	"context"
-	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"iot-platform/internal/logkey"
 	"log/slog"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
+	"iot-platform/internal/auth"
+	"iot-platform/internal/idgen"
+	"iot-platform/internal/logkey"
 	"iot-platform/internal/model"
 	"iot-platform/internal/parser"
 	"iot-platform/internal/plugin"
@@ -35,12 +35,11 @@ type Engine struct {
 	Repo          ports.Repository
 	Archive       ports.Archive
 	// Locator, when set, copies the device's site position into new alarms.
-	Locator     ports.AlarmLocator
+	Locator     *sites.Service
 	RawStore    ports.RawMessageStore
 	Bus         ports.EventBus
 	Realtime    ports.RealtimePublisher
 	AI          ports.AIClient
-	AIPlugins   ports.AIPluginRegistry
 	AIWorkflows ports.AIWorkflowRuntime
 	// AIRuns, when set, keeps the record of every finished AI run.
 	AIRuns ports.AIRunStore
@@ -52,7 +51,7 @@ type Engine struct {
 	TelemetryStats ports.DeviceTelemetryStats
 	SignalOptions  DeviceSignalOptions
 	// MCPTokens signs MCP credentials for AI business runs.
-	MCPTokens        ports.MCPTokenIssuer
+	MCPTokens        *auth.Manager
 	KB               ports.KnowledgeBase
 	KnowledgeReindex *KnowledgeReindexer
 	Parsers          *parser.Registry
@@ -282,7 +281,7 @@ func (e *Engine) ensureGatewayChild(ctx context.Context, raw model.RawMessage) e
 		return fmt.Errorf("load child device %s: %w", raw.DeviceID, childErr)
 	}
 	now := e.Clock.Now().UnixMilli()
-	secret := id("child_secret")
+	secret := idgen.Prefixed("child_secret")
 	hash := sha256.Sum256([]byte(secret))
 	child = model.ManagedDevice{
 		ID:                 raw.DeviceID,
@@ -294,7 +293,7 @@ func (e *Engine) ensureGatewayChild(ctx context.Context, raw model.RawMessage) e
 		GatewayID:          gateway.ID,
 		RegistrationSource: "GATEWAY_AUTO",
 		AutoRegistered:     true,
-		AccessKey:          "dk_" + strings.TrimPrefix(id(""), "_"),
+		AccessKey:          idgen.Prefixed("dk"),
 		SecretHash:         hex.EncodeToString(hash[:]),
 		SecretHint:         "网关托管",
 		CreatedAt:          now,
@@ -605,12 +604,6 @@ func tag(m model.StandardMessage, k, fallback string) string {
 		return v
 	}
 	return fallback
-}
-
-func id(prefix string) string {
-	b := make([]byte, 12)
-	_, _ = rand.Read(b)
-	return prefix + "_" + hex.EncodeToString(b)
 }
 
 func mustJSON(v any) []byte { b, _ := json.Marshal(v); return b }

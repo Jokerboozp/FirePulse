@@ -4,8 +4,10 @@ import (
 	"context"
 	"crypto/sha256"
 	"fmt"
-	"iot-platform/internal/model"
 	"sort"
+
+	"iot-platform/internal/idgen"
+	"iot-platform/internal/model"
 )
 
 func (e *Engine) applyComponentAlarms(ctx context.Context, msg model.StandardMessage, components []model.ComponentStatus) ([]string, error) {
@@ -30,7 +32,7 @@ func (e *Engine) applyComponentAlarms(ctx context.Context, msg model.StandardMes
 		sort.Strings(kinds)
 		for _, kind := range kinds {
 			now := e.Clock.Now().UnixMilli()
-			a := model.Alarm{ID: id("alarm"), TenantID: msg.TenantID, DeviceID: msg.DeviceID, DeviceName: deviceName,
+			a := model.Alarm{ID: idgen.Prefixed("alarm"), TenantID: msg.TenantID, DeviceID: msg.DeviceID, DeviceName: deviceName,
 				RuleID: fmt.Sprintf("%s%s:component:%x", directAlarmRulePrefix, kind, sha256.Sum256([]byte(component.ID))), TriggerID: msg.MessageID,
 				ComponentID: component.ID, ComponentName: component.Name, ComponentLocation: component.Location,
 				Content:   componentAlarmContent(component),

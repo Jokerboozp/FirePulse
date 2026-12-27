@@ -52,9 +52,9 @@ func (e *eventRevisions) observe(tenant string, alarms []model.Alarm, states []m
 	seen := make(map[string]bool, len(alarms)+len(states))
 	revision := func(key string, value any) int64 {
 		seen[key] = true
-		body, _ := json.Marshal(value)
+		body, err := json.Marshal(value)
 		sum := sha256.Sum256(body)
-		if old, ok := t.hashes[key]; !ok || old != sum {
+		if old, ok := t.hashes[key]; err != nil || !ok || old != sum {
 			t.seq++
 			t.hashes[key], t.revs[key] = sum, t.seq
 		}

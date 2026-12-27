@@ -98,7 +98,7 @@ func postgresTestRepo(t *testing.T) ports.Repository {
 	q := u.Query()
 	q.Set("search_path", schema)
 	u.RawQuery = q.Encode()
-	repo, err := postgres.New(ctx, u.String())
+	repo, err := postgres.NewWithOptions(ctx, u.String(), postgres.PoolOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}

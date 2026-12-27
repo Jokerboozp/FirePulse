@@ -39,12 +39,12 @@ func (e *Engine) StartWith(ctx context.Context, c Components) error {
 	}
 	var subs []sub
 	if c.Parser {
-		subs = append(subs, sub{model.TopicRaw, GroupParser, e.handleRaw})
+		subs = append(subs, sub{model.TopicRaw, model.GroupParser, e.handleRaw})
 	}
 	if c.Processor {
 		subs = append(subs,
-			sub{model.TopicDeviceBusiness, GroupProcessor, e.handleStandard},
-			sub{model.TopicDeviceState, GroupState, e.handleState},
+			sub{model.TopicDeviceBusiness, model.GroupProcessor, e.handleStandard},
+			sub{model.TopicDeviceState, model.GroupState, e.handleState},
 		)
 	}
 	// Alarm events remain available for notifications, but must never start
@@ -71,10 +71,3 @@ func (e *Engine) StartWith(ctx context.Context, c Components) error {
 	}
 	return nil
 }
-
-// Consumer group names.
-const (
-	GroupParser    = model.GroupParser
-	GroupProcessor = model.GroupProcessor
-	GroupState     = model.GroupState
-)

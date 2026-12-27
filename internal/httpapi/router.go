@@ -177,9 +177,6 @@ func matchNode(node *routeNode, segments []string, idx int, method string, param
 		return nil
 	}
 	seg := segments[idx]
-	if seg == "" {
-		return nil
-	}
 	if next := node.static[seg]; next != nil {
 		if r := matchNode(next, segments, idx+1, method, params, anyMethod); r != nil {
 			return r

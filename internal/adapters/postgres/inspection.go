@@ -164,7 +164,7 @@ func (r *Repository) DeleteHealthInspectionReport(ctx context.Context, tenant, i
 	var status string
 	if err = tx.QueryRow(ctx, `SELECT status FROM health_inspection_job WHERE tenant_id=$1 AND id=$2 FOR UPDATE`, tenant, id).Scan(&status); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
-			return ErrNotFound
+			return model.ErrNotFound
 		}
 		return err
 	}

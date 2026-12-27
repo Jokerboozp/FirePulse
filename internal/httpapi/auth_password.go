@@ -22,7 +22,13 @@ func (s *Server) writeManagedSession(w http.ResponseWriter, r *http.Request, sta
 		return
 	}
 	permissions := effectivePermissions(state, u)
-	write(w, 200, map[string]any{"accessToken": token, "expiresIn": 28800, "tenantId": tenant, "role": "operator", "roleNames": roleNames(state, u), "permissions": permissionList(permissions), "displayName": u.DisplayName, "accessVersion": s.accessVersion(resolveUserDeviceScope(state, u), permissions, tenant), "platformVersion": version.Version})
+	access, err := s.accessSnapshot(r.Context(), tenant, state)
+	if err != nil {
+		s.fail(w, r, err, "读取设备范围失败")
+		return
+	}
+	scope := access.scopeFor(resolveUserDeviceScope(state, u), permissions, tenant)
+	write(w, 200, map[string]any{"accessToken": token, "expiresIn": 28800, "tenantId": tenant, "role": "operator", "roleNames": roleNames(state, u), "permissions": permissionList(permissions), "displayName": u.DisplayName, "accessVersion": scopeAccessVersion(scope, permissions, u.SessionVersion), "platformVersion": version.Version})
 }
 
 // roleNames lists the names of the roles assigned to u, for display; the

@@ -45,15 +45,6 @@ func (r *Repository) GetProtocolPackage(ctx context.Context, tenant, id string) 
 func (r *Repository) ListProtocolPackages(ctx context.Context, tenant string) ([]model.ProtocolPackage, error) {
 	return queryJSON[model.ProtocolPackage](ctx, r.pool, 0, `SELECT body FROM protocol_package WHERE tenant_id=$1 ORDER BY updated_at DESC,id`, tenant)
 }
-func (r *Repository) ListProtocolPackagesPage(ctx context.Context, tenant string, limit, offset int) ([]model.ProtocolPackage, int, error) {
-	limit, offset = normalizePage(limit, offset)
-	var total int
-	if err := r.pool.QueryRow(ctx, `SELECT count(*) FROM protocol_package WHERE tenant_id=$1`, tenant).Scan(&total); err != nil {
-		return nil, 0, err
-	}
-	items, err := queryJSON[model.ProtocolPackage](ctx, r.pool, limit, `SELECT body FROM protocol_package WHERE tenant_id=$1 ORDER BY updated_at DESC,id DESC LIMIT $2 OFFSET $3`, tenant, limit, offset)
-	return items, total, err
-}
 
 func (r *Repository) SaveProtocolDefinition(ctx context.Context, v model.ProtocolDefinition) error {
 	b, err := json.Marshal(v)
@@ -92,7 +83,7 @@ func (r *Repository) UpdateProtocolReleaseStatus(ctx context.Context, tenant, pr
 	var b []byte
 	if err = tx.QueryRow(ctx, `SELECT body FROM protocol_release WHERE tenant_id=$1 AND protocol_id=$2 AND version=$3 FOR UPDATE`, tenant, protocolID, version).Scan(&b); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
-			return ErrNotFound
+			return model.ErrNotFound
 		}
 		return err
 	}
@@ -146,29 +137,11 @@ func (r *Repository) ListListenerProducts(ctx context.Context) ([]model.Product,
 }
 
 func (r *Repository) DirectProductReleases(ctx context.Context, tenant string, ids []string) (map[string]model.ProtocolRelease, error) {
-	out := make(map[string]model.ProtocolRelease, len(ids))
 	if len(ids) == 0 {
-		return out, nil
+		return map[string]model.ProtocolRelease{}, nil
 	}
-	rows, err := r.pool.Query(ctx, `SELECT b.product_id, r.body-'config'-'samples'
+	return queryJSONMap[model.ProtocolRelease](ctx, r.pool, len(ids), `SELECT b.product_id, r.body-'config'-'samples'
  FROM product_protocol_binding b JOIN protocol_release r USING(tenant_id,protocol_id,version)
  WHERE b.tenant_id=$1 AND b.product_id=ANY($2)
  AND NOT EXISTS (SELECT 1 FROM onboarding_record o WHERE o.tenant_id=b.tenant_id AND o.id='template:'||b.product_id)`, tenant, ids)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var id string
-		var data []byte
-		var release model.ProtocolRelease
-		if err = rows.Scan(&id, &data); err != nil {
-			return nil, err
-		}
-		if err = json.Unmarshal(data, &release); err != nil {
-			return nil, err
-		}
-		out[id] = release
-	}
-	return out, rows.Err()
 }

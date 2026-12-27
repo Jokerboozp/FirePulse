@@ -26,7 +26,7 @@ function formatClock(value) {
 </script>
 
 <template>
-  <ui-drawer :model-value="modelValue" size="min(520px, 94vw)" destroy-on-close @update:model-value="emit('update:modelValue', $event)">
+  <ui-drawer :model-value="modelValue" size="min(520px, 94vw)" @update:model-value="emit('update:modelValue', $event)">
     <template #header>
       <div class="drawer-heading">
         <span class="section-kicker">执行过程</span>
@@ -63,14 +63,13 @@ function formatClock(value) {
         :description="[run.error.code, run.error.stage].filter(Boolean).join(' · ')"
         type="error"
         :closable="false"
-        show-icon
       />
 
       <section class="trace-section">
         <div class="section-title">
           <strong>事件时间线</strong><span>{{ run.events?.length || 0 }} 个事件</span>
         </div>
-        <ui-empty v-if="!run.events?.length" description="运行事件尚未到达" :image-size="64" />
+        <ui-empty v-if="!run.events?.length" description="运行事件尚未到达" />
         <ol v-else class="trace-list">
           <li v-for="event in run.events" :key="event.id" :class="`is-${event.status || 'info'}`">
             <i />

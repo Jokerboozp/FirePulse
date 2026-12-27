@@ -1,5 +1,4 @@
-import { watchEffect } from 'vue'
-import type { Directive } from 'vue'
+import { shallowRef, watchSyncEffect, type Directive, type ShallowRef } from 'vue'
 import { pinia } from './stores/index.ts'
 import { useSessionStore } from './stores/session.ts'
 
@@ -8,32 +7,23 @@ import { useSessionStore } from './stores/session.ts'
 // accessVersion stay reactive for existing callers.
 export const permissionState = useSessionStore(pinia)
 
-export function can(permission: string | string[]): boolean {
-  return permissionState.can(permission)
-}
+export const { can, refresh: refreshPermissions, applyAccessVersion } = permissionState
 
-export async function refreshPermissions() {
-  return permissionState.refresh()
-}
-
-export function applyAccessVersion(value = '') {
-  permissionState.applyAccessVersion(value)
-}
-
-type PermissionElement = HTMLElement & { __permissionValue?: string | string[]; __permissionStop?: () => void }
+type Permission = string | string[]
+type PermissionElement = HTMLElement & { __permission?: ShallowRef<Permission>; __permissionStop?: () => void }
 
 /** v-permission: hides the element unless the user holds the permission. */
-export const permissionDirective: Directive<PermissionElement, string | string[]> = {
+export const permissionDirective: Directive<PermissionElement, Permission> = {
   mounted(el, binding) {
-    el.__permissionValue = binding.value
-    el.__permissionStop = watchEffect(() => {
-      el.style.display = can(el.__permissionValue ?? []) ? '' : 'none'
-      el.setAttribute('data-permission', JSON.stringify(el.__permissionValue))
+    const permission = shallowRef(binding.value ?? [])
+    el.__permission = permission
+    el.__permissionStop = watchSyncEffect(() => {
+      el.style.display = can(permission.value) ? '' : 'none'
+      el.setAttribute('data-permission', JSON.stringify(permission.value))
     })
   },
   updated(el, binding) {
-    el.__permissionValue = binding.value
-    el.style.display = can(binding.value) ? '' : 'none'
+    if (el.__permission) el.__permission.value = binding.value ?? []
   },
   unmounted(el) {
     el.__permissionStop?.()

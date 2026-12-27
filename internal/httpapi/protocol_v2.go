@@ -183,30 +183,45 @@ func (s *Server) productProtocolBindingImpact(w http.ResponseWriter, r *http.Req
 	currentBinding, _ := s.engine.Repo.GetProductProtocolBinding(ctx, tenant, productID)
 
 	// Affected devices & online/offline breakdown (respecting caller's device scope).
-	devices, totalDevices, err := s.engine.Repo.ListManagedDevicesFiltered(ctx, ports.DeviceFilter{
+	const pageSize = 500
+	filter := ports.DeviceFilter{
 		TenantID:         tenant,
 		RestrictProducts: true,
 		ProductIDs:       []string{productID},
-	}, 500, 0)
-	if err != nil {
-		s.fail(w, r, err, "读取受影响设备失败")
-		return
 	}
+	totalDevices := 0
 	onlineDevices, offlineDevices := 0, 0
-	if len(devices) > 0 {
+	for offset := 0; ; offset += pageSize {
+		devices, total, listErr := s.engine.Repo.ListManagedDevicesFiltered(ctx, filter, pageSize, offset)
+		if listErr != nil {
+			s.fail(w, r, listErr, "读取受影响设备失败")
+			return
+		}
+		if offset == 0 {
+			totalDevices = total
+		}
+		if len(devices) == 0 {
+			break
+		}
 		ids := make([]string, 0, len(devices))
 		for _, d := range devices {
 			ids = append(ids, d.ID)
 		}
-		if states, stErr := s.engine.Repo.GetDeviceStatesByIDs(ctx, tenant, ids); stErr == nil {
-			for _, st := range states {
-				switch strings.ToUpper(strings.TrimSpace(st.BusinessStatus)) {
-				case "ONLINE", "ALARM":
-					onlineDevices++
-				case "OFFLINE", "SUSPECTED_OFFLINE":
-					offlineDevices++
-				}
+		states, stErr := s.engine.Repo.GetDeviceStatesByIDs(ctx, tenant, ids)
+		if stErr != nil {
+			s.fail(w, r, stErr, "读取受影响设备状态失败")
+			return
+		}
+		for _, st := range states {
+			switch strings.ToUpper(strings.TrimSpace(st.BusinessStatus)) {
+			case "ONLINE", "ALARM":
+				onlineDevices++
+			case "OFFLINE", "SUSPECTED_OFFLINE":
+				offlineDevices++
 			}
+		}
+		if offset+len(devices) >= total || len(devices) < pageSize {
+			break
 		}
 	}
 
@@ -503,8 +518,8 @@ func (s *Server) switchProduct(r *http.Request, protocolID, version, productID s
 		if l.Network == "" {
 			l.Network = strings.ToLower(product.Transport)
 		}
-		if l.Port < 1 || l.Port > 65535 || l.IdleTimeoutSec < 0 || l.IdleTimeoutSec > 3600 || (l.Network != "tcp" && l.Network != "udp") || !listenerSupports(release, l.Network) {
-			return model.ProductProtocolBinding{}, model.Invalid("监听端口、超时或协议 ingress 能力与网络不匹配")
+		if l.Port < 1 || l.Port > 65535 || l.IdleTimeoutSec < 0 || l.IdleTimeoutSec > 3600 || l.FrameMaxBytes < 0 || l.FrameMaxBytes > protocolworker.MaxFrameBytes || (l.Network != "tcp" && l.Network != "udp") || !listenerSupports(release, l.Network) {
+			return model.ProductProtocolBinding{}, model.Invalid("监听端口、超时、帧长度或协议 ingress 能力与网络不匹配")
 		}
 	}
 	profiles, err := s.engine.Repo.ListDeviceAccessProfiles(r.Context(), tenant)
@@ -582,19 +597,12 @@ func validateProtocolReleaseV2(release model.ProtocolRelease) error {
 	if strings.TrimSpace(release.Transport) == "" || strings.TrimSpace(release.PayloadFormat) == "" {
 		return errors.New("transport and payloadFormat are required")
 	}
-	switch release.ParserType {
-	case parser.GoProtocolParserName:
-		artifact, ok := release.Config["artifact"].(map[string]any)
-		if !ok || strings.TrimSpace(fmt.Sprint(artifact["path"])) == "" {
-			return errors.New("custom protocol release artifact is missing")
-		}
-		if artifact["runtime"] != protocolworker.Runtime {
-			return errors.New("protocol runtime must be go-protocol-v2")
-		}
-	case parser.StandardParserName:
-		return nil
-	default:
-		return errors.New("仅支持发布预编译 Go 协议包或内置标准协议")
+	artifact, ok := release.Config["artifact"].(map[string]any)
+	if !ok || strings.TrimSpace(fmt.Sprint(artifact["path"])) == "" {
+		return errors.New("custom protocol release artifact is missing")
+	}
+	if artifact["runtime"] != protocolworker.Runtime {
+		return errors.New("protocol runtime must be go-protocol-v2")
 	}
 	return nil
 }
