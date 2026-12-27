@@ -170,30 +170,25 @@ func stamp(in *model.SiteRecord, old *model.SiteRecord, actor string, now int64)
 	return nil
 }
 
-func find[T any](items []T, id string, key func(*T) string) int {
+func find[T any](items []T, id string, record func(*T) *model.SiteRecord) int {
 	for i := range items {
-		if key(&items[i]) == id {
+		if record(&items[i]).ID == id {
 			return i
 		}
 	}
 	return -1
 }
 
-func unitID(v *model.SiteUnit) string         { return v.ID }
-func buildingID(v *model.SiteBuilding) string { return v.ID }
-func floorID(v *model.SiteFloor) string       { return v.ID }
-func pointID(v *model.SitePoint) string       { return v.ID }
-
 func unitRecord(v *model.SiteUnit) *model.SiteRecord         { return &v.SiteRecord }
 func buildingRecord(v *model.SiteBuilding) *model.SiteRecord { return &v.SiteRecord }
 func floorRecord(v *model.SiteFloor) *model.SiteRecord       { return &v.SiteRecord }
 func pointRecord(v *model.SitePoint) *model.SiteRecord       { return &v.SiteRecord }
 
-func findExisting[T any](items []T, id, label string, key func(*T) string) (int, error) {
+func findExisting[T any](items []T, id, label string, record func(*T) *model.SiteRecord) (int, error) {
 	if id == "" {
 		return -1, nil
 	}
-	index := find(items, id, key)
+	index := find(items, id, record)
 	if index < 0 {
 		return -1, missing(label)
 	}
@@ -217,7 +212,7 @@ func upsertStamped[T any](items *[]T, index int, item *T, record func(*T) *model
 }
 
 func findVersioned[T any](items []T, id string, version int64, label string, record func(*T) *model.SiteRecord) (int, error) {
-	index := find(items, id, func(v *T) string { return record(v).ID })
+	index := find(items, id, record)
 	if index < 0 {
 		return -1, missing(label)
 	}
@@ -236,7 +231,7 @@ func (s *Service) SaveUnit(ctx context.Context, tenant, actor string, in model.S
 	}
 	result, err := s.apply(ctx, tenant, func(state *model.SiteState, now int64) (any, error) {
 		v := in
-		index, err := findExisting(state.Units, v.ID, "单位", unitID)
+		index, err := findExisting(state.Units, v.ID, "单位", unitRecord)
 		if err != nil {
 			return nil, err
 		}
@@ -296,10 +291,10 @@ func (s *Service) SaveBuilding(ctx context.Context, tenant, actor string, in mod
 	}
 	result, err := s.apply(ctx, tenant, func(state *model.SiteState, now int64) (any, error) {
 		v := in
-		if find(state.Units, v.UnitID, unitID) < 0 {
+		if find(state.Units, v.UnitID, unitRecord) < 0 {
 			return nil, missing("所属单位")
 		}
-		index, err := findExisting(state.Buildings, v.ID, "建筑", buildingID)
+		index, err := findExisting(state.Buildings, v.ID, "建筑", buildingRecord)
 		if err != nil {
 			return nil, err
 		}
@@ -361,10 +356,10 @@ func (s *Service) SaveFloor(ctx context.Context, tenant, actor string, in model.
 	}
 	result, err := s.apply(ctx, tenant, func(state *model.SiteState, now int64) (any, error) {
 		v := in
-		if find(state.Buildings, v.BuildingID, buildingID) < 0 {
+		if find(state.Buildings, v.BuildingID, buildingRecord) < 0 {
 			return nil, missing("所属建筑")
 		}
-		index, err := findExisting(state.Floors, v.ID, "楼层", floorID)
+		index, err := findExisting(state.Floors, v.ID, "楼层", floorRecord)
 		if err != nil {
 			return nil, err
 		}
@@ -397,14 +392,11 @@ func (s *Service) SaveFloor(ctx context.Context, tenant, actor string, in model.
 func (s *Service) SetFloorPlan(ctx context.Context, tenant, actor, id string, version int64, plan model.FloorPlan) (model.SiteFloor, *model.FloorPlan, error) {
 	var previous *model.FloorPlan
 	result, err := s.apply(ctx, tenant, func(state *model.SiteState, now int64) (any, error) {
-		index := find(state.Floors, id, floorID)
-		if index < 0 {
-			return nil, missing("楼层")
-		}
-		v := state.Floors[index]
-		if err := requireVersion(v.SiteRecord, version); err != nil {
+		index, err := findVersioned(state.Floors, id, version, "楼层", floorRecord)
+		if err != nil {
 			return nil, err
 		}
+		v := state.Floors[index]
 		previous = v.Plan
 		plan.UploadedAt = now
 		v.Plan = &plan
@@ -448,7 +440,7 @@ func validFraction(v *float64) bool {
 // checks the coordinates.
 func placePoint(state *model.SiteState, v *model.SitePoint) error {
 	if v.FloorID != "" {
-		index := find(state.Floors, v.FloorID, floorID)
+		index := find(state.Floors, v.FloorID, floorRecord)
 		if index < 0 {
 			return missing("楼层")
 		}
@@ -459,7 +451,7 @@ func placePoint(state *model.SiteState, v *model.SitePoint) error {
 		v.BuildingID = floor.BuildingID
 	}
 	if v.BuildingID != "" {
-		index := find(state.Buildings, v.BuildingID, buildingID)
+		index := find(state.Buildings, v.BuildingID, buildingRecord)
 		if index < 0 {
 			return missing("建筑")
 		}
@@ -468,7 +460,7 @@ func placePoint(state *model.SiteState, v *model.SitePoint) error {
 		}
 		v.UnitID = state.Buildings[index].UnitID
 	}
-	if find(state.Units, v.UnitID, unitID) < 0 {
+	if find(state.Units, v.UnitID, unitRecord) < 0 {
 		return missing("所属单位")
 	}
 	if (v.X == nil) != (v.Y == nil) {
@@ -478,7 +470,7 @@ func placePoint(state *model.SiteState, v *model.SitePoint) error {
 		if !validFraction(v.X) || !validFraction(v.Y) {
 			return invalid("平面图坐标须在 0 至 1 之间")
 		}
-		floor := find(state.Floors, v.FloorID, floorID)
+		floor := find(state.Floors, v.FloorID, floorRecord)
 		if floor < 0 || state.Floors[floor].Plan == nil {
 			return invalid("请先为楼层上传平面图再标注位置")
 		}
@@ -496,7 +488,7 @@ func (s *Service) SavePoint(ctx context.Context, tenant, actor string, in model.
 		if err := placePoint(state, &v); err != nil {
 			return nil, err
 		}
-		index, err := findExisting(state.Points, v.ID, "点位", pointID)
+		index, err := findExisting(state.Points, v.ID, "点位", pointRecord)
 		if err != nil {
 			return nil, err
 		}
@@ -578,13 +570,13 @@ func locate(state model.SiteState, candidates []int, componentID string) *model.
 		x, y := *point.X, *point.Y
 		location.X, location.Y = &x, &y
 	}
-	if i := find(state.Units, point.UnitID, unitID); i >= 0 {
+	if i := find(state.Units, point.UnitID, unitRecord); i >= 0 {
 		location.UnitName = state.Units[i].Name
 	}
-	if i := find(state.Buildings, point.BuildingID, buildingID); i >= 0 {
+	if i := find(state.Buildings, point.BuildingID, buildingRecord); i >= 0 {
 		location.BuildingName = state.Buildings[i].Name
 	}
-	if i := find(state.Floors, point.FloorID, floorID); i >= 0 {
+	if i := find(state.Floors, point.FloorID, floorRecord); i >= 0 {
 		location.FloorName = state.Floors[i].Name
 	}
 	return location

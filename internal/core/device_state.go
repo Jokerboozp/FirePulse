@@ -498,11 +498,7 @@ func (e *Engine) maybeRaiseOfflineAlarm(ctx context.Context, state model.DeviceS
 		return err
 	}
 	if created {
-		if e.Metrics != nil {
-			e.Metrics.Inc("alarm_trigger_total")
-		}
-		payload, _ := json.Marshal(saved)
-		e.publishEvent(ctx, model.TopicAlarmRaised, saved.ID, saved.MQTTTopic("raised"), payload)
+		e.publishNewAlarm(ctx, saved)
 		e.flushOutbox(ctx)
 	}
 	return nil

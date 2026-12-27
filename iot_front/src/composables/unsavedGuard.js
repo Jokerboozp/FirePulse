@@ -18,14 +18,8 @@ export function hasUnsaved() {
 }
 
 // 有未保存内容时询问是否放弃；用户确认放弃或没有未保存内容时返回 true。
-export async function confirmDiscard(message = '当前有未保存的修改，离开后将丢失。确定离开？') {
-  if (!hasUnsaved()) return true
-  try {
-    await UiMessageBox.confirm(message, '放弃未保存的修改', { confirmButtonText: '放弃修改', cancelButtonText: '继续编辑' })
-    return true
-  } catch {
-    return false
-  }
+export function confirmDiscard(message = '当前有未保存的修改，离开后将丢失。确定离开？') {
+  return confirmClose(hasUnsaved(), message)
 }
 
 function onBeforeUnload(event) {

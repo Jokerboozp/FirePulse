@@ -518,7 +518,7 @@ func (e *Engine) handleStandard(ctx context.Context, b []byte) error {
 			return err
 		}
 	}
-	if len(components) == 0 && msg.MessageType != model.AlarmReport && directAlarmCleared(msg) {
+	if len(components) == 0 && msg.MessageType != model.AlarmReport {
 		if err := e.recoverDirectAlarms(ctx, msg); err != nil {
 			return err
 		}

@@ -486,7 +486,6 @@ async function openRecordings() {
 async function queryRecordings() {
   if (!props.cameraId) return
   const cameraId = props.cameraId
-  const seq = cameraSeq
   const reqSeq = ++recordingsReqSeq
   recordingsLoading.value = true
   try {
@@ -495,14 +494,14 @@ async function queryRecordings() {
       end: playbackRange.value.end
     })
     const res = await api(`/api/v1/cameras/${encodeURIComponent(cameraId)}/recordings?${q}`)
-    if (seq !== cameraSeq || reqSeq !== recordingsReqSeq) return
+    if (reqSeq !== recordingsReqSeq) return
     recordings.value = res.items || []
   } catch (err) {
-    if (seq !== cameraSeq || reqSeq !== recordingsReqSeq) return
+    if (reqSeq !== recordingsReqSeq) return
     recordings.value = []
     notifyError(err)
   } finally {
-    if (seq === cameraSeq && reqSeq === recordingsReqSeq) recordingsLoading.value = false
+    if (reqSeq === recordingsReqSeq) recordingsLoading.value = false
   }
 }
 

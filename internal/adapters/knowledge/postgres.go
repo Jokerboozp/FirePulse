@@ -127,6 +127,18 @@ func (p *Postgres) IndexKnowledgeBatch(ctx context.Context, inputs []ports.Knowl
 	return p.indexBatch(ctx, inputs, true)
 }
 
+func (p *Postgres) beginVersionTx(ctx context.Context) (pgx.Tx, error) {
+	tx, err := p.pool.Begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if _, err = tx.Exec(ctx, `SELECT pg_advisory_xact_lock($1)`, knowledgeVersionLock); err != nil {
+		_ = tx.Rollback(ctx)
+		return nil, err
+	}
+	return tx, nil
+}
+
 func (p *Postgres) indexBatch(ctx context.Context, inputs []ports.KnowledgeIndexInput, replace bool) error {
 	if len(inputs) == 0 {
 		return nil
@@ -159,14 +171,11 @@ func (p *Postgres) indexBatch(ctx context.Context, inputs []ports.KnowledgeIndex
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	tx, err := p.pool.Begin(ctx)
+	tx, err := p.beginVersionTx(ctx)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback(ctx)
-	if _, err = tx.Exec(ctx, `SELECT pg_advisory_xact_lock($1)`, knowledgeVersionLock); err != nil {
-		return err
-	}
 	// Lock the original metadata row as well as the index version. Deleting a
 	// document cascades all versions, and an already deleted document cannot be
 	// resurrected by a background embedding request that finishes late.
@@ -323,14 +332,11 @@ func (p *Postgres) ResetIndex(ctx context.Context) error {
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	tx, err := p.pool.Begin(ctx)
+	tx, err := p.beginVersionTx(ctx)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback(ctx)
-	if _, err = tx.Exec(ctx, `SELECT pg_advisory_xact_lock($1)`, knowledgeVersionLock); err != nil {
-		return err
-	}
 	// A restarted/retried rebuild supersedes unfinished attempts. Their model
 	// descriptors remain available for audit, but their partial chunks and
 	// indexes have never served readers and need not accumulate on each retry.
@@ -417,14 +423,11 @@ func (p *Postgres) ActivateIndex(ctx context.Context) error {
 	if p.pending == "" {
 		return nil
 	}
-	tx, err := p.pool.Begin(ctx)
+	tx, err := p.beginVersionTx(ctx)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback(ctx)
-	if _, err = tx.Exec(ctx, `SELECT pg_advisory_xact_lock($1)`, knowledgeVersionLock); err != nil {
-		return err
-	}
 	var missing int
 	if err = p.checkExpectedConfig(ctx, tx); err != nil {
 		return err
@@ -546,14 +549,11 @@ func (p *Postgres) PersistActiveEmbeddingConfig(ctx context.Context) error {
 	if p.options.ExpectedConfig == nil {
 		return nil
 	}
-	tx, err := p.pool.Begin(ctx)
+	tx, err := p.beginVersionTx(ctx)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback(ctx)
-	if _, err = tx.Exec(ctx, `SELECT pg_advisory_xact_lock($1)`, knowledgeVersionLock); err != nil {
-		return err
-	}
 	if err = p.checkExpectedConfig(ctx, tx); err != nil {
 		return err
 	}

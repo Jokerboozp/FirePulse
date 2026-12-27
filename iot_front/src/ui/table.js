@@ -1,5 +1,4 @@
 import { computed, defineComponent, h, nextTick, onBeforeUnmount, onMounted, onUpdated, ref, watch } from 'vue'
-import { ChevronDown, ChevronRight } from '@lucide/vue'
 import { UiCheckbox, UiEmpty } from './core-controls.js'
 import { flattenSlotNodes } from './slot-nodes.js'
 
@@ -36,7 +35,6 @@ export const UiTable = defineComponent({
   emits: ['selection-change', 'update:checkedRowKeys'],
   setup(props, { attrs, slots, emit }) {
     const internalKeys = ref([])
-    const expandedKeys = ref(new Set())
     const scrollRef = ref(null)
     const hasScrollLeft = ref(false)
     const hasScrollRight = ref(false)
@@ -116,13 +114,6 @@ export const UiTable = defineComponent({
       )
     }
 
-    function toggleExpand(k) {
-      const next = new Set(expandedKeys.value)
-      if (next.has(k)) next.delete(k)
-      else next.add(k)
-      expandedKeys.value = next
-    }
-
     function renderCards(columns) {
       const fields = columns.filter(column => Boolean(column.title))
       const actions = columns.filter(column => !column.title)
@@ -158,14 +149,6 @@ export const UiTable = defineComponent({
           const field = node.props || {}
           if (field.type === 'selection')
             return { type: 'selection', key: '__selection__', width: Number(field.width) || 44, align: field.align || undefined }
-          if (field.type === 'expand')
-            return {
-              type: 'expand',
-              key: '__expand__',
-              width: Number(field.width) || 44,
-              align: field.align || undefined,
-              renderExpand: (row, rowIndex) => node.children?.default?.({ row, $index: rowIndex })
-            }
           return {
             key: field.prop || `column-${index}`,
             title: node.children?.header ? () => node.children.header() : field.label || '',
@@ -198,13 +181,11 @@ export const UiTable = defineComponent({
       const fixedClass = col => (col.fixed === 'right' ? 'is-fixed-right' : col.fixed === 'left' ? 'is-fixed-left' : '')
 
       const tbodyRows = []
-      const expandCol = columns.find(c => c.type === 'expand')
       if (props.data.length) {
         props.data.forEach((row, rowIndex) => {
           const rk = keyOf(row, rowIndex)
           const extra = attrs.rowProps?.(row, rowIndex) || {}
           const customClass = props.rowClassName?.({ row, rowIndex })
-          const isExpanded = expandCol && expandedKeys.value.has(rk)
 
           tbodyRows.push(
             h(
@@ -229,21 +210,6 @@ export const UiTable = defineComponent({
                     })
                   ])
                 }
-                if (col.type === 'expand') {
-                  return h('td', { key: col.key, class: 'ui-table__td ui-table__td--center', style: colStyle(col) }, [
-                    h(
-                      'button',
-                      {
-                        type: 'button',
-                        class: 'ui-table__expand-btn',
-                        'aria-expanded': isExpanded ? 'true' : 'false',
-                        'aria-label': isExpanded ? '收起详情' : '展开详情',
-                        onClick: () => toggleExpand(rk)
-                      },
-                      [h(isExpanded ? ChevronDown : ChevronRight)]
-                    )
-                  ])
-                }
                 const content = col.render(row, rowIndex)
                 const titleAttr = col.ellipsis ? col.rawText(row) || undefined : undefined
                 return h(
@@ -259,14 +225,6 @@ export const UiTable = defineComponent({
               })
             )
           )
-
-          if (isExpanded) {
-            tbodyRows.push(
-              h('tr', { key: `${rk}__expand`, class: 'ui-table__expand-row' }, [
-                h('td', { colspan: columns.length, class: 'ui-table__expand-cell' }, expandCol.renderExpand(row, rowIndex))
-              ])
-            )
-          }
         })
       }
 
@@ -312,9 +270,6 @@ export const UiTable = defineComponent({
                           'onUpdate:modelValue': checked => updateKeys(checked ? [...allRowKeys] : [])
                         })
                       ])
-                    }
-                    if (col.type === 'expand') {
-                      return h('th', { key: col.key, class: 'ui-table__th ui-table__td--center', style: colStyle(col) })
                     }
                     return h(
                       'th',

@@ -41,22 +41,25 @@ watch([keyword, statusFilter], (_, __, onCleanup) => {
   const timer = setTimeout(load, 200)
   onCleanup(() => clearTimeout(timer))
 })
-const blank = () => ({
-  id: '',
-  name: '',
-  description: '',
-  alarmType: 'FIRE_RISK',
-  level: 'HIGH',
-  productId: '',
-  match: 'all',
-  expression: '',
-  durationSeconds: 0,
-  cooldownSeconds: 0,
-  activeStart: '',
-  activeEnd: '',
-  enabled: true
-})
-const form = reactive(blank())
+
+function ruleForm(rule) {
+  return {
+    id: rule?.id || '',
+    name: rule?.name || '',
+    description: rule?.description || '',
+    alarmType: rule?.alarmType || 'FIRE_RISK',
+    level: rule?.level || 'HIGH',
+    productId: rule?.productId || '',
+    match: rule?.match || 'all',
+    expression: rule?.expression || '',
+    durationSeconds: Number(rule?.durationSeconds) || 0,
+    cooldownSeconds: Number(rule?.cooldownSeconds) || 0,
+    activeStart: rule?.activeStart || '',
+    activeEnd: rule?.activeEnd || '',
+    enabled: rule?.enabled ?? true
+  }
+}
+const form = reactive(ruleForm())
 const conditionOperators = [
   { label: '大于 (>)', value: '>' },
   { label: '大于等于 (>=)', value: '>=' },
@@ -219,6 +222,11 @@ function parseScalar(raw) {
   return s
 }
 
+function normalizeConditions(conditions, defaultOp) {
+  if (!Array.isArray(conditions)) return []
+  return conditions.map(c => ({ field: c.field || '', operator: c.operator || defaultOp, value: c.value ?? '' }))
+}
+
 function normalizeVisualAction(a = {}) {
   const type = String(a.type || 'LOCATE_FLOORPLAN').trim().toUpperCase()
   return {
@@ -288,8 +296,8 @@ function applyFirePreset(key) {
     enabled: false
   })
   expressionMode.value = false
-  visualConditions.value = (d.conditions || []).map(c => ({ field: c.field || '', operator: c.operator || '>', value: c.value ?? '' }))
-  visualRecovery.value = (d.recovery || []).map(c => ({ field: c.field || '', operator: c.operator || '<', value: c.value ?? '' }))
+  visualConditions.value = normalizeConditions(d.conditions, '>')
+  visualRecovery.value = normalizeConditions(d.recovery, '<')
   visualActions.value = (d.actions || []).map(normalizeVisualAction)
   selectedPreset.value = ''
   UiMessage.success(`已填入预设“${preset.label}”（默认草稿，可按现场阈值调整后保存）`)
@@ -375,37 +383,12 @@ async function load() {
 const { changePage, changePageSize } = usePagedList(load, { page, pageSize })
 
 function open(value) {
-  Object.assign(
-    form,
-    blank(),
-    value
-      ? {
-          id: value.id || '',
-          name: value.name || '',
-          description: value.description || '',
-          alarmType: value.alarmType || 'FIRE_RISK',
-          level: value.level || 'HIGH',
-          productId: value.productId || '',
-          match: value.match || 'all',
-          expression: value.expression || '',
-          durationSeconds: Number(value.durationSeconds) || 0,
-          cooldownSeconds: Number(value.cooldownSeconds) || 0,
-          activeStart: value.activeStart || '',
-          activeEnd: value.activeEnd || '',
-          enabled: value.enabled ?? true
-        }
-      : {}
-  )
-  expressionMode.value = Boolean(String(value?.expression || '').trim())
-  const rawCond = Array.isArray(value?.conditions) && value.conditions.length
-    ? value.conditions
-    : expressionMode.value
-      ? []
-      : [{ field: 'temperature', operator: '>', value: 80 }]
-  visualConditions.value = rawCond.map(c => ({ field: c.field || '', operator: c.operator || '>', value: c.value ?? '' }))
-  visualRecovery.value = Array.isArray(value?.recovery)
-    ? value.recovery.map(c => ({ field: c.field || '', operator: c.operator || '<', value: c.value ?? '' }))
-    : []
+  Object.assign(form, ruleForm(value))
+  expressionMode.value = Boolean(String(form.expression).trim())
+  const conditions = normalizeConditions(value?.conditions, '>')
+  if (!conditions.length && !expressionMode.value) conditions.push({ field: 'temperature', operator: '>', value: 80 })
+  visualConditions.value = conditions
+  visualRecovery.value = normalizeConditions(value?.recovery, '<')
   visualActions.value = Array.isArray(value?.actions) ? value.actions.map(normalizeVisualAction) : []
   trialDevice.value = ''
   trial.value = null

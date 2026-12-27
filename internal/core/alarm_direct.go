@@ -30,11 +30,7 @@ func (e *Engine) raiseDirectAlarm(ctx context.Context, msg model.StandardMessage
 		return saved, false, err
 	}
 	if created {
-		if e.Metrics != nil {
-			e.Metrics.Inc("alarm_trigger_total")
-		}
-		payload, _ := json.Marshal(saved)
-		e.publishEvent(ctx, model.TopicAlarmRaised, saved.ID, saved.MQTTTopic("raised"), payload)
+		e.publishNewAlarm(ctx, saved)
 	}
 	e.flushOutbox(ctx)
 	return saved, created, nil
@@ -194,27 +190,43 @@ func directAlarmMetadata(msg model.StandardMessage) (string, string) {
 	return alarmType, level
 }
 
-func directAlarmCleared(msg model.StandardMessage) bool {
-	// Old immutable protocol releases expose aggregate objects without a safe
-	// component identity contract. Never guess a whole-controller recovery.
-	if msg.Event["type"] == "COMPONENT_STATUS" {
-		if _, exists := msg.Event["objects"]; exists {
-			return false
-		}
-	}
-	if msg.MessageType != model.PropertyReport && msg.MessageType != model.StateChange {
-		return false
-	}
-	return len(clearedDirectAlarmTypes(msg)) > 0
+// A normal flag clears only its own category. Missing flags carry no recovery evidence.
+var directRecoveryFlags = []struct {
+	alarmType string
+	keys      []string
+}{
+	{"FIRE", []string{"fireAlarm"}},
+	{"SMOKE_DETECTED", []string{"smoke", "smokeDetected"}},
+	{"DEVICE_FAULT", []string{"fault", "powerFault", "openCircuit", "shortCircuit", "removed", "sensorFault", "upgradeFault"}},
+	{"DEVICE_OFFLINE", []string{"offline"}},
+	{"MANUAL_ALARM", []string{"alarm"}},
 }
 
-var directRecoverableAlarmTypes = []string{"FIRE", "SMOKE_DETECTED", "FLAME_DETECTED", "WATER_PRESSURE_LOW", "ELECTRICAL_FIRE", "GAS_LEAK", "DEVICE_FAULT", "DEVICE_OFFLINE", "MANUAL_ALARM"}
+func recoveryFlagsCleared(msg model.StandardMessage, keys []string) bool {
+	found := false
+	for _, key := range keys {
+		if value, ok := messageValue(msg, key); ok {
+			if truthy(value) {
+				return false
+			}
+			found = true
+		}
+	}
+	return found
+}
 
 func clearedDirectAlarmTypes(msg model.StandardMessage) []string {
+	if msg.MessageType != model.PropertyReport && msg.MessageType != model.StateChange {
+		return nil
+	}
+	// Older protocol releases expose aggregate objects without safe component identities.
+	if _, legacy := msg.Event["objects"]; legacy && msg.Event["type"] == "COMPONENT_STATUS" {
+		return nil
+	}
 	var types []string
-	for _, kind := range directRecoverableAlarmTypes {
-		if directAlarmTypeCleared(msg, kind) {
-			types = append(types, kind)
+	for _, rule := range directRecoveryFlags {
+		if recoveryFlagsCleared(msg, rule.keys) {
+			types = append(types, rule.alarmType)
 		}
 	}
 	return types

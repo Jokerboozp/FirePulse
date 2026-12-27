@@ -3,6 +3,7 @@ package aiworkflow
 import (
 	"context"
 	"fmt"
+	"maps"
 	"math"
 	"strings"
 	"time"
@@ -21,6 +22,23 @@ func (e *Service) RunDeterministicCheckers(ctx context.Context, req plugin.Inspe
 		err = fmt.Errorf("%s", strings.Join(report.Warnings, "、"))
 	}
 	return findings, err
+}
+
+func deviceFinding(item *plugin.InspectionDevice, checkerID string, finding plugin.InspectionFinding) plugin.InspectionFinding {
+	finding.CheckerID = checkerID
+	finding.DeviceID = item.Device.ID
+	finding.DeviceName = item.Device.Name
+	finding.ProductID = item.Device.ProductID
+	finding.DeviceCategory = item.Product.Category
+	return finding
+}
+
+func latestProperties(messages []model.StandardMessage) map[string]any {
+	latest := map[string]any{}
+	for _, msg := range messages {
+		maps.Copy(latest, msg.Properties)
+	}
+	return latest
 }
 
 type propReading struct {
@@ -54,17 +72,12 @@ func (c *offlineCommChecker) Check(ctx context.Context, req plugin.InspectionReq
 	silentCutoff := req.Now - int64(24*time.Hour/time.Millisecond)
 	for _, item := range fleet {
 		if item.Samples.Switches >= 6 {
-			findings = append(findings, plugin.InspectionFinding{
-				CheckerID:      c.ID(),
-				Severity:       "MEDIUM",
-				Category:       "communication_jitter",
-				DeviceID:       item.Device.ID,
-				DeviceName:     item.Device.Name,
-				ProductID:      item.Device.ProductID,
-				DeviceCategory: item.Product.Category,
-				Summary:        fmt.Sprintf("近 24 小时在线与离线状态切换 %d 次，请核查供电与网络", item.Samples.Switches),
-				Evidence:       map[string]any{"switches": item.Samples.Switches},
-			})
+			findings = append(findings, deviceFinding(&item, c.ID(), plugin.InspectionFinding{
+				Severity: "MEDIUM",
+				Category: "communication_jitter",
+				Summary:  fmt.Sprintf("近 24 小时在线与离线状态切换 %d 次，请核查供电与网络", item.Samples.Switches),
+				Evidence: map[string]any{"switches": item.Samples.Switches},
+			}))
 		}
 		status := "NEVER_SEEN"
 		if item.HasState && item.State.BusinessStatus != "" {
@@ -72,41 +85,26 @@ func (c *offlineCommChecker) Check(ctx context.Context, req plugin.InspectionReq
 		}
 		switch {
 		case status == "OFFLINE":
-			findings = append(findings, plugin.InspectionFinding{
-				CheckerID:      c.ID(),
-				Severity:       "HIGH",
-				Category:       "offline_comm",
-				DeviceID:       item.Device.ID,
-				DeviceName:     item.Device.Name,
-				ProductID:      item.Device.ProductID,
-				DeviceCategory: item.Product.Category,
-				Summary:        "设备已离线，请检查供电、网关及现场通信链路",
-				Evidence:       map[string]any{"businessStatus": status, "lastSeenAt": item.State.LastSeenAt},
-			})
+			findings = append(findings, deviceFinding(&item, c.ID(), plugin.InspectionFinding{
+				Severity: "HIGH",
+				Category: "offline_comm",
+				Summary:  "设备已离线，请检查供电、网关及现场通信链路",
+				Evidence: map[string]any{"businessStatus": status, "lastSeenAt": item.State.LastSeenAt},
+			}))
 		case status == "SUSPECTED_OFFLINE":
-			findings = append(findings, plugin.InspectionFinding{
-				CheckerID:      c.ID(),
-				Severity:       "MEDIUM",
-				Category:       "offline_comm",
-				DeviceID:       item.Device.ID,
-				DeviceName:     item.Device.Name,
-				ProductID:      item.Device.ProductID,
-				DeviceCategory: item.Product.Category,
-				Summary:        "设备疑似离线（超过上报周期未见新报文）",
-				Evidence:       map[string]any{"businessStatus": status, "lastSeenAt": item.State.LastSeenAt},
-			})
+			findings = append(findings, deviceFinding(&item, c.ID(), plugin.InspectionFinding{
+				Severity: "MEDIUM",
+				Category: "offline_comm",
+				Summary:  "设备疑似离线（超过上报周期未见新报文）",
+				Evidence: map[string]any{"businessStatus": status, "lastSeenAt": item.State.LastSeenAt},
+			}))
 		case item.HasState && item.State.LastSeenAt > 0 && item.State.LastSeenAt < silentCutoff:
-			findings = append(findings, plugin.InspectionFinding{
-				CheckerID:      c.ID(),
-				Severity:       "MEDIUM",
-				Category:       "offline_comm",
-				DeviceID:       item.Device.ID,
-				DeviceName:     item.Device.Name,
-				ProductID:      item.Device.ProductID,
-				DeviceCategory: item.Product.Category,
-				Summary:        "设备超过 24 小时无上报数据",
-				Evidence:       map[string]any{"lastSeenAt": item.State.LastSeenAt},
-			})
+			findings = append(findings, deviceFinding(&item, c.ID(), plugin.InspectionFinding{
+				Severity: "MEDIUM",
+				Category: "offline_comm",
+				Summary:  "设备超过 24 小时无上报数据",
+				Evidence: map[string]any{"lastSeenAt": item.State.LastSeenAt},
+			}))
 		}
 	}
 	return findings, nil
@@ -126,29 +124,19 @@ func (c *sensorStuckChecker) Check(ctx context.Context, req plugin.InspectionReq
 		if item.Product.ThingModel == nil || len(item.Product.ThingModel.Properties) == 0 {
 			continue
 		}
-		latest := map[string]any{}
-		for _, m := range item.Samples.Messages {
-			for k, v := range m.Properties {
-				latest[k] = v
-			}
-		}
+		latest := latestProperties(item.Samples.Messages)
 		for _, field := range item.Product.ThingModel.Properties {
 			val, ok := toFloat(latest[field.Identifier])
 			if !ok {
 				continue
 			}
 			if (field.Min != nil && val < *field.Min) || (field.Max != nil && val > *field.Max) {
-				findings = append(findings, plugin.InspectionFinding{
-					CheckerID:      c.ID(),
-					Severity:       "HIGH",
-					Category:       "sensor_stuck",
-					DeviceID:       item.Device.ID,
-					DeviceName:     item.Device.Name,
-					ProductID:      item.Device.ProductID,
-					DeviceCategory: item.Product.Category,
-					Summary:        fmt.Sprintf("测点 %s(%s) 当前值 %.2f 超出量程范围", field.Name, field.Identifier, val),
-					Evidence:       map[string]any{"property": field.Identifier, "value": val, "min": field.Min, "max": field.Max},
-				})
+				findings = append(findings, deviceFinding(&item, c.ID(), plugin.InspectionFinding{
+					Severity: "HIGH",
+					Category: "sensor_stuck",
+					Summary:  fmt.Sprintf("测点 %s(%s) 当前值 %.2f 超出量程范围", field.Name, field.Identifier, val),
+					Evidence: map[string]any{"property": field.Identifier, "value": val, "min": field.Min, "max": field.Max},
+				}))
 				continue
 			}
 			pts := readings(item, field.Identifier, since24h, 8)
@@ -157,17 +145,12 @@ func (c *sensorStuckChecker) Check(ctx context.Context, req plugin.InspectionReq
 					prev, next := pts[i-1].val, pts[i].val
 					gap := pts[i].ts - pts[i-1].ts
 					if gap > 0 && gap <= 300000 && math.Abs(next-prev) >= 0.3*(*field.Max-*field.Min) {
-						findings = append(findings, plugin.InspectionFinding{
-							CheckerID:      c.ID(),
-							Severity:       "MEDIUM",
-							Category:       "sensor_jump",
-							DeviceID:       item.Device.ID,
-							DeviceName:     item.Device.Name,
-							ProductID:      item.Device.ProductID,
-							DeviceCategory: item.Product.Category,
-							Summary:        fmt.Sprintf("测点 %s 在 %d 秒内由 %.2f 跳变至 %.2f，请核实现场工况", field.Identifier, gap/1000, prev, next),
-							Evidence:       map[string]any{"property": field.Identifier, "from": prev, "to": next, "intervalMs": gap},
-						})
+						findings = append(findings, deviceFinding(&item, c.ID(), plugin.InspectionFinding{
+							Severity: "MEDIUM",
+							Category: "sensor_jump",
+							Summary:  fmt.Sprintf("测点 %s 在 %d 秒内由 %.2f 跳变至 %.2f，请核实现场工况", field.Identifier, gap/1000, prev, next),
+							Evidence: map[string]any{"property": field.Identifier, "from": prev, "to": next, "intervalMs": gap},
+						}))
 						break
 					}
 				}
@@ -183,17 +166,12 @@ func (c *sensorStuckChecker) Check(ctx context.Context, req plugin.InspectionReq
 						}
 					}
 					if allSame {
-						findings = append(findings, plugin.InspectionFinding{
-							CheckerID:      c.ID(),
-							Severity:       "MEDIUM",
-							Category:       "sensor_stuck",
-							DeviceID:       item.Device.ID,
-							DeviceName:     item.Device.Name,
-							ProductID:      item.Device.ProductID,
-							DeviceCategory: item.Product.Category,
-							Summary:        fmt.Sprintf("测点 %s(%s) 连续 %d 次读数恒定为 %.2f，疑似传感器死值/卡滞", field.Name, field.Identifier, len(pts), firstVal),
-							Evidence:       map[string]any{"property": field.Identifier, "stuckValue": firstVal, "samples": len(pts)},
-						})
+						findings = append(findings, deviceFinding(&item, c.ID(), plugin.InspectionFinding{
+							Severity: "MEDIUM",
+							Category: "sensor_stuck",
+							Summary:  fmt.Sprintf("测点 %s(%s) 连续 %d 次读数恒定为 %.2f，疑似传感器死值/卡滞", field.Name, field.Identifier, len(pts), firstVal),
+							Evidence: map[string]any{"property": field.Identifier, "stuckValue": firstVal, "samples": len(pts)},
+						}))
 					}
 				}
 			}
@@ -226,17 +204,12 @@ func (c *degradationTrendChecker) Check(ctx context.Context, req plugin.Inspecti
 	var findings []plugin.InspectionFinding
 	since7d := req.Now - int64(7*24*time.Hour/time.Millisecond)
 	addFinding := func(item plugin.InspectionDevice, severity, summary string, evidence map[string]any) {
-		findings = append(findings, plugin.InspectionFinding{
-			CheckerID:      c.ID(),
-			Severity:       severity,
-			Category:       "degradation_trend",
-			DeviceID:       item.Device.ID,
-			DeviceName:     item.Device.Name,
-			ProductID:      item.Device.ProductID,
-			DeviceCategory: item.Product.Category,
-			Summary:        summary,
-			Evidence:       evidence,
-		})
+		findings = append(findings, deviceFinding(&item, c.ID(), plugin.InspectionFinding{
+			Severity: severity,
+			Category: "degradation_trend",
+			Summary:  summary,
+			Evidence: evidence,
+		}))
 	}
 	trendStart := func(item plugin.InspectionDevice, key string) (float64, bool) {
 		pts := readings(item, key, since7d, 27)
@@ -246,12 +219,7 @@ func (c *degradationTrendChecker) Check(ctx context.Context, req plugin.Inspecti
 		return pts[0].val, true
 	}
 	for _, item := range req.Page {
-		latest := map[string]any{}
-		for _, m := range item.Samples.Messages {
-			for k, v := range m.Properties {
-				latest[k] = v
-			}
-		}
+		latest := latestProperties(item.Samples.Messages)
 		for _, key := range []string{"battery_pct", "battery"} {
 			v, ok := toFloat(latest[key])
 			if !ok || v < 0 {

@@ -2,7 +2,6 @@ package httpapi
 
 import (
 	"bytes"
-	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -19,24 +18,25 @@ import (
 	"iot-platform/internal/ports"
 )
 
-// knowledgeWorkflowExists reports whether documents may be bound to the
-// workflow: an enabled chat Agent or the alarm analysis workflow.
-func (s *Server) knowledgeWorkflowExists(ctx context.Context, workflowID string) (bool, error) {
+// Documents may target an enabled chat Agent or the alarm analysis workflow.
+func (s *Server) requireKnowledgeWorkflow(w http.ResponseWriter, r *http.Request, workflowID string) bool {
 	if s.engine.AIWorkflows == nil {
 		// Without a runtime nothing can retrieve the documents yet; uploads stay
 		// possible so an index can be prepared before the runtime is deployed.
-		return true, nil
+		return true
 	}
-	items, err := s.engine.AIWorkflows.ListWorkflows(ctx)
+	items, err := s.engine.AIWorkflows.ListWorkflows(r.Context())
 	if err != nil {
-		return false, err
+		problem(w, http.StatusServiceUnavailable, "AI 工作流引擎暂不可用，无法确认文档归属的智能体")
+		return false
 	}
 	for _, item := range knowledgeWorkflowPlugins(items) {
 		if item.ID == workflowID {
-			return true, nil
+			return true
 		}
 	}
-	return false, nil
+	problem(w, 422, "workflowId does not match any enabled Agent")
+	return false
 }
 
 func (s *Server) workflowKnowledgeBinding(w http.ResponseWriter, r *http.Request) {
@@ -287,11 +287,7 @@ func (s *Server) knowledgeUpload(w http.ResponseWriter, r *http.Request) {
 		problem(w, 422, "workflowId is required so every document is associated with an Agent")
 		return
 	}
-	if known, err := s.knowledgeWorkflowExists(r.Context(), workflowID); err != nil {
-		problem(w, http.StatusServiceUnavailable, "AI 工作流引擎暂不可用，无法确认文档归属的智能体")
-		return
-	} else if !known {
-		problem(w, 422, "workflowId does not match any enabled Agent")
+	if !s.requireKnowledgeWorkflow(w, r, workflowID) {
 		return
 	}
 	productID := r.FormValue("productId")
@@ -360,11 +356,7 @@ func (s *Server) seedFireSafetyKnowledge(w http.ResponseWriter, r *http.Request)
 	if workflowID == "" {
 		workflowID = model.AlarmAnalysisWorkflowID
 	}
-	if known, err := s.knowledgeWorkflowExists(r.Context(), workflowID); err != nil {
-		problem(w, http.StatusServiceUnavailable, "AI 工作流引擎暂不可用，无法确认文档归属的智能体")
-		return
-	} else if !known {
-		problem(w, 422, "workflowId does not match any enabled Agent")
+	if !s.requireKnowledgeWorkflow(w, r, workflowID) {
 		return
 	}
 	c := claims(r)

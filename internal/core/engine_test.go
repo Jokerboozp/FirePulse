@@ -598,11 +598,11 @@ func TestInvalidComponentsAndPlainStateCannotClearFire(t *testing.T) {
 			t.Fatalf("accepted invalid %#v", value)
 		}
 	}
-	if directAlarmCleared(model.StandardMessage{MessageType: model.StateChange, Properties: map[string]any{"connectionStatus": "CONNECTED"}}) {
+	if len(clearedDirectAlarmTypes(model.StandardMessage{MessageType: model.StateChange, Properties: map[string]any{"connectionStatus": "CONNECTED"}})) != 0 {
 		t.Fatal("connection cleared alarm")
 	}
-	if directAlarmTypeCleared(model.StandardMessage{Properties: map[string]any{"fault": false}}, "FIRE") {
-		t.Fatal("fault recovery cleared fire")
+	if got := clearedDirectAlarmTypes(model.StandardMessage{MessageType: model.PropertyReport, Properties: map[string]any{"fault": false}}); len(got) != 1 || got[0] != "DEVICE_FAULT" {
+		t.Fatalf("fault recovery cleared %v, want only DEVICE_FAULT", got)
 	}
 }
 

@@ -73,26 +73,6 @@ func (e *Engine) applyComponentAlarms(ctx context.Context, msg model.StandardMes
 	return ids, nil
 }
 
-// A normal flag only clears its own category; connection/registration packets
-// and omitted flags carry no recovery evidence.
-func directAlarmTypeCleared(msg model.StandardMessage, kind string) bool {
-	keys := map[string][]string{
-		"FIRE": {"fireAlarm"}, "SMOKE_DETECTED": {"smoke", "smokeDetected"},
-		"DEVICE_FAULT":   {"fault", "powerFault", "openCircuit", "shortCircuit", "removed", "sensorFault", "upgradeFault"},
-		"DEVICE_OFFLINE": {"offline"}, "MANUAL_ALARM": {"alarm"},
-	}[kind]
-	found := false
-	for _, key := range keys {
-		if value, ok := messageValue(msg, key); ok {
-			if truthy(value) {
-				return false
-			}
-			found = true
-		}
-	}
-	return found
-}
-
 // componentAlarmContent names the component and where it is installed.
 func componentAlarmContent(component model.ComponentStatus) string {
 	name := component.Name

@@ -431,26 +431,22 @@ func (h *protocolListener) snapshot() model.DeviceAccessProfile {
 	return model.DeviceAccessProfile{}
 }
 
-func (h *protocolListener) idleTimeout() time.Duration {
-	if sec := h.snapshot().IdleTimeoutSec; sec > 0 {
-		return time.Duration(sec) * time.Second
+func baseIdleTimeout(seconds int) time.Duration {
+	if seconds <= 0 {
+		return listenerIdle
 	}
-	return listenerIdle
+	return time.Duration(seconds) * time.Second
 }
 
 func (h *protocolListener) tcpIdleTimeout() time.Duration {
 	p := h.snapshot()
-	base := listenerIdle
-	if p.IdleTimeoutSec > 0 {
-		base = time.Duration(p.IdleTimeoutSec) * time.Second
-	}
 	var maxInterval time.Duration
 	for _, q := range p.Queries {
 		if q.IntervalSec > 0 {
 			maxInterval = max(maxInterval, time.Duration(q.IntervalSec)*time.Second)
 		}
 	}
-	return base + maxInterval
+	return baseIdleTimeout(p.IdleTimeoutSec) + maxInterval
 }
 
 func (h *protocolListener) snapshotSessions() []*listenerSession {
@@ -660,7 +656,7 @@ func (h *protocolListener) expireUDPLoop() {
 }
 
 func (h *protocolListener) expireUDP() {
-	idle := h.idleTimeout()
+	idle := baseIdleTimeout(h.snapshot().IdleTimeoutSec)
 	for _, s := range h.snapshotSessions() {
 		s.mu.Lock()
 		expired := time.Since(s.lastSeen) > idle && len(s.pending) == 0

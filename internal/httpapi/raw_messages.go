@@ -185,16 +185,12 @@ func (s *Server) downloadRawBatch(w http.ResponseWriter, r *http.Request) {
 		problem(w, http.StatusUnprocessableEntity, "at least one valid messageId is required")
 		return
 	}
-	type archivedRaw struct {
-		Index   model.RawArchiveIndex
-		Message model.RawMessage
-	}
 	type fetchResult struct {
-		item archivedRaw
-
-		err error
+		index   model.RawArchiveIndex
+		message model.RawMessage
+		err     error
 	}
-	fetched := make([]fetchResult, len(ids))
+	items := make([]fetchResult, len(ids))
 	tenantID := claims(r).TenantID
 	ctx := r.Context()
 	// Bound concurrency to 8 so batch zip exports avoid 500x2 serial round-trips
@@ -207,22 +203,17 @@ func (s *Server) downloadRawBatch(w http.ResponseWriter, r *http.Request) {
 		go func(pos int, msgID string) {
 			defer wg.Done()
 			defer func() { <-sem }()
-			idx, err := s.engine.Repo.GetRawIndex(ctx, tenantID, msgID)
-			if err != nil {
-				fetched[pos] = fetchResult{err: err}
-				return
-			}
-			fetched[pos] = fetchResult{item: archivedRaw{Index: idx}}
+			items[pos].index, items[pos].err = s.engine.Repo.GetRawIndex(ctx, tenantID, msgID)
 		}(i, id)
 	}
 	wg.Wait()
 	totalPayloadSize := 0
 	for i, id := range ids {
-		if err := fetched[i].err; err != nil {
+		if err := items[i].err; err != nil {
 			s.rawIndexError(w, r, err, "raw message not found: "+id)
 			return
 		}
-		totalPayloadSize += fetched[i].item.Index.PayloadSize
+		totalPayloadSize += items[i].index.PayloadSize
 		if totalPayloadSize > 100*1024*1024 {
 			problem(w, 413, "selected raw messages exceed the 100 MiB batch limit")
 			return
@@ -234,33 +225,26 @@ func (s *Server) downloadRawBatch(w http.ResponseWriter, r *http.Request) {
 		go func(pos int) {
 			defer wg.Done()
 			defer func() { <-sem }()
-			raw, err := s.engine.GetRaw(ctx, fetched[pos].item.Index)
-			if err != nil {
-				fetched[pos].err = err
-				return
-			}
-			fetched[pos].item.Message = raw
+			items[pos].message, items[pos].err = s.engine.GetRaw(ctx, items[pos].index)
 		}(i)
 	}
 	wg.Wait()
-	items := make([]archivedRaw, len(ids))
 	for i, id := range ids {
-		if fetched[i].err != nil {
-			s.fail(w, r, fetched[i].err, "raw archive could not be read: "+id)
+		if items[i].err != nil {
+			s.fail(w, r, items[i].err, "raw archive could not be read: "+id)
 			return
 		}
-		items[i] = fetched[i].item
 	}
 	var archive bytes.Buffer
 	zw := zip.NewWriter(&archive)
 	manifest := make([]model.RawArchiveIndex, 0, len(items))
 	for i, item := range items {
-		body, err := json.MarshalIndent(item.Message, "", "  ")
+		body, err := json.MarshalIndent(item.message, "", "  ")
 		if err != nil {
 			s.fail(w, r, err, "")
 			return
 		}
-		name := fmt.Sprintf("报文/%03d_%s.json", i+1, safeAttachmentName(item.Index.MessageID))
+		name := fmt.Sprintf("报文/%03d_%s.json", i+1, safeAttachmentName(item.index.MessageID))
 		file, err := zw.Create(name)
 		if err != nil {
 			s.fail(w, r, err, "")
@@ -270,7 +254,7 @@ func (s *Server) downloadRawBatch(w http.ResponseWriter, r *http.Request) {
 			s.fail(w, r, err, "")
 			return
 		}
-		manifest = append(manifest, item.Index)
+		manifest = append(manifest, item.index)
 	}
 	manifestBody, _ := json.MarshalIndent(map[string]any{"exportedAt": time.Now().UnixMilli(), "count": len(items), "items": manifest}, "", "  ")
 	manifestFile, err := zw.Create("清单.json")

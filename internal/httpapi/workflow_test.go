@@ -1180,34 +1180,26 @@ func TestDashboardCacheSharesOnlyTheSameAuthorizedView(t *testing.T) {
 }
 
 func TestRuleFilteredPages(t *testing.T) {
-	for _, backend := range []string{"memory", "postgres"} {
-		t.Run(backend, func(t *testing.T) {
-			var repo ports.Repository
-			if backend == "postgres" {
-				repo = postgresTestRepo(t)
-			} else {
-				repo = memory.NewRepository()
+	forEachStore(t, func(t *testing.T, repo ports.Repository) {
+		ctx := context.Background()
+		for i := 0; i < 4; i++ {
+			rule := model.AlarmRule{TenantID: "tenant_a", ID: fmt.Sprint(i), Name: "设备监测", AlarmType: "FIRE_RISK", Enabled: i != 1, UpdatedAt: int64(i + 1)}
+			if i == 2 {
+				rule.AlarmType = "OTHER"
 			}
-			ctx := context.Background()
-			for i := 0; i < 4; i++ {
-				rule := model.AlarmRule{TenantID: "tenant_a", ID: fmt.Sprint(i), Name: "设备监测", AlarmType: "FIRE_RISK", Enabled: i != 1, UpdatedAt: int64(i + 1)}
-				if i == 2 {
-					rule.AlarmType = "OTHER"
-				}
-				if i == 3 {
-					rule.TenantID = "tenant_b"
-				}
-				if err := repo.CreateRule(ctx, rule); err != nil {
-					t.Fatal(err)
-				}
+			if i == 3 {
+				rule.TenantID = "tenant_b"
 			}
-			api := newTestAPI(t, repo, nil)
-			token := api.adminToken(t, "tenant_a")
-			page := api.request(t, "GET", "/api/v1/rules?status=enabled&pageSize=1&keyword="+url.QueryEscape("火灾风险"), token, nil, 200)
-			rows := page["items"].([]any)
-			if page["total"] != float64(1) || len(rows) != 1 || rows[0].(map[string]any)["id"] != "0" {
-				t.Fatalf("filter must precede pagination: %v", page)
+			if err := repo.CreateRule(ctx, rule); err != nil {
+				t.Fatal(err)
 			}
-		})
-	}
+		}
+		api := newTestAPI(t, repo, nil)
+		token := api.adminToken(t, "tenant_a")
+		page := api.request(t, "GET", "/api/v1/rules?status=enabled&pageSize=1&keyword="+url.QueryEscape("火灾风险"), token, nil, 200)
+		rows := page["items"].([]any)
+		if page["total"] != float64(1) || len(rows) != 1 || rows[0].(map[string]any)["id"] != "0" {
+			t.Fatalf("filter must precede pagination: %v", page)
+		}
+	})
 }

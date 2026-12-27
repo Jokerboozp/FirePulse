@@ -380,12 +380,7 @@ func (r *Runtime) StreamChat(ctx context.Context, req ports.AIWorkflowRequest, e
 	if structured {
 		answer, err = runStructuredWorkflow(runCtx, r.engine, req.TenantID, manifest.ID, manifest.Persona, req.Question, cm, observer)
 		if err == nil && answer != "" {
-			observer.send(ports.AIWorkflowEvent{
-				Type:       "text.delta",
-				RunID:      req.RunID,
-				WorkflowID: manifest.ID,
-				Delta:      answer,
-			})
+			observer.sendTextDelta(answer)
 		}
 	} else {
 		answer, err = r.runReAct(runCtx, req, manifest, cm, observer)
@@ -397,12 +392,7 @@ func (r *Runtime) StreamChat(ctx context.Context, req ports.AIWorkflowRequest, e
 				}
 				answer, err = repairStructuredAnswer(runCtx, r.engine, req.TenantID, manifest.ID, manifest.Persona, req.Question, answer, valErr, repairCM, observer)
 				if err == nil && answer != "" {
-					observer.send(ports.AIWorkflowEvent{
-						Type:       "text.delta",
-						RunID:      req.RunID,
-						WorkflowID: manifest.ID,
-						Delta:      answer,
-					})
+					observer.sendTextDelta(answer)
 				}
 			}
 		}

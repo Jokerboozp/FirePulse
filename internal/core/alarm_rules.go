@@ -117,11 +117,7 @@ func (e *Engine) raiseRuleAlarm(ctx context.Context, rule model.AlarmRule, msg m
 		}
 	}
 	if created {
-		if e.Metrics != nil {
-			e.Metrics.Inc("alarm_trigger_total")
-		}
-		payload, _ := json.Marshal(saved)
-		e.publishEvent(ctx, model.TopicAlarmRaised, saved.ID, saved.MQTTTopic("raised"), payload)
+		e.publishNewAlarm(ctx, saved)
 	}
 	e.flushOutbox(ctx)
 	// Alarm records are deduplicated while ACTIVE/ACKED, but a new matching
@@ -131,6 +127,13 @@ func (e *Engine) raiseRuleAlarm(ctx context.Context, rule model.AlarmRule, msg m
 		e.executeRuleActions(ctx, rule, saved, msg, now)
 	}
 	return saved, created, nil
+}
+
+func (e *Engine) publishNewAlarm(ctx context.Context, saved model.Alarm) {
+	if e.Metrics != nil {
+		e.Metrics.Inc("alarm_trigger_total")
+	}
+	e.publishEvent(ctx, model.TopicAlarmRaised, saved.ID, saved.MQTTTopic("raised"), mustJSON(saved))
 }
 
 func (e *Engine) executeRuleActions(ctx context.Context, rule model.AlarmRule, saved model.Alarm, msg model.StandardMessage, now int64) {

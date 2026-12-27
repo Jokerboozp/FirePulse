@@ -174,6 +174,15 @@ func (o *runObserver) emitToolEnd(ctx context.Context, toolName string, out *ein
 	})
 }
 
+func (o *runObserver) sendTextDelta(text string) {
+	o.send(ports.AIWorkflowEvent{
+		Type:       "text.delta",
+		RunID:      o.runID,
+		WorkflowID: o.workflowID,
+		Delta:      text,
+	})
+}
+
 func (o *runObserver) send(event ports.AIWorkflowEvent) {
 	if o.emit == nil {
 		return

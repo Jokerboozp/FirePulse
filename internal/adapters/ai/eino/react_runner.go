@@ -49,7 +49,7 @@ func (r *Runtime) runReAct(
 		if err != nil {
 			return "", err
 		}
-		return r.consumeStream(ctx, req, manifest, stream, observer, true)
+		return observer.consumeStream(ctx, stream, true)
 	}
 
 	ag, err := react.NewAgent(ctx, &react.AgentConfig{
@@ -81,7 +81,7 @@ func (r *Runtime) runReAct(
 		return "", err
 	}
 	// Usage for every ChatModel turn is already recorded by observer.handler().
-	return r.consumeStream(ctx, req, manifest, stream, observer, false)
+	return observer.consumeStream(ctx, stream, false)
 }
 
 // filterAllowedTools hides manifest tools that are not granted by the current
@@ -103,14 +103,7 @@ func filterAllowedTools(ctx context.Context, allowed []string) []string {
 	return out
 }
 
-func (r *Runtime) consumeStream(
-	ctx context.Context,
-	req ports.AIWorkflowRequest,
-	manifest ports.AIWorkflowManifest,
-	stream *schema.StreamReader[*schema.Message],
-	observer *runObserver,
-	recordUsage bool,
-) (string, error) {
+func (o *runObserver) consumeStream(ctx context.Context, stream *schema.StreamReader[*schema.Message], recordUsage bool) (string, error) {
 	defer stream.Close()
 	var answer strings.Builder
 	for {
@@ -128,20 +121,13 @@ func (r *Runtime) consumeStream(
 			continue
 		}
 		if recordUsage && chunk.ResponseMeta != nil && chunk.ResponseMeta.Usage != nil {
-			observer.recordModelUsage(nil, chunk)
+			o.recordModelUsage(nil, chunk)
 		}
-		if chunk.Role == schema.Tool {
+		if chunk.Role == schema.Tool || chunk.Content == "" {
 			continue
 		}
-		if chunk.Content != "" {
-			answer.WriteString(chunk.Content)
-			observer.send(ports.AIWorkflowEvent{
-				Type:       "text.delta",
-				RunID:      req.RunID,
-				WorkflowID: manifest.ID,
-				Delta:      chunk.Content,
-			})
-		}
+		answer.WriteString(chunk.Content)
+		o.sendTextDelta(chunk.Content)
 	}
 	return answer.String(), nil
 }
