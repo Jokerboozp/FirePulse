@@ -513,11 +513,9 @@ onMounted(loadTree)
       <div class="detail-panel-body">
         <div class="detail-hero">
           <div class="detail-hero__head">
-            <div class="detail-hero__title">
-              <strong>{{ selectedPoint.deviceName || selectedPoint.name || selectedPoint.deviceId }}</strong>
-              <small>{{ selectedPoint.deviceId }}</small>
-            </div>
+            <strong>{{ selectedPoint.deviceName || selectedPoint.name || selectedPoint.deviceId }}</strong>
             <StatusDot :tone="statusTone(selectedPoint.businessStatus)" :label="statusText(selectedPoint.businessStatus)" />
+            <small>{{ selectedPoint.deviceId }}</small>
           </div>
           <dl class="detail-kv">
             <div>
@@ -745,7 +743,7 @@ onMounted(loadTree)
 .floor-detail-panel {
   display: flex;
   flex-direction: column;
-  max-height: calc(100vh - 140px);
+  max-height: max(320px, calc(100dvh - 180px));
   overflow: hidden;
   border-color: var(--border-strong);
   box-shadow: var(--shadow-sm);
@@ -773,6 +771,7 @@ onMounted(loadTree)
   min-height: 0;
   padding: 14px 16px;
   overflow-y: auto;
+  overflow-wrap: anywhere;
 }
 .stage-toolbar {
   display: flex;
@@ -1094,24 +1093,20 @@ onMounted(loadTree)
   border-radius: var(--radius-md);
 }
 .detail-hero__head {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: var(--space-3);
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: start;
+  gap: 6px var(--space-3);
   padding-bottom: 12px;
   border-bottom: 1px solid var(--border);
 }
-.detail-hero__title {
-  display: grid;
-  gap: 2px;
-  min-width: 0;
-}
-.detail-hero__title strong {
+.detail-hero__head strong {
   color: var(--text-strong);
   font-size: var(--font-size-md);
   line-height: 1.4;
 }
-.detail-hero__title small {
+.detail-hero__head small {
+  grid-column: 1 / -1;
   color: var(--text-muted);
   font-family: var(--font-mono);
   font-size: var(--font-size-xs);
@@ -1138,7 +1133,7 @@ onMounted(loadTree)
 }
 .telemetry-grid {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 150px), 1fr));
   gap: 10px;
 }
 .telemetry-item {
@@ -1153,9 +1148,6 @@ onMounted(loadTree)
 .telemetry-item__key {
   color: var(--text-muted);
   font-size: var(--font-size-xs);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 .telemetry-item__val {
   color: var(--text-strong);
