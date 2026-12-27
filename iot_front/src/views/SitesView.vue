@@ -1,7 +1,8 @@
 <script setup>
 // 单位建筑：维护单位、建筑、楼层与平面图，在平面图上标注设备或部件位置。
 // 告警生成时记录位置快照；按单位授权的用户可见该单位下已标注的设备。
-import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, toRef, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, reactive, ref, toRef, watch } from 'vue'
+import { DialogDescription } from 'reka-ui'
 import { ChevronDown, ChevronRight, Download, MapPin, Monitor, Plus, RefreshCw, Upload, Video } from '@lucide/vue'
 import { api, download, isAbort, notifyError } from '../api'
 import { useBlobUrl } from '../composables/useBlobUrl'
@@ -12,7 +13,6 @@ import { UiMessage } from '../ui/feedback.js'
 import { cameraAccessLabel } from '../labels'
 import { errorMessage } from '../presentation'
 import { can, permissionState } from '../permissions'
-import FilterBar from '../components/layout/FilterBar.vue'
 import DataTableCard from '../components/layout/DataTableCard.vue'
 import { clientPagination } from '../listPagination'
 import { usePageState } from '../composables/usePageState.js'
@@ -34,6 +34,7 @@ const kinds = {
   point: { path: 'points', label: '设备点位' }
 }
 const tree = computed(() => siteTree(data))
+const showTree = ref(false)
 const expandedUnits = ref(new Set())
 const expandedBuildings = ref(new Set())
 const hasExpanded = computed(() => expandedUnits.value.size > 0 || expandedBuildings.value.size > 0)
@@ -48,21 +49,14 @@ function collapseAllTree() {
   expandedBuildings.value = new Set()
 }
 function expandPathForSelection() {
-  if (selected.kind === 'building') {
-    const b = data.buildings.find(item => item.id === selected.id)
-    if (b?.unitId) expandedUnits.value = new Set([...expandedUnits.value, b.unitId])
-  } else if (selected.kind === 'floor') {
-    const f = data.floors.find(item => item.id === selected.id)
-    const b = f ? data.buildings.find(item => item.id === f.buildingId) : null
-    if (b?.unitId) expandedUnits.value = new Set([...expandedUnits.value, b.unitId])
-    if (b?.id) expandedBuildings.value = new Set([...expandedBuildings.value, b.id])
-  }
+  if (building.value?.unitId) expandedUnits.value.add(building.value.unitId)
+  if (floor.value?.buildingId) expandedBuildings.value.add(floor.value.buildingId)
 }
+const buildingById = computed(() => new Map(data.buildings.map(item => [item.id, item])))
+const floorById = computed(() => new Map(data.floors.map(item => [item.id, item])))
+const floor = computed(() => (selected.kind === 'floor' ? floorById.value.get(selected.id) : null))
+const building = computed(() => buildingById.value.get(selected.kind === 'building' ? selected.id : floor.value?.buildingId))
 const unit = computed(() => data.units.find(item => item.id === (selected.kind === 'unit' ? selected.id : building.value?.unitId)))
-const building = computed(() =>
-  data.buildings.find(item => item.id === (selected.kind === 'building' ? selected.id : floor.value?.buildingId))
-)
-const floor = computed(() => (selected.kind === 'floor' ? data.floors.find(item => item.id === selected.id) : null))
 const selectedNode = computed(() => ({ unit: unit.value, building: building.value, floor: floor.value })[selected.kind] || null)
 const selectedTitle = computed(() => {
   if (selected.kind === 'unit') return unit.value?.name || ''
@@ -79,24 +73,46 @@ const visiblePoints = computed(() =>
   )
 )
 // 资料接口一次返回全部单位、建筑、楼层和点位；左侧树需要全部资料，点位表在前端分页。
-// 选中的节点与点位表页码在刷新或切换菜单后恢复。
+// 选中的节点、详情页签与点位表页码在刷新或切换菜单后恢复。
+const detailTab = ref('points')
 const pointPage = ref(1),
   pointPageSize = ref(10)
-usePageState('sites', { kind: toRef(selected, 'kind'), id: toRef(selected, 'id'), page: pointPage, pageSize: pointPageSize })
+usePageState('sites', {
+  kind: toRef(selected, 'kind'),
+  id: toRef(selected, 'id'),
+  tab: detailTab,
+  page: pointPage,
+  pageSize: pointPageSize
+})
 const { paged: shownPoints, total: pointTotal } = clientPagination(visiblePoints, pointPage, pointPageSize)
-const floorPoints = computed(() => (floor.value ? data.points.filter(point => point.floorId === floor.value.id) : []))
-const placedOnPlan = computed(() => floorPoints.value.filter(point => point.x != null && point.y != null))
+const placedOnPlan = computed(() => visiblePoints.value.filter(point => point.x != null && point.y != null))
 
-// 摄像头平面图标注（仅在 cameras 插件启用时加载）
 const camerasEnabled = computed(() => permissionState.menuEnabled('cameras'))
+const { run: fetchCameras, loading: camerasLoading } = useListLoader()
 const allCameras = ref([])
 const camerasLoadError = ref('')
-const floorCameras = computed(() => (floor.value ? allCameras.value.filter(c => c.floorId === floor.value.id) : []))
-const placedCamerasOnPlan = computed(() => floorCameras.value.filter(c => c.x != null && c.y != null))
-const placingCamera = ref(null)
+const visibleCameras = computed(() =>
+  allCameras.value.filter(cam => {
+    if (selected.kind === 'floor') return cam.floorId === selected.id
+    const buildingId = cam.buildingId || floorById.value.get(cam.floorId)?.buildingId
+    if (selected.kind === 'building') return buildingId === selected.id
+    return (cam.siteId || buildingById.value.get(buildingId)?.unitId) === selected.id
+  })
+)
+const placedCamerasOnPlan = computed(() => visibleCameras.value.filter(c => c.x != null && c.y != null))
 const pickCameraDialog = ref(false)
 const pickCameraId = ref('')
+const pickedCamera = computed(() => allCameras.value.find(cam => cam.id === pickCameraId.value))
 const draggingCamera = reactive({ id: '', x: 0, y: 0 })
+
+watch(
+  [detailTab, () => selected.kind, camerasEnabled],
+  ([tab, kind, cameras]) => {
+    if (tab === 'points' || (tab === 'cameras' && cameras) || (tab === 'plan' && kind === 'floor')) return
+    detailTab.value = 'points'
+  },
+  { immediate: true }
+)
 
 async function loadCameras() {
   if (!camerasEnabled.value) {
@@ -105,7 +121,7 @@ async function loadCameras() {
     return
   }
   try {
-    const res = await api('/api/v1/cameras')
+    const res = await fetchCameras(signal => api('/api/v1/cameras', { signal }))
     allCameras.value = res.items || []
     camerasLoadError.value = ''
   } catch (error) {
@@ -155,7 +171,7 @@ async function saveCameraPosition(cam, floorId, x, y) {
 
 function startPlaceCamera() {
   if (!floor.value || !planUrl.value) return
-  if (camerasLoadError.value && !allCameras.value.length) {
+  if (camerasLoadError.value) {
     UiMessage.error(`摄像头列表加载失败：${camerasLoadError.value}，请刷新重试`)
     return
   }
@@ -163,17 +179,15 @@ function startPlaceCamera() {
     UiMessage.warning('暂无可标注的摄像头，请先在「视频监控」中登记摄像头')
     return
   }
-  pickCameraId.value = floorCameras.value.find(c => c.x == null)?.id || allCameras.value[0]?.id || ''
+  pickCameraId.value = visibleCameras.value.find(c => c.x == null)?.id || ''
   pickCameraDialog.value = true
 }
 
 function confirmPickCamera() {
-  const cam = allCameras.value.find(c => c.id === pickCameraId.value)
+  const cam = pickedCamera.value
   if (!cam) return
   pickCameraDialog.value = false
-  placing.value = null
-  placingCamera.value = cam
-  UiMessage.info(`在平面图上点击摄像头“${cam.name}”所在位置`)
+  startPlacement('camera', cam)
 }
 
 const loader = useListLoader(loading)
@@ -198,14 +212,13 @@ async function load() {
 function select(kind, id) {
   if (selected.kind !== kind || selected.id !== id) pointPage.value = 1
   Object.assign(selected, { kind, id })
-  placing.value = null
-  placingCamera.value = null
+  expandPathForSelection()
   if (kind === 'unit') {
     expandedUnits.value = toggleSetValue(expandedUnits.value, id)
   } else if (kind === 'building') {
-    const b = data.buildings.find(item => item.id === id)
-    if (b?.unitId && !expandedUnits.value.has(b.unitId)) expandedUnits.value = new Set([...expandedUnits.value, b.unitId])
     expandedBuildings.value = toggleSetValue(expandedBuildings.value, id)
+  } else if (kind === 'floor') {
+    showTree.value = false
   }
 }
 
@@ -263,9 +276,8 @@ async function save() {
     UiMessage.success(`${kinds[kind].label}已保存`)
     await load()
     if (!body.id && kind !== 'point') select(kind, saved.id)
-    if (kind === 'point' && floor.value && saved.floorId === floor.value.id && planUrl.value && saved.x == null) {
-      placing.value = saved
-      UiMessage.info('在平面图上点击设备所在位置')
+    if (kind === 'point' && floor.value && saved.floorId === floor.value.id && saved.x == null && can('PUT /api/v1/sites/points/:id')) {
+      startPlacement('point', saved)
     }
   } catch (error) {
     dialog.error = errorMessage(error)
@@ -311,13 +323,15 @@ async function uploadPlan(event) {
   const file = event.target.files?.[0]
   event.target.value = ''
   if (!file || !floor.value) return
+  const floorId = floor.value.id
   uploading.value = true
   try {
     const body = new FormData()
     body.append('file', file)
-    await api(`/api/v1/sites/floors/${encodeURIComponent(floor.value.id)}/plan?version=${floor.value.version}`, { method: 'PUT', body })
+    await api(`/api/v1/sites/floors/${encodeURIComponent(floorId)}/plan?version=${floor.value.version}`, { method: 'PUT', body })
     UiMessage.success('平面图已上传')
     await load()
+    if (floor.value?.id === floorId) detailTab.value = 'plan'
   } catch (error) {
     notifyError(error)
   } finally {
@@ -341,33 +355,33 @@ async function savePosition(point, x, y) {
     await load()
   }
 }
-function placeAt(event) {
-  if (!planBox.value) return
-  if (placingCamera.value && floor.value) {
-    const { x, y } = pointFraction(event, planBox.value.getBoundingClientRect())
-    const cam = placingCamera.value
-    placingCamera.value = null
-    void saveCameraPosition(cam, floor.value.id, x, y)
-    return
-  }
-  if (!placing.value) return
-  const { x, y } = pointFraction(event, planBox.value.getBoundingClientRect())
-  const point = placing.value
-  placing.value = null
-  void savePosition(point, x, y)
-}
-// 键盘标注：开始标注时平面图获得焦点，方向键移动十字光标（按住 Shift 移动更快），Enter 或空格确定，Esc 取消。
+// 从任一列表开始标注都先打开平面图，等面板挂载后再聚焦，支持键盘操作。
 const cursor = reactive({ x: 0.5, y: 0.5 })
+function startPlacement(kind, item) {
+  if (!floor.value || !planUrl.value) return
+  detailTab.value = 'plan'
+  placing.value = { kind, item }
+  Object.assign(cursor, { x: item.x ?? 0.5, y: item.y ?? 0.5 })
+}
 watch(
-  () => placing.value || placingCamera.value,
-  item => {
-    if (!item) return
-    Object.assign(cursor, { x: item.x ?? 0.5, y: item.y ?? 0.5 })
-    void nextTick(() => planBox.value?.focus())
-  }
+  [placing, planBox],
+  ([target, box]) => {
+    if (target && box) box.focus()
+  },
+  { flush: 'post' }
 )
+function commitPlacement({ x, y }) {
+  if (!placing.value || !floor.value) return
+  const { kind, item } = placing.value
+  placing.value = null
+  if (kind === 'camera') void saveCameraPosition(item, floor.value.id, x, y)
+  else void savePosition(item, x, y)
+}
+function placeAt(event) {
+  if (placing.value && planBox.value) commitPlacement(pointFraction(event, planBox.value.getBoundingClientRect()))
+}
 function placeByKey(event) {
-  if (!placing.value && !placingCamera.value) return
+  if (!placing.value) return
   const step = event.shiftKey ? 0.05 : 0.01
   const moves = { ArrowLeft: [-step, 0], ArrowRight: [step, 0], ArrowUp: [0, -step], ArrowDown: [0, step] }
   const clamp = value => Math.round(Math.min(1, Math.max(0, value)) * 10000) / 10000
@@ -377,22 +391,17 @@ function placeByKey(event) {
     cursor.y = clamp(cursor.y + moves[event.key][1])
   } else if (event.key === 'Enter' || event.key === ' ') {
     event.preventDefault()
-    if (placingCamera.value && floor.value) {
-      const cam = placingCamera.value
-      placingCamera.value = null
-      void saveCameraPosition(cam, floor.value.id, cursor.x, cursor.y)
-      return
-    }
-    const point = placing.value
-    placing.value = null
-    void savePosition(point, cursor.x, cursor.y)
+    commitPlacement(cursor)
   } else if (event.key === 'Escape') {
     event.preventDefault()
     placing.value = null
-    placingCamera.value = null
   }
 }
 let stopDragListeners = null
+watch([detailTab, planUrl], ([tab, url], [, previousUrl]) => {
+  if (tab !== 'plan' || url !== previousUrl) placing.value = null
+  stopDragListeners?.()
+})
 function beginPlanDrag(event, item, dragState, onCommit) {
   if (!planBox.value) return
   event.preventDefault()
@@ -405,18 +414,20 @@ function beginPlanDrag(event, item, dragState, onCommit) {
   const cleanup = () => {
     window.removeEventListener('pointermove', move)
     window.removeEventListener('pointerup', up)
+    window.removeEventListener('pointercancel', cleanup)
+    dragState.id = ''
     if (stopDragListeners === cleanup) stopDragListeners = null
   }
   const up = () => {
     cleanup()
     const moved = Math.abs(dragState.x - item.x) > 0.002 || Math.abs(dragState.y - item.y) > 0.002
     const { x, y } = dragState
-    dragState.id = ''
     if (moved) onCommit(x, y)
   }
   stopDragListeners = cleanup
   window.addEventListener('pointermove', move)
   window.addEventListener('pointerup', up)
+  window.addEventListener('pointercancel', cleanup)
 }
 function startDrag(event, point) {
   if (!can('PUT /api/v1/sites/points/:id')) return
@@ -465,48 +476,55 @@ function pointActions(point) {
       label: '标注位置',
       hidden: !floor.value || point.floorId !== floor.value.id || !planUrl.value,
       permission: 'PUT /api/v1/sites/points/:id',
-      onClick: () => {
-        placing.value = point
-        UiMessage.info('在平面图上点击设备所在位置')
-      }
+      onClick: () => startPlacement('point', point)
     },
     { key: 'edit', label: '编辑', permission: 'PUT /api/v1/sites/points/:id', onClick: () => openEditor('point', point) },
     { key: 'delete', label: '删除', type: 'danger', permission: 'DELETE /api/v1/sites/points/:id', onClick: () => remove('point', point) }
   ]
 }
-const buildingById = computed(() => new Map(data.buildings.map(item => [item.id, item])))
-const floorById = computed(() => new Map(data.floors.map(item => [item.id, item])))
-const locationText = point =>
-  [buildingById.value.get(point.buildingId)?.name, floorLabel(floorById.value.get(point.floorId))]
-    .filter(Boolean)
-    .join(' · ') || '未指定建筑'
+function locationText(item) {
+  const level = floorById.value.get(item.floorId)
+  const name = buildingById.value.get(item.buildingId || level?.buildingId)?.name
+  return [name, floorLabel(level)].filter(Boolean).join(' · ') || '未指定建筑'
+}
+function cameraOption(cam) {
+  const location = cam.floorId ? locationText(cam) : '未指定楼层'
+  const status = cam.floorId && cam.floorId === floor.value?.id ? (cam.x == null ? '本层未标注' : '本层已标注') : ''
+  return `${cam.name}（${[status, location, cameraAccessLabel(cam.accessType)].filter(Boolean).join(' · ')}）`
+}
 
 onMounted(load)
 onBeforeUnmount(() => {
   stopDragListeners?.()
-  dragging.id = ''
-  draggingCamera.id = ''
   releasePlan()
   deviceSearch.dispose()
 })
 </script>
 
 <template>
-  <FilterBar>
-    <span class="site-hint">先建单位与建筑楼层，再上传平面图并标注设备；告警会带上标注位置。</span>
-    <template #actions>
-      <ui-button :loading="loading" @click="load"><RefreshCw />刷新</ui-button>
-      <ui-button @click="downloadTemplate"><Download />导入模板</ui-button>
-      <ui-button v-permission="'POST /api/v1/sites/import'" @click="openImport"><Upload />批量导入</ui-button>
-      <ui-button v-permission="'POST /api/v1/sites/units'" type="primary" @click="openEditor('unit')"><Plus />新增单位</ui-button>
-    </template>
-  </FilterBar>
+  <div class="site-actions site-toolbar">
+    <ui-button :loading="loading" @click="load"><RefreshCw />刷新</ui-button>
+    <ui-button @click="downloadTemplate"><Download />导入模板</ui-button>
+    <ui-button v-permission="'POST /api/v1/sites/import'" @click="openImport"><Upload />批量导入</ui-button>
+    <ui-button v-permission="'POST /api/v1/sites/units'" type="primary" @click="openEditor('unit')"><Plus />新增单位</ui-button>
+  </div>
   <div v-if="loadError" class="site-error" role="alert">
     <span>{{ loadError }}</span
     ><ui-button size="small" @click="load">重新加载</ui-button>
   </div>
   <div class="site-layout">
-    <nav class="site-tree" aria-label="单位建筑">
+    <button
+      v-if="tree.length"
+      class="site-tree-toggle"
+      type="button"
+      aria-controls="site-tree"
+      :aria-expanded="showTree"
+      @click="showTree = !showTree"
+    >
+      {{ showTree ? '收起导航' : '切换单位、建筑或楼层' }}
+      <ChevronDown :size="16" />
+    </button>
+    <nav id="site-tree" class="site-tree" :class="{ collapsed: tree.length && !showTree }" aria-label="单位建筑">
       <div v-if="tree.length" class="site-tree-head">
         <span>单位与建筑</span>
         <ui-button v-if="hasExpanded" size="small" @click="collapseAllTree">全部收起</ui-button>
@@ -552,7 +570,8 @@ onBeforeUnmount(() => {
                 :class="{ active: selected.kind === 'floor' && selected.id === f.id }"
                 @click="select('floor', f.id)"
               >
-                <span>{{ floorLabel(f) }}</span><small v-if="f.plan">平面图</small>
+                <span>{{ floorLabel(f) }}</span
+                ><small v-if="f.plan">平面图</small>
               </button>
             </template>
           </div>
@@ -561,7 +580,7 @@ onBeforeUnmount(() => {
     </nav>
 
     <section class="site-detail">
-      <ui-empty v-if="!selected.kind" description="选择左侧的单位、建筑或楼层" />
+      <ui-empty v-if="!selectedNode" :description="loading ? '正在加载…' : '请选择单位、建筑或楼层'" />
       <template v-else>
         <header class="site-detail-header">
           <div>
@@ -594,11 +613,8 @@ onBeforeUnmount(() => {
               @click="openEditor('floor')"
               >新增楼层</ui-button
             >
-            <template v-if="selected.kind === 'floor'">
-              <ui-button
-                v-permission="'menu:floorplan'"
-                size="small"
-                @click="emit('navigate', 'floorplan', { floorId: floor?.id })"
+            <template v-if="floor">
+              <ui-button v-permission="'menu:floorplan'" size="small" @click="emit('navigate', 'floorplan', { floorId: floor?.id })"
                 ><Monitor />打开平面监控</ui-button
               >
               <input ref="planInput" type="file" accept="image/png,image/jpeg" hidden @change="uploadPlan" />
@@ -608,6 +624,7 @@ onBeforeUnmount(() => {
               <ui-button
                 v-if="camerasEnabled && planUrl"
                 v-permission="'PUT /api/v1/cameras/:id'"
+                :disabled="camerasLoading"
                 size="small"
                 plain
                 type="primary"
@@ -635,187 +652,166 @@ onBeforeUnmount(() => {
           </div>
         </header>
 
-        <div v-if="selected.kind === 'floor'" class="site-plan-wrap">
-          <p v-if="placing || placingCamera" class="site-placing" role="status">
-            正在标注{{ placingCamera ? '摄像头' : '设备' }}“{{
-              placingCamera ? placingCamera.name : placing.name || placing.deviceName || placing.deviceId
-            }}”：在平面图上点击位置，或用方向键移动十字光标后按 Enter 确定
-            <ui-button
-              size="small"
-              @click="
-                () => {
-                  placing = null
-                  placingCamera = null
+        <ui-tabs v-model="detailTab" class="site-tabs">
+          <ui-tab-pane name="points" :label="`设备点位 · ${pointTotal}`">
+            <DataTableCard
+              :page="pointPage"
+              :page-size="pointPageSize"
+              :total="pointTotal"
+              @update:page="value => (pointPage = value)"
+              @update:page-size="
+                value => {
+                  pointPageSize = value
+                  pointPage = 1
                 }
               "
-              >取消标注</ui-button
             >
-          </p>
-          <div v-if="planLoading" class="site-plan-empty">正在加载平面图…</div>
-          <div v-else-if="planError" class="site-plan-empty" role="alert">
-            {{ planError }} <ui-button size="small" @click="loadPlan">重试</ui-button>
-          </div>
-          <div v-else-if="!planUrl" class="site-plan-empty">该楼层还没有平面图，上传 PNG 或 JPEG 图片后可在图上标注设备与摄像头位置。</div>
-          <div
-            v-else
-            ref="planBox"
-            class="site-plan"
-            :class="{ placing: Boolean(placing || placingCamera) }"
-            :tabindex="placing || placingCamera ? 0 : -1"
-            :role="placing || placingCamera ? 'application' : undefined"
-            :aria-label="placing || placingCamera ? '楼层平面图标注区：方向键移动光标，Enter 确定位置，Esc 取消' : undefined"
-            @click="placeAt"
-            @keydown="placeByKey"
+              <ui-table :data="shownPoints" :empty-text="selected.kind === 'floor' ? '该楼层暂无设备点位' : '暂无设备点位'">
+                <ui-table-column label="设备" min-width="140">
+                  <template #default="{ row }">
+                    <b>{{ row.deviceName || row.deviceId }}</b>
+                    <small v-if="row.deviceName" class="site-subline site-device-id" :title="row.deviceId">{{ row.deviceId }}</small>
+                    <small v-if="row.componentId" class="site-subline">部件 {{ row.componentId }}</small>
+                  </template>
+                </ui-table-column>
+                <ui-table-column label="点位名称" min-width="90">
+                  <template #default="{ row }">
+                    {{ row.name || '—' }}
+                    <small v-if="row.floorId" class="site-subline">{{ row.x != null ? '已在平面图标注' : '未在平面图标注' }}</small>
+                  </template>
+                </ui-table-column>
+                <ui-table-column v-if="!floor" label="建筑 / 楼层" min-width="95">
+                  <template #default="{ row }">{{ locationText(row) }}</template>
+                </ui-table-column>
+                <ui-table-column label="操作" :width="floor ? 210 : 125" align="right" fixed="right"
+                  ><template #default="{ row }"><RowActions :actions="pointActions(row)" /></template
+                ></ui-table-column>
+              </ui-table>
+            </DataTableCard>
+          </ui-tab-pane>
+          <ui-tab-pane
+            v-if="camerasEnabled"
+            name="cameras"
+            :label="`摄像头 · ${camerasLoadError || (camerasLoading && !allCameras.length) ? '—' : visibleCameras.length}`"
           >
-            <img :src="planUrl" alt="楼层平面图" draggable="false" />
-            <span
-              v-if="placing || placingCamera"
-              class="site-cursor"
-              :style="{ left: `${cursor.x * 100}%`, top: `${cursor.y * 100}%` }"
-              aria-hidden="true"
-            />
-            <button
-              v-for="point in placedOnPlan"
-              :key="point.id"
-              type="button"
-              class="site-marker"
-              :class="{ dragging: dragging.id === point.id }"
-              :style="planMarkerStyle(point, dragging)"
-              :title="`${point.name || point.deviceName || point.deviceId}${point.componentId ? ' · 部件 ' + point.componentId : ''}`"
-              @pointerdown="startDrag($event, point)"
-              @click.stop
-            >
-              <MapPin /><span>{{ point.name || point.deviceName || point.deviceId }}</span>
-            </button>
-            <button
-              v-for="cam in placedCamerasOnPlan"
-              :key="cam.id"
-              type="button"
-              class="site-marker site-marker--camera"
-              :class="{ dragging: draggingCamera.id === cam.id }"
-              :style="planMarkerStyle(cam, draggingCamera)"
-              :title="`摄像头：${cam.name}（拖动调整位置）`"
-              @pointerdown="startDragCamera($event, cam)"
-              @click.stop
-            >
-              <Video /><span>{{ cam.name }}</span>
-            </button>
-          </div>
-          <small v-if="planUrl" class="site-hint">拖动图上的设备（红色）或摄像头（蓝色）标记可调整位置；平面监控页点击摄像头可直接观看实时画面。</small>
-        </div>
-
-        <h3 class="site-section-title">设备点位 · {{ visiblePoints.length }}</h3>
-        <DataTableCard
-          :page="pointPage"
-          :page-size="pointPageSize"
-          :total="pointTotal"
-          @update:page="value => (pointPage = value)"
-          @update:page-size="
-            value => {
-              pointPageSize = value
-              pointPage = 1
-            }
-          "
-        >
-          <ui-table :data="shownPoints" :empty-text="selected.kind === 'floor' ? '该楼层暂无设备点位' : '暂无设备点位'">
-            <ui-table-column label="设备" min-width="180"
-              ><template #default="{ row }"
-                ><b>{{ row.deviceName || row.deviceId }}</b
-                ><small class="site-subline"
-                  >{{ row.deviceId }}<template v-if="row.componentId"> · 部件 {{ row.componentId }}</template></small
-                ></template
-              ></ui-table-column
-            >
-            <ui-table-column label="点位名称" min-width="140"
-              ><template #default="{ row }">{{ row.name || '—' }}</template></ui-table-column
-            >
-            <ui-table-column label="建筑 / 楼层" min-width="160"
-              ><template #default="{ row }"
-                >{{ locationText(row)
-                }}<small v-if="row.floorId" class="site-subline">{{ row.x != null ? '已在平面图标注' : '未在平面图标注' }}</small></template
-              ></ui-table-column
-            >
-            <ui-table-column label="操作" width="210" align="right" fixed="right"
-              ><template #default="{ row }"><RowActions :actions="pointActions(row)" /></template
-            ></ui-table-column>
-          </ui-table>
-        </DataTableCard>
-
-        <template v-if="selected.kind === 'floor' && camerasEnabled">
-          <div class="site-camera-head">
-            <h3 class="site-section-title">本楼层摄像头 · {{ floorCameras.length }}</h3>
-            <ui-button
-              v-if="planUrl"
-              v-permission="'PUT /api/v1/cameras/:id'"
-              size="small"
-              plain
-              type="primary"
-              @click="startPlaceCamera"
-              ><Video />选择摄像头落点</ui-button
-            >
-          </div>
-          <div v-if="!floorCameras.length" class="site-hint">该楼层暂未标注摄像头，点击上方“选择摄像头落点”可将已有摄像头标注到本楼层平面图。</div>
-          <ul v-else class="site-camera-list">
-            <li v-for="cam in floorCameras" :key="cam.id" class="site-camera-item">
-              <div class="site-camera-item__info">
-                <Video class="site-camera-item__icon" />
-                <div>
-                  <strong>{{ cam.name }}</strong>
-                  <small class="site-subline">
-                    {{ cameraAccessLabel(cam.accessType) }}
-                    · {{ cam.x != null ? `已标注 (${(cam.x * 100).toFixed(0)}%, ${(cam.y * 100).toFixed(0)}%)` : '未在平面图标注' }}
-                  </small>
+            <div v-if="camerasLoading && !allCameras.length" class="site-hint" role="status">正在加载摄像头…</div>
+            <div v-else-if="camerasLoadError" class="site-error" role="alert">
+              <span>{{ camerasLoadError }}</span>
+              <ui-button size="small" @click="loadCameras">重试</ui-button>
+            </div>
+            <ui-empty v-else-if="!visibleCameras.length" :description="`该${kinds[selected.kind].label}暂无摄像头`" />
+            <ul v-else class="site-camera-list">
+              <li v-for="cam in visibleCameras" :key="cam.id" class="site-camera-item">
+                <div class="site-camera-item__info">
+                  <Video class="site-camera-item__icon" />
+                  <div>
+                    <strong>{{ cam.name }}</strong>
+                    <small class="site-subline">
+                      {{ cameraAccessLabel(cam.accessType) }}
+                      <template v-if="!floor"> · {{ locationText(cam) }}</template>
+                      · {{ cam.x != null ? `已标注 (${(cam.x * 100).toFixed(0)}%, ${(cam.y * 100).toFixed(0)}%)` : '未在平面图标注' }}
+                    </small>
+                  </div>
                 </div>
-              </div>
-              <div class="site-camera-item__actions">
-                <ui-button
-                  v-if="planUrl"
-                  v-permission="'PUT /api/v1/cameras/:id'"
-                  size="small"
-                  plain
-                  type="primary"
-                  @click="
-                    () => {
-                      placing = null
-                      placingCamera = cam
-                      UiMessage.info(`在平面图上点击摄像头“${cam.name}”所在位置`)
-                    }
-                  "
-                  >{{ cam.x != null ? '重新标注' : '标注位置' }}</ui-button
+                <div v-if="floor && can('PUT /api/v1/cameras/:id')" class="site-camera-item__actions">
+                  <ui-button v-if="planUrl" size="small" plain type="primary" @click="startPlacement('camera', cam)">
+                    {{ cam.x != null ? '重新标注' : '标注位置' }}
+                  </ui-button>
+                  <ui-button v-if="cam.x != null" size="small" plain type="danger" @click="saveCameraPosition(cam, floor.id, null, null)">
+                    移除坐标
+                  </ui-button>
+                </div>
+                <ui-button v-else-if="!floor && floorById.has(cam.floorId)" size="small" @click="select('floor', cam.floorId)"
+                  >查看楼层</ui-button
                 >
-                <ui-button
-                  v-if="cam.x != null"
-                  v-permission="'PUT /api/v1/cameras/:id'"
-                  size="small"
-                  plain
-                  type="danger"
-                  @click="saveCameraPosition(cam, floor.id, null, null)"
-                  >移除坐标</ui-button
-                >
+              </li>
+            </ul>
+          </ui-tab-pane>
+          <ui-tab-pane v-if="floor" name="plan" label="楼层平面图">
+            <div class="site-plan-wrap">
+              <p v-if="placing" class="site-placing" role="status">
+                正在标注{{ placing.kind === 'camera' ? '摄像头' : '设备' }}“{{
+                  placing.item.name || placing.item.deviceName || placing.item.deviceId
+                }}”。点击平面图，或用方向键移动光标后按 Enter 确定。
+                <ui-button size="small" @click="placing = null">取消标注</ui-button>
+              </p>
+              <div v-if="planLoading" class="site-plan-empty">正在加载平面图…</div>
+              <div v-else-if="planError" class="site-plan-empty" role="alert">
+                {{ planError }} <ui-button size="small" @click="loadPlan">重试</ui-button>
               </div>
-            </li>
-          </ul>
-        </template>
+              <div v-else-if="!planUrl" class="site-plan-empty">该楼层还没有平面图，上传 PNG 或 JPEG 图片后即可标注位置。</div>
+              <div
+                v-else
+                ref="planBox"
+                class="site-plan"
+                :class="{ placing: Boolean(placing) }"
+                :tabindex="placing ? 0 : -1"
+                :role="placing ? 'application' : undefined"
+                :aria-label="placing ? '楼层平面图标注区：方向键移动光标，Enter 确定位置，Esc 取消' : undefined"
+                @click="placeAt"
+                @keydown="placeByKey"
+              >
+                <img :src="planUrl" alt="楼层平面图" draggable="false" />
+                <span
+                  v-if="placing"
+                  class="site-cursor"
+                  :style="{ left: `${cursor.x * 100}%`, top: `${cursor.y * 100}%` }"
+                  aria-hidden="true"
+                />
+                <button
+                  v-for="point in placedOnPlan"
+                  :key="point.id"
+                  type="button"
+                  class="site-marker"
+                  :class="{ dragging: dragging.id === point.id }"
+                  :style="planMarkerStyle(point, dragging)"
+                  :title="`${point.name || point.deviceName || point.deviceId}${point.componentId ? ' · 部件 ' + point.componentId : ''}`"
+                  @pointerdown="startDrag($event, point)"
+                  @click.stop
+                >
+                  <MapPin /><span>{{ point.name || point.deviceName || point.deviceId }}</span>
+                </button>
+                <button
+                  v-for="cam in placedCamerasOnPlan"
+                  :key="cam.id"
+                  type="button"
+                  class="site-marker site-marker--camera"
+                  :class="{ dragging: draggingCamera.id === cam.id }"
+                  :style="planMarkerStyle(cam, draggingCamera)"
+                  :title="`摄像头：${cam.name}（拖动调整位置）`"
+                  @pointerdown="startDragCamera($event, cam)"
+                  @click.stop
+                >
+                  <Video /><span>{{ cam.name }}</span>
+                </button>
+              </div>
+              <small v-if="planUrl" class="site-hint"
+                >拖动标记可调整位置。红色代表设备<template v-if="camerasEnabled">，蓝色代表摄像头</template>。</small
+              >
+            </div>
+          </ui-tab-pane>
+        </ui-tabs>
       </template>
     </section>
   </div>
 
-  <ui-dialog v-model="pickCameraDialog" title="选择要标注到本楼层的摄像头" width="min(460px, 94vw)">
+  <ui-dialog v-model="pickCameraDialog" title="选择摄像头" width="min(540px, 94vw)">
     <ui-form label-position="top">
       <ui-form-item label="摄像头">
-        <ui-select v-model="pickCameraId" placeholder="请选择摄像头">
-          <ui-option
-            v-for="cam in allCameras"
-            :key="cam.id"
-            :value="cam.id"
-            :label="`${cam.name}（${cameraAccessLabel(cam.accessType)}${cam.floorId === floor?.id && cam.x != null ? ' · 已在本层标注' : ''}）`"
-          />
+        <ui-select v-model="pickCameraId" filterable placeholder="按摄像头名称或楼层搜索">
+          <ui-option v-for="cam in allCameras" :key="cam.id" :value="cam.id" :label="cameraOption(cam)" />
         </ui-select>
       </ui-form-item>
+      <DialogDescription class="site-hint">
+        <template v-if="pickedCamera?.floorId && pickedCamera.floorId !== floor?.id">
+          落点后，摄像头将从「{{ locationText(pickedCamera) }}」移至「{{ selectedTitle }}」。
+        </template>
+        <template v-else>将在「{{ selectedTitle }}」的平面图上标注位置。</template>
+      </DialogDescription>
     </ui-form>
     <template #footer>
       <ui-button @click="pickCameraDialog = false">取消</ui-button>
-      <ui-button type="primary" :disabled="!pickCameraId" @click="confirmPickCamera">开始在平面图落点</ui-button>
+      <ui-button type="primary" :disabled="!pickedCamera" @click="confirmPickCamera">开始在平面图落点</ui-button>
     </template>
   </ui-dialog>
 
@@ -855,9 +851,12 @@ onBeforeUnmount(() => {
 .site-layout {
   container-type: inline-size;
   display: grid;
-  grid-template-columns: minmax(200px, 260px) minmax(0, 1fr);
+  grid-template-columns: clamp(220px, 26%, 260px) minmax(0, 1fr);
   gap: var(--space-4);
   align-items: start;
+}
+.site-tree-toggle {
+  display: none;
 }
 .site-tree,
 .site-detail {
@@ -966,10 +965,13 @@ onBeforeUnmount(() => {
   gap: var(--space-2);
   align-items: flex-start;
 }
+.site-toolbar {
+  justify-content: flex-end;
+  margin-bottom: var(--space-3);
+}
 .site-plan-wrap {
   display: grid;
   gap: var(--space-2);
-  margin-bottom: var(--space-4);
 }
 .site-plan-empty {
   padding: var(--space-6);
@@ -1070,16 +1072,9 @@ onBeforeUnmount(() => {
 .site-marker--camera {
   color: var(--primary);
 }
-.site-camera-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--space-2);
-  margin-top: var(--space-4);
-}
 .site-camera-list {
   list-style: none;
-  margin: var(--space-2) 0 0;
+  margin: 0;
   padding: 0;
   display: grid;
   gap: var(--space-2);
@@ -1126,23 +1121,64 @@ onBeforeUnmount(() => {
   cursor: pointer;
   text-decoration: underline;
 }
-.site-section-title {
-  font-weight: var(--font-weight-semibold);
-  margin: var(--space-2) 0;
-  font-size: var(--font-size-lg);
+.site-detail-header,
+.site-camera-item__info,
+.site-tabs :deep(.ui-table__td),
+.site-subline {
+  overflow-wrap: anywhere;
 }
 .site-subline {
   display: block;
   color: var(--text-muted);
   font-size: 12px;
 }
-@container (max-width: 700px) {
+.site-tabs :deep(.ui-table__td) .site-device-id {
+  width: 0;
+  min-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+@media (max-width: 500px) {
+  .site-toolbar {
+    display: grid;
+    grid-template-columns: repeat(2, 1fr);
+  }
+}
+@container (max-width: 850px) {
+  .site-tree-toggle {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    grid-column: 1 / -1;
+    padding: var(--space-2) var(--space-3);
+    color: var(--primary-text);
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-md);
+    font-weight: var(--font-weight-medium);
+    cursor: pointer;
+  }
+  .site-tree-toggle[aria-expanded='true'] svg {
+    transform: rotate(180deg);
+  }
+  .site-tree.collapsed {
+    display: none;
+  }
   .site-tree,
   .site-detail {
     grid-column: 1 / -1;
   }
   .site-tree {
-    max-height: 260px;
+    max-height: min(40vh, 320px);
+  }
+}
+@container (max-width: 420px) {
+  .site-tabs :deep(.ui-tabs__trigger) {
+    flex: 1;
+    justify-content: center;
+    padding-inline: 4px;
+    font-size: var(--font-size-sm);
   }
 }
 </style>
