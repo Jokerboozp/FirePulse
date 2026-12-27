@@ -5,6 +5,7 @@ import { computed, onBeforeUnmount, onMounted, reactive, ref, toRef, watch } fro
 import { DialogDescription } from 'reka-ui'
 import { ChevronDown, ChevronRight, Download, MapPin, Monitor, Plus, RefreshCw, Upload, Video } from '@lucide/vue'
 import { api, download, isAbort, notifyError } from '../api'
+import FloorMarker from '../components/sites/FloorMarker.vue'
 import { useBlobUrl } from '../composables/useBlobUrl'
 import { useListLoader } from '../composables/useListLoader'
 import { useDeviceSearch } from '../composables/useDeviceSearch'
@@ -403,40 +404,36 @@ watch([detailTab, planUrl], ([tab, url], [, previousUrl]) => {
   stopDragListeners?.()
 })
 function beginPlanDrag(event, item, dragState, onCommit) {
-  if (!planBox.value) return
+  if (!planBox.value || event.button !== 0 || !event.isPrimary) return
   event.preventDefault()
+  event.currentTarget.focus({ preventScroll: true })
   stopDragListeners?.()
-  Object.assign(dragState, { id: item.id, x: item.x, y: item.y })
   const move = e => {
-    if (!planBox.value) return
-    Object.assign(dragState, pointFraction(e, planBox.value.getBoundingClientRect()))
+    if (!planBox.value || e.pointerId !== event.pointerId) return
+    if (!dragState.id && Math.hypot(e.clientX - event.clientX, e.clientY - event.clientY) < 4) return
+    Object.assign(dragState, { id: item.id }, pointFraction(e, planBox.value.getBoundingClientRect()))
   }
   const cleanup = () => {
     window.removeEventListener('pointermove', move)
     window.removeEventListener('pointerup', up)
-    window.removeEventListener('pointercancel', cleanup)
+    window.removeEventListener('pointercancel', up)
     dragState.id = ''
     if (stopDragListeners === cleanup) stopDragListeners = null
   }
-  const up = () => {
+  const up = e => {
+    if (e.pointerId !== event.pointerId) return
+    const { id, x, y } = dragState
     cleanup()
-    const moved = Math.abs(dragState.x - item.x) > 0.002 || Math.abs(dragState.y - item.y) > 0.002
-    const { x, y } = dragState
-    if (moved) onCommit(x, y)
+    if (id && e.type === 'pointerup' && (Math.abs(x - item.x) > 0.002 || Math.abs(y - item.y) > 0.002)) onCommit(x, y)
   }
   stopDragListeners = cleanup
   window.addEventListener('pointermove', move)
   window.addEventListener('pointerup', up)
-  window.addEventListener('pointercancel', cleanup)
+  window.addEventListener('pointercancel', up)
 }
 function startDrag(event, point) {
   if (!can('PUT /api/v1/sites/points/:id')) return
   beginPlanDrag(event, point, dragging, (x, y) => void savePosition(point, x, y))
-}
-const planMarkerStyle = (item, dragState) => {
-  const x = dragState.id === item.id ? dragState.x : item.x,
-    y = dragState.id === item.id ? dragState.y : item.y
-  return { left: `${x * 100}%`, top: `${y * 100}%` }
 }
 function startDragCamera(event, cam) {
   if (!can('PUT /api/v1/cameras/:id') || !floor.value) return
@@ -757,32 +754,30 @@ onBeforeUnmount(() => {
                   :style="{ left: `${cursor.x * 100}%`, top: `${cursor.y * 100}%` }"
                   aria-hidden="true"
                 />
-                <button
+                <FloorMarker
                   v-for="point in placedOnPlan"
                   :key="point.id"
-                  type="button"
                   class="site-marker"
-                  :class="{ dragging: dragging.id === point.id }"
-                  :style="planMarkerStyle(point, dragging)"
-                  :title="`${point.name || point.deviceName || point.deviceId}${point.componentId ? ' · 部件 ' + point.componentId : ''}`"
+                  :point="point"
+                  :drag="dragging"
+                  :label="`${point.name || point.deviceName || point.deviceId}${point.componentId ? ' · 部件 ' + point.componentId : ''}`"
                   @pointerdown="startDrag($event, point)"
                   @click.stop
                 >
-                  <MapPin /><span>{{ point.name || point.deviceName || point.deviceId }}</span>
-                </button>
-                <button
+                  <MapPin />
+                </FloorMarker>
+                <FloorMarker
                   v-for="cam in placedCamerasOnPlan"
-                  :key="cam.id"
-                  type="button"
+                  :key="`cam-${cam.id}`"
                   class="site-marker site-marker--camera"
-                  :class="{ dragging: draggingCamera.id === cam.id }"
-                  :style="planMarkerStyle(cam, draggingCamera)"
-                  :title="`摄像头：${cam.name}（拖动调整位置）`"
+                  :point="cam"
+                  :drag="draggingCamera"
+                  :label="`摄像头：${cam.name}（拖动调整位置）`"
                   @pointerdown="startDragCamera($event, cam)"
                   @click.stop
                 >
-                  <Video /><span>{{ cam.name }}</span>
-                </button>
+                  <Video />
+                </FloorMarker>
               </div>
               <small v-if="planUrl" class="site-hint"
                 >拖动标记可调整位置。红色代表设备<template v-if="camerasEnabled">，蓝色代表摄像头</template>。</small
@@ -1000,35 +995,8 @@ onBeforeUnmount(() => {
   pointer-events: none;
 }
 .site-marker {
-  position: absolute;
-  transform: translate(-50%, -100%);
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  border: 0;
-  background: none;
-  color: var(--danger);
+  background: var(--danger);
   cursor: grab;
-  padding: 0;
-}
-.site-marker svg {
-  width: 24px;
-  height: 24px;
-  filter: drop-shadow(0 1px 1px rgba(0, 0, 0, 0.35));
-}
-.site-marker span {
-  max-width: 120px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  padding: 2px 6px;
-  font-size: 11px;
-  font-weight: 500;
-  color: var(--text-strong);
-  background: var(--surface-elevated);
-  border: 1px solid var(--border-strong);
-  border-radius: var(--radius-sm);
-  box-shadow: var(--shadow-sm);
 }
 .site-plan:focus-visible {
   outline: 3px solid var(--primary);
@@ -1069,7 +1037,8 @@ onBeforeUnmount(() => {
   opacity: 0.8;
 }
 .site-marker--camera {
-  color: var(--primary);
+  border-radius: var(--radius-sm);
+  background: var(--primary);
 }
 .site-camera-list {
   list-style: none;

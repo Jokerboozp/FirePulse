@@ -5,6 +5,7 @@ import { AlertTriangle, Building2, ChevronDown, ChevronRight, Layers, MapPin, Re
 import { api, formatTime, isAbort, notifyError } from '../api'
 import { alarmLevels, alarmStatuses, alarmType, businessStatuses, businessStatusTones, cameraAccessLabel, isCritical, label, tagType, tone } from '../labels'
 import { can, permissionState } from '../permissions'
+import FloorMarker from '../components/sites/FloorMarker.vue'
 import { useBlobUrl } from '../composables/useBlobUrl'
 import { useListLoader } from '../composables/useListLoader'
 import { useMediaQuery } from '../composables/useMediaQuery'
@@ -426,34 +427,30 @@ onMounted(loadTree)
       >
         <div class="plan-canvas" :style="{ width: zoom * 100 + '%' }">
           <img draggable="false" :src="planUrl" alt="楼层平面图" class="plan-image" />
-          <button
+          <FloorMarker
             v-for="pt in mappedPoints"
             :key="pt.id"
-            type="button"
             class="plan-marker"
             :class="[markerClass(pt.businessStatus), { selected: selectedPoint?.id === pt.id }]"
-            :style="{ left: `${pt.x * 100}%`, top: `${pt.y * 100}%` }"
-            :title="`${pt.name || pt.deviceName || pt.deviceId} (${statusText(pt.businessStatus)})`"
+            :point="pt"
+            :label="`${pt.name || pt.deviceName || pt.deviceId} (${statusText(pt.businessStatus)})`"
             @click="openPoint(pt)"
           >
-            <AlertTriangle v-if="pt.businessStatus === 'ALARM'" class="marker-svg" />
-            <MapPin v-else class="marker-svg" />
-            <span class="marker-label">{{ pt.name || pt.deviceName || pt.deviceId }}</span>
-          </button>
+            <AlertTriangle v-if="pt.businessStatus === 'ALARM'" />
+            <MapPin v-else />
+          </FloorMarker>
           <template v-if="camerasEnabled && showCameraLayer">
-            <button
+            <FloorMarker
               v-for="cam in mappedCameras"
               :key="`cam-${cam.id}`"
-              type="button"
               class="plan-marker marker-camera"
               :class="{ 'is-offline': cam.status === 'offline' }"
-              :style="{ left: `${cam.x * 100}%`, top: `${cam.y * 100}%` }"
-              :title="`点击播放实时画面：${cam.name}`"
+              :point="cam"
+              :label="`点击播放实时画面：${cam.name}`"
               @click.stop="openCameraLive(cam)"
             >
-              <Video class="marker-svg" />
-              <span class="marker-label">{{ cam.name }}</span>
-            </button>
+              <Video />
+            </FloorMarker>
           </template>
         </div>
       </div>
@@ -835,6 +832,7 @@ onMounted(loadTree)
   color: var(--primary-text);
 }
 .marker-camera {
+  border-radius: var(--radius-sm);
   background: #2563eb;
   z-index: 6;
 }
@@ -876,7 +874,6 @@ onMounted(loadTree)
 .plan-canvas {
   position: relative;
   width: 100%;
-  container-type: inline-size;
 }
 .plan-image {
   display: block;
@@ -884,43 +881,7 @@ onMounted(loadTree)
   height: auto;
 }
 .plan-marker {
-  position: absolute;
-  transform: translate(-50%, -50%);
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  padding: 3px 8px;
-  border-radius: 999px;
-  border: 2px solid #ffffff;
-  color: #ffffff;
-  font-size: 12px;
   cursor: pointer;
-  box-shadow:
-    0 0 0 1.5px rgba(15, 23, 42, 0.45),
-    var(--shadow-sm);
-  white-space: nowrap;
-}
-.plan-marker:focus-visible {
-  outline: 2px solid var(--primary);
-  outline-offset: 2px;
-}
-@container (max-width: 760px) {
-  .plan-marker {
-    width: 24px;
-    height: 24px;
-    padding: 0;
-    justify-content: center;
-  }
-  .marker-camera {
-    border-radius: var(--radius-sm);
-  }
-  .marker-label {
-    position: absolute;
-    width: 1px;
-    height: 1px;
-    overflow: hidden;
-    clip-path: inset(50%);
-  }
 }
 .marker-online {
   background: var(--success);
@@ -934,7 +895,6 @@ onMounted(loadTree)
   animation: marker-pulse 1.5s infinite;
 }
 .plan-marker.selected {
-  transform: translate(-50%, -50%) scale(1.12);
   box-shadow:
     0 0 0 3px var(--primary),
     var(--shadow-lg);
@@ -1004,10 +964,6 @@ onMounted(loadTree)
       0 0 0 3px var(--primary),
       0 0 0 3px color-mix(in srgb, var(--primary) 0%, transparent);
   }
-}
-.marker-svg {
-  width: 14px;
-  height: 14px;
 }
 @keyframes marker-pulse {
   0% {
