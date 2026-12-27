@@ -298,12 +298,6 @@
 | `GET` | `/api/v1/replays/:id` | 原始报文 | — |
 | `GET` | `/api/v1/replays` | 原始报文 | — |
 
-## `/api/v1/reports`
-
-| 方法 | 路径 | 菜单 | 单独授权的操作 |
-| --- | --- | --- | --- |
-| `GET` | `/api/v1/reports/fire-compliance` | 告警中心 | — |
-
 ## `/api/v1/rules`
 
 | 方法 | 路径 | 菜单 | 单独授权的操作 |

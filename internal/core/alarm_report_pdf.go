@@ -367,3 +367,15 @@ func (e *Engine) AlarmMonthlyReport(ctx context.Context, tenant string, month ti
 	}
 	return report, nil
 }
+
+func formatDurationZh(ms int64) string {
+	d := time.Duration(ms) * time.Millisecond
+	switch {
+	case d < time.Minute:
+		return fmt.Sprintf("%d 秒", int(d.Seconds()))
+	case d < time.Hour:
+		return fmt.Sprintf("%.1f 分钟", d.Minutes())
+	default:
+		return fmt.Sprintf("%.1f 小时", d.Hours())
+	}
+}
