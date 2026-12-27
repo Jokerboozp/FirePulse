@@ -556,12 +556,6 @@ func (r *Repository) InspectionHistory(ctx context.Context, tenant string, limit
 	}
 	return r.Repository.InspectionHistory(ctx, tenant, limit, offset)
 }
-func (r *Repository) AppendInspectionAction(ctx context.Context, tenant, id string, position int, device string, revision int, action model.InspectionAction) (bool, error) {
-	if !wholeTenantAllowed(ctx, tenant) {
-		return false, ErrDenied
-	}
-	return r.Repository.AppendInspectionAction(ctx, tenant, id, position, device, revision, action)
-}
 
 func (r *Repository) DeleteHealthInspectionReport(ctx context.Context, tenant, id string) error {
 	if !wholeTenantAllowed(ctx, tenant) {

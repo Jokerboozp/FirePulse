@@ -1195,7 +1195,6 @@ func TestInspectionReportPagesUseImmutableIDAndTenant(t *testing.T) {
 			items := make([]model.DeviceHealthItem, 205)
 			for i := range items {
 				items[i].DeviceID = fmt.Sprintf("%s-%d", id, i)
-				items[i].Severity = "HIGH"
 			}
 			_, _ = repo.CreateHealthInspectionJob(context.Background(), model.HealthInspectionJob{ID: id, TenantID: "t", Status: "succeeded", StartedAt: now, Report: model.DeviceHealthReport{GeneratedAt: now, Items: items}})
 		}
@@ -1218,15 +1217,6 @@ func TestInspectionReportPagesUseImmutableIDAndTenant(t *testing.T) {
 		if len(history["items"].([]any)) != 2 {
 			t.Fatal(history)
 		}
-		data := map[string]any{"position": 200, "deviceId": "report-a-200", "revision": 0, "status": "resolved", "note": "现场核实"}
-		requestJSON(t, srv.Client(), "POST", base+"/report-a/actions", token, data, 422)
-		for i, status := range []string{"processing", "rechecked", "resolved"} {
-			data["status"] = status
-			data["revision"] = i
-			requestJSON(t, srv.Client(), "POST", base+"/report-a/actions", token, data, 200)
-			requestJSON(t, srv.Client(), "POST", base+"/report-a/actions", token, data, 409)
-		}
-		requestJSON(t, srv.Client(), "POST", base+"/report-a/actions", other, data, 404)
 		ctx := context.Background()
 		for i := range 31 {
 			key := fmt.Sprint(i)

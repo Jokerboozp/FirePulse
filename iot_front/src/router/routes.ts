@@ -27,7 +27,6 @@ export const PAGES: PageRouteDef[] = [
   { name: 'alarms', linkable: true },
   { name: 'notifications' },
   { name: 'inspection', linkable: true },
-  { name: 'hazards' },
   { name: 'raw', linkable: true },
   { name: 'rules', linkable: true },
   { name: 'devices', linkable: true },

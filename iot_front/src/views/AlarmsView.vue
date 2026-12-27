@@ -794,10 +794,6 @@ function selectCluster(cluster) {
             <span>5 分钟接警达标率</span><strong>{{ (Number(complianceReport.sla?.within5MinRate || 0) * 100).toFixed(1) }}%</strong>
             <small>平均确认 {{ formatDuration(complianceReport.sla?.avgAckMs) }}</small>
           </div>
-          <div>
-            <span>隐患整改闭环率</span><strong>{{ (Number(complianceReport.hazards?.closureRate || 0) * 100).toFixed(1) }}%</strong>
-            <small>已消除 {{ complianceReport.hazards?.resolved || 0 }} / {{ complianceReport.hazards?.total || 0 }} 项</small>
-          </div>
         </div>
         <div class="compliance-grid">
           <div class="compliance-panel">

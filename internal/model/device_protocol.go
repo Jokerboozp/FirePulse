@@ -206,28 +206,21 @@ type InspectionSamples struct {
 	Messages []StandardMessage
 	Switches int
 }
-type InspectionAction struct {
-	Status string `json:"status"`
-	Note   string `json:"note"`
-	Actor  string `json:"actor"`
-	At     int64  `json:"at"`
-}
 type DeviceHealthItem struct {
-	RepeatedFindings []string           `json:"repeatedFindings,omitempty"`
-	BuildingID       string             `json:"buildingId,omitempty"`
-	GatewayID        string             `json:"gatewayId,omitempty"`
-	DeviceCategory   string             `json:"deviceCategory,omitempty"`
-	Evidence         []map[string]any   `json:"evidence,omitempty"`
-	Actions          []InspectionAction `json:"actions,omitempty"`
-	DeviceID         string             `json:"deviceId"`
-	DeviceName       string             `json:"deviceName,omitempty"`
-	ProductID        string             `json:"productId"`
-	BusinessStatus   string             `json:"businessStatus"`
-	DataStatus       string             `json:"dataStatus"`
-	LastSeenAt       int64              `json:"lastSeenAt,omitempty"`
-	ActiveAlarmCount int                `json:"activeAlarmCount"`
-	Severity         string             `json:"severity"`
-	Findings         []string           `json:"findings"`
+	RepeatedFindings []string         `json:"repeatedFindings,omitempty"`
+	BuildingID       string           `json:"buildingId,omitempty"`
+	GatewayID        string           `json:"gatewayId,omitempty"`
+	DeviceCategory   string           `json:"deviceCategory,omitempty"`
+	Evidence         []map[string]any `json:"evidence,omitempty"`
+	DeviceID         string           `json:"deviceId"`
+	DeviceName       string           `json:"deviceName,omitempty"`
+	ProductID        string           `json:"productId"`
+	BusinessStatus   string           `json:"businessStatus"`
+	DataStatus       string           `json:"dataStatus"`
+	LastSeenAt       int64            `json:"lastSeenAt,omitempty"`
+	ActiveAlarmCount int              `json:"activeAlarmCount"`
+	Severity         string           `json:"severity"`
+	Findings         []string         `json:"findings"`
 }
 
 type DeviceHealthReport struct {

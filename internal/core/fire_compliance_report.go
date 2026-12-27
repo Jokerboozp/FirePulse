@@ -44,11 +44,9 @@ func (e *Engine) FireComplianceReport(ctx context.Context, tenant string, month 
 		devices                                      []model.ManagedDevice
 		states                                       []model.DeviceState
 		siteState                                    model.SiteState
-		latestJob                                    model.HealthInspectionJob
-		latestJobErr                                 error
 		wg                                           sync.WaitGroup
 	)
-	wg.Add(6)
+	wg.Add(5)
 	go func() {
 		defer wg.Done()
 		report.Disposition, dispErr = e.Repo.AlarmDispositionStats(ctx, filter)
@@ -92,10 +90,6 @@ func (e *Engine) FireComplianceReport(ctx context.Context, tenant string, month 
 		defer wg.Done()
 		siteState, siteErr = siteSvc.Snapshot(ctx, tenant)
 	}()
-	go func() {
-		defer wg.Done()
-		latestJob, latestJobErr = e.Repo.LatestHealthInspectionJob(ctx, tenant, "succeeded")
-	}()
 	wg.Wait()
 	for _, err := range []error{dispErr, alarmErr, devErr, stateErr, siteErr} {
 		if err != nil {
@@ -116,11 +110,6 @@ func (e *Engine) FireComplianceReport(ctx context.Context, tenant string, month 
 	for _, st := range states {
 		stateByDev[st.DeviceID] = st
 	}
-	visibleDevices := make(map[string]bool, len(devices))
-	for _, d := range devices {
-		visibleDevices[d.ID] = true
-	}
-
 	unitNameByID := make(map[string]string, len(siteState.Units))
 	for _, u := range siteState.Units {
 		unitNameByID[u.ID] = u.Name
@@ -164,35 +153,6 @@ func (e *Engine) FireComplianceReport(ctx context.Context, tenant string, month 
 		return a.UnitName < b.UnitName
 	})
 
-	// Hazard closure statistics from latest succeeded inspection filtered by visibleDevices.
-	if latestJobErr == nil && len(latestJob.Report.Items) > 0 {
-		report.Hazards.ReportID = latestJob.ID
-		report.Hazards.GeneratedAt = latestJob.Report.GeneratedAt
-		for _, item := range latestJob.Report.Items {
-			if !visibleDevices[item.DeviceID] || strings.EqualFold(item.Severity, "INFO") {
-				continue
-			}
-			report.Hazards.Total++
-			status := "pending"
-			if len(item.Actions) > 0 {
-				status = strings.ToLower(strings.TrimSpace(item.Actions[len(item.Actions)-1].Status))
-			}
-			switch status {
-			case "processing":
-				report.Hazards.Processing++
-			case "rechecked":
-				report.Hazards.Rechecked++
-			case "resolved":
-				report.Hazards.Resolved++
-			default:
-				report.Hazards.Pending++
-			}
-		}
-		if report.Hazards.Total > 0 {
-			report.Hazards.ClosureRate = float64(report.Hazards.Resolved) / float64(report.Hazards.Total)
-		}
-	}
-
 	return report, nil
 }
 
@@ -229,7 +189,6 @@ func RenderFireCompliancePDF(r model.FireComplianceReport) ([]byte, error) {
 		{"5 分钟接警达标率", fmt.Sprintf("%.1f%%（%d / %d）", r.SLA.Within5MinRate*100, r.SLA.Within5MinCount, r.TotalAlarms)},
 		{"平均 / P90 确认耗时", ackDurationText},
 		{"真实火警 / 误报 / 测试", fmt.Sprintf("%d / %d / %d（误报率 %.1f%%）", r.Disposition.ByResult[model.DispositionRealFire], r.Disposition.ByResult[model.DispositionFalseAlarm], r.Disposition.ByResult[model.DispositionTest], r.Disposition.FalseAlarmRate*100)},
-		{"隐患整改闭环率", fmt.Sprintf("%.1f%%（已消除 %d / 共 %d 项）", r.Hazards.ClosureRate*100, r.Hazards.Resolved, r.Hazards.Total)},
 	}
 	for _, row := range metrics {
 		need(22)

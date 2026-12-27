@@ -219,18 +219,6 @@ type UnitOnlineRank struct {
 	OnlineRate   float64 `json:"onlineRate"`
 }
 
-// HazardClosureStats summarizes remediation closure rate from the latest inspection.
-type HazardClosureStats struct {
-	ReportID    string  `json:"reportId,omitempty"`
-	GeneratedAt int64   `json:"generatedAt,omitempty"`
-	Total       int     `json:"total"`
-	Pending     int     `json:"pending"`
-	Processing  int     `json:"processing"`
-	Rechecked   int     `json:"rechecked"`
-	Resolved    int     `json:"resolved"`
-	ClosureRate float64 `json:"closureRate"`
-}
-
 // FireComplianceReport is the deterministic monthly SLA & fire compliance report.
 type FireComplianceReport struct {
 	TenantID             string                `json:"tenantId"`
@@ -245,5 +233,4 @@ type FireComplianceReport struct {
 	RootCauseCounts      map[string]int64      `json:"rootCauseCounts"`
 	TopFalseAlarmDevices []AlarmDeviceCount    `json:"topFalseAlarmDevices"`
 	UnitOnlineRanks      []UnitOnlineRank      `json:"unitOnlineRanks"`
-	Hazards              HazardClosureStats    `json:"hazards"`
 }

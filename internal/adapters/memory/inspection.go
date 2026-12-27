@@ -109,19 +109,3 @@ func (r *Repository) DeleteHealthInspectionReport(_ context.Context, tenant, id 
 	}
 	return ErrNotFound
 }
-func (r *Repository) AppendInspectionAction(ctx context.Context, tenant, id string, position int, device string, revision int, action model.InspectionAction) (bool, error) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	for _, job := range r.inspectionJobs[tenant] {
-		if job.ID != id || job.Status != "succeeded" || position < 0 || position >= len(job.Report.Items) {
-			continue
-		}
-		item := &job.Report.Items[position]
-		if item.DeviceID != device || len(item.Actions) != revision {
-			return false, nil
-		}
-		item.Actions = append(item.Actions, action)
-		return true, nil
-	}
-	return false, nil
-}

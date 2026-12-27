@@ -222,7 +222,6 @@ func (s *Server) aiRoutes() {
 		s.router.POST("/api/v1/ai/health-inspection/run", s.authorize("viewer"), s.endpoint(s.runHealthInspection))
 		s.router.GET("/api/v1/ai/health-inspection/progress", s.authorize("viewer"), s.endpoint(s.healthInspectionProgress))
 		s.router.GET("/api/v1/ai/health-inspection/reports", s.authorize("viewer"), s.endpoint(s.inspectionHistory))
-		s.router.POST("/api/v1/ai/health-inspection/reports/:jobId/actions", s.authorize("operator"), s.endpoint(s.inspectionAction, "jobId"))
 		s.router.GET("/api/v1/ai/health-inspection/reports/:jobId", s.authorize("viewer"), s.endpoint(s.healthInspectionPage, "jobId"))
 		s.router.DELETE("/api/v1/ai/health-inspection/reports/:jobId", s.authorize("operator"), s.endpoint(s.deleteInspectionReport, "jobId"))
 		s.router.GET("/api/v1/ai/health-inspection/progress/:jobId", s.authorize("viewer"), s.endpoint(s.healthInspectionProgress, "jobId"))

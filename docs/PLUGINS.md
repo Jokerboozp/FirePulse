@@ -57,7 +57,7 @@ FirePulse 采用**“Go 编译期注册 + 运行期配置开关”**的双重可
 
 全设备权限用户可通过 `POST /api/v1/ai/health-inspection/run` 提交 `siteId`（单位）、`buildingId`、`deviceCategory` 和 `checkers`。筛选条件取交集，空条件按全部设备执行。每页共享设备、产品、状态和采样数据，趋势取近 7 天每天的首条有效上报及最近 20 条，至少 3 个样本且跨度满 24 小时。检查失败在报告中单独列出，未完整覆盖的设备不能据此认定正常。
 
-`GET /api/v1/ai/health-inspection/reports` 按 `page` 和 `pageSize` 分页返回历史摘要。巡检页面可切换报告、选择基准报告并对照统计。整改按报告和设备记录，操作顺序为待处理 → 处理中 → 已复查 → 已消除，复查未通过可退回处理中。每步保留处理人、时间和说明，复查与消除均需人工确认。已生成的巡检结论保持不变。
+`GET /api/v1/ai/health-inspection/reports` 按 `page` 和 `pageSize` 分页返回历史摘要。巡检页面可通过健康趋势切换历史报告，并下载对应的 PDF。
 
 配置 `IOT_INSPECTION_SCHEDULE_AT=02:00`（CST 每日固定时刻，优先）或 `IOT_INSPECTION_SCHEDULE_INTERVAL=24h`（最小间隔 5 分钟）即可开启后台定时自动巡检（失败自动 15 分钟后重试一次），并在 `/api/v1/capabilities` 与前端智能巡检页面展示运行状态及「定时 / 手动」报告来源标签。
 

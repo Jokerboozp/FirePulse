@@ -120,9 +120,6 @@ func TestInspectionWholeTenantAndFilterScoping(t *testing.T) {
 		if err := repo.DeleteHealthInspectionReport(tc, "t", "r1"); !errors.Is(err, ErrDenied) {
 			t.Fatalf("%s DeleteHealthInspectionReport = %v, want ErrDenied", name, err)
 		}
-		if _, err := repo.AppendInspectionAction(tc, "t", "r1", 0, "mine", 1, model.InspectionAction{}); !errors.Is(err, ErrDenied) {
-			t.Fatalf("%s AppendInspectionAction = %v, want ErrDenied", name, err)
-		}
 		if _, _, err := repo.TransitionHealthInspectionJob(tc, model.HealthInspectionJob{TenantID: "t"}, "RUNNING", 1); !errors.Is(err, ErrDenied) {
 			t.Fatalf("%s TransitionHealthInspectionJob = %v, want ErrDenied", name, err)
 		}

@@ -249,7 +249,6 @@ func (s *Server) fireComplianceReport(w http.ResponseWriter, r *http.Request) {
 		_ = cw.Write([]string{"SLA", "5分钟接警达标率", fmt.Sprintf("%.1f%%", report.SLA.Within5MinRate*100), fmt.Sprintf("%d / %d", report.SLA.Within5MinCount, report.TotalAlarms)})
 		_ = cw.Write([]string{"SLA", "平均确认耗时(ms)", strconv.FormatInt(report.SLA.AvgAckMs, 10), fmt.Sprintf("P90 %d ms", report.SLA.P90AckMs)})
 		_ = cw.Write([]string{"核实", "误报率", fmt.Sprintf("%.1f%%", report.Disposition.FalseAlarmRate*100), fmt.Sprintf("已核实 %d 条", report.Disposition.Verified)})
-		_ = cw.Write([]string{"隐患", "整改闭环率", fmt.Sprintf("%.1f%%", report.Hazards.ClosureRate*100), fmt.Sprintf("已消除 %d / 总 %d", report.Hazards.Resolved, report.Hazards.Total)})
 		for _, u := range report.UnitOnlineRanks {
 			_ = cw.Write([]string{"单位在线率", u.UnitName, fmt.Sprintf("%.1f%%", u.OnlineRate*100), fmt.Sprintf("在线 %d/%d，告警 %d", u.OnlineCount, u.TotalDevices, u.AlarmCount)})
 		}

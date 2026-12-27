@@ -179,18 +179,3 @@ func (r *Repository) DeleteHealthInspectionReport(ctx context.Context, tenant, i
 	}
 	return tx.Commit(ctx)
 }
-
-// The findings stay immutable. Appending to the action log uses the observed
-// number of entries to reject concurrent updates to the same report item.
-func (r *Repository) AppendInspectionAction(ctx context.Context, tenant, id string, position int, device string, revision int, action model.InspectionAction) (bool, error) {
-	b, err := json.Marshal(action)
-	if err != nil {
-		return false, err
-	}
-	tag, err := r.pool.Exec(ctx, `UPDATE health_inspection_item i
- SET body=jsonb_set(body,'{actions}',COALESCE(body->'actions','[]'::jsonb)||jsonb_build_array($6::jsonb))
- WHERE tenant_id=$1 AND job_id=$2 AND position=$3 AND body->>'deviceId'=$4
- AND jsonb_array_length(COALESCE(body->'actions','[]'::jsonb))=$5
- AND EXISTS(SELECT 1 FROM health_inspection_job j WHERE j.tenant_id=i.tenant_id AND j.id=i.job_id AND j.status='succeeded')`, tenant, id, position, device, revision, b)
-	return tag.RowsAffected() == 1, err
-}

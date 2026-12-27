@@ -1,7 +1,6 @@
 <script setup>
-const emit = defineEmits(['navigate'])
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
-import { Trash2, Wrench } from '@lucide/vue'
+import { Trash2 } from '@lucide/vue'
 import { UiMessage } from '../ui/feedback.js'
 import { api, download, formatTime, isAbort, notifyError, session } from '../api'
 import { confirmDelete } from '../deleteAction'
@@ -86,12 +85,6 @@ const progressStatus = computed(() =>
 )
 const inspectionRunning = computed(() => loading.value || progress.value?.status === 'running')
 const counts = computed(() => report.value?.counts || {})
-function openHazards(severity = '') {
-  emit('navigate', 'hazards', {
-    ...(report.value?.reportId ? { reportId: report.value.reportId } : {}),
-    ...(severity ? { severity } : {})
-  })
-}
 let progressTimer = 0
 let viewToken = 0
 
@@ -210,7 +203,7 @@ async function removeCurrentReport() {
   await confirmDelete({
     label: `${formatTime(report.value.generatedAt)} 巡检记录`,
     path: `/api/v1/ai/health-inspection/reports/${encodeURIComponent(id)}`,
-    warning: '删除后该次巡检报告及其关联的设备巡检明细与整改记录将一并清除，不可恢复。',
+    warning: '删除后该次巡检报告及设备巡检明细将一并清除，不可恢复。',
     onDeleted: async () => {
       await loadHistory()
       const next = history.value.find(h => h.reportId !== id)
@@ -277,7 +270,6 @@ onBeforeUnmount(() => {
           <ui-tag v-if="scheduleSummary" type="info" size="small">{{ scheduleSummary }}</ui-tag>
         </div>
         <div class="inspection-toolbar-actions">
-          <ui-button v-if="sessionStore.can('menu:hazards')" plain @click="openHazards()"><Wrench />隐患整改</ui-button>
           <ui-button
             v-permission="'POST /api/v1/ai/health-inspection/pdf'"
             v-if="report"
@@ -372,18 +364,18 @@ onBeforeUnmount(() => {
           </div>
         </div>
         <div class="inspection-counts top-gap">
-          <button type="button" class="count-tile" @click="openHazards()">
+          <div class="count-tile">
             <span>设备总数</span><strong>{{ counts.total || 0 }}</strong>
-          </button>
-          <button type="button" class="count-tile healthy" @click="openHazards('INFO')">
+          </div>
+          <div class="count-tile healthy">
             <span>状态正常</span><strong>{{ counts.healthy || 0 }}</strong>
-          </button>
-          <button type="button" class="count-tile attention" @click="openHazards('MEDIUM')">
+          </div>
+          <div class="count-tile attention">
             <span>需关注</span><strong>{{ counts.attention || 0 }}</strong>
-          </button>
-          <button type="button" class="count-tile critical" @click="openHazards('HIGH')">
+          </div>
+          <div class="count-tile critical">
             <span>高风险</span><strong>{{ counts.critical || 0 }}</strong>
-          </button>
+          </div>
           <div class="count-tile offline">
             <span>离线/疑似离线</span><strong>{{ counts.offline || 0 }}</strong>
           </div>
@@ -490,15 +482,6 @@ onBeforeUnmount(() => {
   border-left: 3px solid var(--border-hover);
   border-radius: var(--radius-lg);
   color: var(--text);
-  transition:
-    border-color 0.15s ease,
-    box-shadow 0.15s ease;
-}
-button.count-tile {
-  cursor: pointer;
-}
-button.count-tile:hover {
-  border-color: var(--primary-border);
 }
 .inspection-counts span {
   color: var(--text-secondary);
