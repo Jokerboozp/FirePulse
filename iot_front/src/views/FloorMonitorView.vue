@@ -883,6 +883,7 @@ onMounted(loadTree)
 .plan-canvas {
   position: relative;
   width: 100%;
+  container-type: inline-size;
 }
 .plan-image {
   display: block;
@@ -905,6 +906,28 @@ onMounted(loadTree)
     0 0 0 1.5px rgba(15, 23, 42, 0.45),
     var(--shadow-sm);
   white-space: nowrap;
+}
+.plan-marker:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 2px;
+}
+@container (max-width: 760px) {
+  .plan-marker {
+    width: 24px;
+    height: 24px;
+    padding: 0;
+    justify-content: center;
+  }
+  .marker-camera {
+    border-radius: var(--radius-sm);
+  }
+  .marker-label {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
 }
 .marker-online {
   background: var(--success);

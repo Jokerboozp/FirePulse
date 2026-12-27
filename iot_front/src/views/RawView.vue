@@ -491,6 +491,8 @@ function rowActions(row) {
         >解析状态<ui-select v-model="filters.parseStatus" clearable placeholder="全部解析状态" aria-label="解析状态"
           ><ui-option v-for="(name, value) in parseStatuses" :key="value" :label="name" :value="value" /></ui-select
       ></label>
+    </div>
+    <div class="raw-filter-time">
       <label class="raw-filter-range">接收时间<ui-date-range v-model="filters.range" clearable aria-label="接收时间范围" /></label>
       <div class="raw-quick-time">
         <span>最近</span><ui-button size="small" @click="recentHours(1)">1 小时</ui-button
@@ -735,8 +737,10 @@ function rowActions(row) {
   grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: var(--space-3);
 }
-.raw-filter-grid > label {
+.raw-filter-grid > label,
+.raw-filter-range {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: var(--space-2);
   min-width: 0;
   color: var(--text-muted);
@@ -747,9 +751,24 @@ function rowActions(row) {
   width: 100%;
   min-width: 0;
 }
-.raw-filter-grid :deep(.ui-date-range) {
-  width: 340px;
-  max-width: 100%;
+.raw-filter-time {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-3);
+  margin-top: var(--space-3);
+}
+.raw-filter-range {
+  width: min(340px, 100%);
+}
+.raw-filter-range :deep(.ui-date-range) {
+  width: 100%;
+  height: auto;
+  min-height: 34px;
+}
+.raw-filter-range :deep(.ui-picker-box__text) {
+  display: flex;
+  flex-wrap: wrap;
+  column-gap: 4px;
 }
 .raw-quick-time {
   display: flex;
@@ -774,9 +793,6 @@ function rowActions(row) {
 @media (max-width: 900px) {
   .raw-filter-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-  .raw-quick-time {
-    grid-column: 1 / -1;
   }
 }
 @media (max-width: 600px) {

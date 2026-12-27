@@ -853,6 +853,7 @@ onBeforeUnmount(() => {
   color: var(--danger-text);
 }
 .site-layout {
+  container-type: inline-size;
   display: grid;
   grid-template-columns: minmax(200px, 260px) minmax(0, 1fr);
   gap: var(--space-4);
@@ -939,6 +940,10 @@ onBeforeUnmount(() => {
 .site-empty {
   color: var(--text-muted);
   font-size: 13px;
+}
+.site-detail :deep(.ui-pagination) {
+  flex-wrap: wrap;
+  justify-content: center;
 }
 .site-detail-header {
   display: flex;
@@ -1131,9 +1136,10 @@ onBeforeUnmount(() => {
   color: var(--text-muted);
   font-size: 12px;
 }
-@media (max-width: 760px) {
-  .site-layout {
-    grid-template-columns: minmax(0, 1fr);
+@container (max-width: 700px) {
+  .site-tree,
+  .site-detail {
+    grid-column: 1 / -1;
   }
   .site-tree {
     max-height: 260px;

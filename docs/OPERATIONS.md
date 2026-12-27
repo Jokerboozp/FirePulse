@@ -31,6 +31,7 @@ POSTGRES_DB=restored bash scripts/pg-restore.sh ./backups/site.dump --files-to .
 - **AI 告警归因或巡检无建议**：检查 `IOT_AI_API_KEY` / 模型管理配置是否有效，或 `IOT_ENABLED_PLUGINS` 是否禁用了 `ai-diagnosis` / `ai-inspection`。
 - **知识库检索无命中**：确认 `knowledge` 插件已启用，且外部 Embedding API 或 `--profile embedding` 容器健康。
 - **视频监控与国标接入异常**：确认已启用 `--profile video`（`zlmediakit`）且未禁用 `cameras` 插件；核对 `deploy/zlmediakit/config.ini` 与 `IOT_ZLM_SECRET` 一致，检查 `IOT_ZLM_RTC_HOST` / `IOT_ZLM_RTP_HOST` / `IOT_GB28181_SIP_HOST`、`IOT_CAMERA_ALLOWED_CIDRS` 白名单，以及宿主机 `5060`（SIP UDP/TCP）、`8000`（WebRTC）、`30000-30500`（国标 RTP）端口放行情况。
+- **国标画面停在首帧**。若 WebRTC 收包数持续增长但解码帧数不变，切换 WS-FLV 也未恢复，用 `ffprobe -show_packets` 在内网检查媒体网关输出的视频 PTS、DTS 是否递增。若时间戳始终为零，优先检查发送端的 PS 封装。用 FFmpeg 模拟国标 H.264 流时，使用 `-f vob` 输出 MPEG-2 PS，避免 `-f mpeg` 的 MPEG-1 PS 在解复用后丢失时间戳。
 - **升级注意事项**：禁止使用 `docker compose down -v`；修改 `.env` 中的 `POSTGRES_PASSWORD` 不会自动改已有数据卷内数据库密码。
 
 ## 4. 规则、巡检与协议升级核对

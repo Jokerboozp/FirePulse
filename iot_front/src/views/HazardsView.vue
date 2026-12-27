@@ -628,12 +628,12 @@ onBeforeUnmount(() => {
   display: grid;
   gap: 2px;
   min-width: 0;
+  overflow-wrap: anywhere;
 }
 .remediation-modal-head__name {
   color: var(--text-strong);
   font-size: var(--font-size-md);
   line-height: 1.35;
-  overflow-wrap: anywhere;
 }
 .remediation-modal-head__meta {
   color: var(--text-muted);
@@ -762,6 +762,7 @@ onBeforeUnmount(() => {
   margin: 0 0 10px;
   color: var(--text-strong);
   font-weight: 600;
+  overflow-wrap: anywhere;
 }
 .hazards-empty {
   padding: 36px 20px;
@@ -793,6 +794,8 @@ onBeforeUnmount(() => {
 }
 .hazard-card {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  overflow-wrap: anywhere;
   gap: 8px;
   padding: 12px 14px;
   border-bottom: 1px solid var(--border);

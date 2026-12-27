@@ -683,6 +683,93 @@ test('useListLoader cancels in-flight requests automatically when effectScope di
   assert.equal(loader.loading.value, false)
 })
 
+test('视频首帧后停滞会降级，旧连接不能干扰重连', async () => {
+  const source = setupScript(new URL('../src/components/CameraPlayer.vue', import.meta.url))
+  let now = 0,
+    frames = 1,
+    top = 0
+  const timers = new Set()
+  const schedule = fn => {
+    timers.add(fn)
+    return fn
+  }
+  const peer = {
+    iceGatheringState: 'complete',
+    addTransceiver() {},
+    createOffer() {
+      return {}
+    },
+    setLocalDescription() {},
+    setRemoteDescription() {},
+    close() {}
+  }
+  const video = {
+    videoWidth: 640,
+    readyState: 4,
+    currentTime: 0,
+    getBoundingClientRect: () => ({ top, bottom: top + 360 }),
+    getVideoPlaybackQuality: () => ({ totalVideoFrames: frames, droppedVideoFrames: 0 }),
+    removeAttribute() {},
+    load() {},
+    async play() {}
+  }
+  const player = vm.runInNewContext(`${source}\n;({ startPlay, videoEl, status, protocolLabel, stopMedia })`, {
+    ref,
+    computed,
+    watch() {},
+    onBeforeUnmount() {},
+    defineEmits() {},
+    defineProps: () => ({ cameraId: 'c1' }),
+    ChevronUp: 0,
+    ChevronDown: 0,
+    ChevronLeft: 0,
+    ChevronRight: 0,
+    ZoomIn: 0,
+    ZoomOut: 0,
+    document: { hidden: false },
+    window: { innerHeight: 800 },
+    performance: { now: () => now },
+    AbortSignal,
+    setTimeout: schedule,
+    setInterval: schedule,
+    clearTimeout: fn => timers.delete(fn),
+    clearInterval: fn => timers.delete(fn),
+    api: async () => ({}),
+    RTCPeerConnection: function () {
+      return peer
+    },
+    fetch: async () => ({ ok: true, json: async () => ({ code: 0, sdp: 'answer' }) })
+  })
+  player.videoEl.value = video
+  await player.startPlay()
+  peer.ontrack({ streams: [{}] })
+  function advance(ms) {
+    now += ms
+    for (const fn of [...timers]) fn()
+  }
+  advance(500)
+  assert.equal(player.status.value, 'loading')
+  video.currentTime = 1
+  frames = 15
+  advance(500)
+  assert.equal(player.status.value, 'playing')
+  const stale = peer.onconnectionstatechange
+  top = 900
+  advance(7000)
+  assert.equal(player.protocolLabel.value, 'WebRTC')
+  top = 0
+  video.currentTime = 8 // 音频时钟可以继续走，视频只停在旧帧。
+  advance(7000)
+  assert.equal(player.protocolLabel.value, 'WS-FLV')
+  assert.notEqual(player.status.value, 'playing')
+  await player.startPlay()
+  peer.connectionState = 'failed'
+  stale()
+  assert.equal(player.protocolLabel.value, 'WebRTC')
+  player.stopMedia()
+  assert.equal(timers.size, 0)
+})
+
 test('wallboard helpers compute online rate, SLA breaches, alarm order, trend geometry and tenant-scoped prefs', async () => {
   const {
     wallboardOnlineStats,

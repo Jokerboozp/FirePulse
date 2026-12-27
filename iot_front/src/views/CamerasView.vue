@@ -826,8 +826,9 @@ onBeforeUnmount(() => {
 <style scoped>
 .cameras-page {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 14px;
-  min-width: 0;
+  container-type: inline-size;
 }
 .cameras-banner {
   margin-bottom: 2px;
@@ -937,7 +938,7 @@ onBeforeUnmount(() => {
   min-width: 0;
 }
 .live-wall-grid.cols-1 {
-  grid-template-columns: 1fr;
+  grid-template-columns: minmax(0, 1fr);
 }
 .live-wall-grid.cols-4 {
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -1075,16 +1076,30 @@ onBeforeUnmount(() => {
   gap: 8px;
   align-items: center;
 }
-@media (max-width: 960px) {
-  .live-wall-body {
-    grid-template-columns: 1fr;
+@container (max-width: 960px) {
+  .live-wall-grid.cols-9 {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
+}
+@container (max-width: 780px) {
+  .live-wall-body,
   .sip-info-grid {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
+}
+@container (max-width: 480px) {
   .live-wall-grid.cols-4,
   .live-wall-grid.cols-9 {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+@container (max-width: 420px) {
+  .cameras-page :deep(.ui-tabs__list) {
+    flex-wrap: wrap;
+  }
+  .cameras-page :deep(.ui-tabs__trigger) {
+    padding-inline: 6px;
+    font-size: var(--font-size-sm);
   }
 }
 </style>

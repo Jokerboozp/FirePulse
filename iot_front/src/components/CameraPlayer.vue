@@ -88,24 +88,41 @@ let flvPlayer = null
 let playSeq = 0
 let cameraSeq = 0
 let recordingsReqSeq = 0
-let fallbackTimer = null
-let cleanupVideoListeners = null
+let frameTimer = null
 
 const canSwitchProfile = computed(() => Boolean(props.hasSubStream || sessionInfo.value?.hasSubStream))
 
-function clearFallbackTimer() {
-  if (fallbackTimer) {
-    clearTimeout(fallbackTimer)
-    fallbackTimer = null
-  }
+// 首帧、playing 事件和音频时钟都不能单独证明视频仍在更新。
+function watchFrames(video, timeout, onStall) {
+  let lastTime = video.currentTime
+  let lastFrames = 1 // 仅解码出首帧时保持连接中
+  let lastProgress = performance.now()
+  frameTimer = setInterval(() => {
+    const now = performance.now()
+    if (document.hidden) {
+      lastProgress = now
+      return
+    }
+    const quality = video.getVideoPlaybackQuality?.()
+    const frames = quality && quality.totalVideoFrames - quality.droppedVideoFrames
+    const advanced = video.currentTime !== lastTime && (!quality || frames > lastFrames)
+    if (video.readyState >= 2 && video.videoWidth && advanced) {
+      lastTime = video.currentTime
+      lastFrames = frames
+      lastProgress = now
+      status.value = 'playing'
+    } else if (now - lastProgress >= timeout) {
+      // 滚出可视区域时浏览器可能主动丢弃所有视频帧。
+      const { top, bottom } = video.getBoundingClientRect()
+      if (bottom <= 0 || top >= window.innerHeight) lastProgress = now
+      else onStall()
+    }
+  }, 500)
 }
 
 function stopMedia() {
-  clearFallbackTimer()
-  if (cleanupVideoListeners) {
-    cleanupVideoListeners()
-    cleanupVideoListeners = null
-  }
+  clearInterval(frameTimer)
+  frameTimer = null
   if (pc) {
     try {
       pc.ontrack = null
@@ -139,19 +156,28 @@ function toAbsoluteWSURL(relativePath) {
   return `${proto}//${window.location.host}${relativePath}`
 }
 
-async function startWSFLV(session, seq) {
+function failPlayback(seq, message) {
   if (seq !== playSeq) return
+  playSeq += 1
   stopMedia()
+  status.value = 'error'
+  errorMessage.value = message
+}
+
+async function startWSFLV(session, seq, renewSession) {
+  stopMedia()
+  status.value = 'loading'
   protocolLabel.value = 'WS-FLV'
-  let hasError = false
   try {
+    // 实时流可能在正常播放很久后才中断，原播放地址的签名只有 60 秒有效期。
+    if (session.expiresAt <= Date.now() + 5000) {
+      session = await renewSession()
+      if (seq !== playSeq) return
+      sessionInfo.value = session
+    }
     const { default: mpegts } = await import('mpegts.js')
     if (seq !== playSeq) return
-    if (!mpegts.isSupported()) {
-      status.value = 'error'
-      errorMessage.value = '当前浏览器不支持 MSE/FLV 播放'
-      return
-    }
+    if (!mpegts.isSupported()) return failPlayback(seq, '当前浏览器不支持 MSE/FLV 播放')
     const player = mpegts.createPlayer(
       {
         type: 'flv',
@@ -168,21 +194,15 @@ async function startWSFLV(session, seq) {
     )
     flvPlayer = player
     player.on(mpegts.Events.ERROR, (_type, detail) => {
-      if (seq !== playSeq) return
-      hasError = true
-      status.value = 'error'
-      errorMessage.value = `实时流中断（${detail || '网络或编码异常'}）`
+      failPlayback(seq, `视频流中断（${detail || '网络或编码异常'}）`)
     })
-    if (videoEl.value) {
-      player.attachMediaElement(videoEl.value)
-      player.load()
-      await videoEl.value.play()
-      if (seq === playSeq && !hasError) status.value = 'playing'
-    }
+    const video = videoEl.value
+    player.attachMediaElement(video)
+    watchFrames(video, 10000, () => failPlayback(seq, '视频画面长时间未更新，请重新连接'))
+    player.load()
+    await video.play()
   } catch (err) {
-    if (seq !== playSeq || hasError) return
-    status.value = 'error'
-    errorMessage.value = err?.message || 'WS-FLV 播放启动失败'
+    failPlayback(seq, err?.message || 'WS-FLV 播放启动失败')
   }
 }
 
@@ -204,48 +224,23 @@ function waitIceGatheringComplete(peer, timeoutMs = 1500) {
   })
 }
 
-async function startWebRTC(session, seq) {
-  if (typeof RTCPeerConnection === 'undefined') {
-    await startWSFLV(session, seq)
-    return
-  }
+async function startWebRTC(session, seq, fallback) {
+  if (typeof RTCPeerConnection === 'undefined') return fallback()
   protocolLabel.value = 'WebRTC'
   const peer = new RTCPeerConnection({ iceServers: [] })
   pc = peer
   peer.addTransceiver('video', { direction: 'recvonly' })
   peer.addTransceiver('audio', { direction: 'recvonly' })
 
-  let gotFrame = false
-  const markFrameReady = () => {
-    const v = videoEl.value
-    if (seq !== playSeq || gotFrame || !v || (v.readyState < 2 && !v.videoWidth)) return
-    gotFrame = true
-    clearFallbackTimer()
-    status.value = 'playing'
-  }
-  const el = videoEl.value
-  if (el) {
-    el.addEventListener('loadeddata', markFrameReady)
-    el.addEventListener('playing', markFrameReady)
-    cleanupVideoListeners = () => {
-      el.removeEventListener('loadeddata', markFrameReady)
-      el.removeEventListener('playing', markFrameReady)
-    }
-  }
-
   peer.ontrack = event => {
     if (seq !== playSeq || !videoEl.value) return
     const stream = event.streams?.[0] || new MediaStream([event.track])
     videoEl.value.srcObject = stream
     void videoEl.value.play().catch(() => {})
-    markFrameReady()
   }
 
   peer.onconnectionstatechange = () => {
-    if (seq !== playSeq || gotFrame) return
-    if (peer.connectionState === 'failed' || peer.connectionState === 'disconnected') {
-      void startWSFLV(session, seq)
-    }
+    if (peer.connectionState === 'failed' || peer.connectionState === 'disconnected') fallback()
   }
 
   try {
@@ -258,6 +253,7 @@ async function startWebRTC(session, seq) {
     const resp = await fetch(session.webrtcUrl, {
       method: 'POST',
       headers: { 'Content-Type': 'text/plain; charset=utf-8' },
+      signal: AbortSignal.timeout?.(15000),
       body: localSdp
     })
     if (!resp.ok) {
@@ -269,15 +265,9 @@ async function startWebRTC(session, seq) {
     }
     if (seq !== playSeq) return
     await peer.setRemoteDescription({ type: 'answer', sdp: answer.sdp })
-    fallbackTimer = setTimeout(() => {
-      if (seq === playSeq && !gotFrame) {
-        void startWSFLV(session, seq)
-      }
-    }, 5000)
+    if (seq === playSeq) watchFrames(videoEl.value, 5000, fallback)
   } catch {
-    if (seq === playSeq) {
-      await startWSFLV(session, seq)
-    }
+    fallback()
   }
 }
 
@@ -288,15 +278,19 @@ async function startSession(url, body, fallbackMsg, isPlayback) {
   status.value = 'loading'
   errorMessage.value = ''
   protocolLabel.value = ''
+  const requestSession = () => api(url, { method: 'POST', body: JSON.stringify(body), timeout: 20000 })
   try {
-    const session = await api(url, { method: 'POST', body: JSON.stringify(body) })
+    const session = await requestSession()
     if (seq !== playSeq) return
     sessionInfo.value = session
-    await startWebRTC(session, seq)
+    await startWebRTC(session, seq, () => {
+      if (seq !== playSeq) return
+      if (isPlayback && status.value === 'playing') return failPlayback(seq, '历史录像已结束或中断')
+      // 切换后使旧信令、连接事件和计时器全部失效，只允许降级一次。
+      void startWSFLV(session, ++playSeq, requestSession)
+    })
   } catch (err) {
-    if (seq !== playSeq) return
-    status.value = 'error'
-    errorMessage.value = err?.message || fallbackMsg
+    failPlayback(seq, err?.message || fallbackMsg)
   }
 }
 
@@ -550,11 +544,11 @@ onBeforeUnmount(() => {
       </div>
       <div v-else-if="status === 'loading'" class="camera-player__overlay">
         <span class="camera-player__spinner" />
-        <span>正在连接实时流…</span>
+        <span>{{ playbackMode ? '正在连接录像流…' : '正在连接实时流…' }}</span>
       </div>
       <div v-else-if="status === 'error'" class="camera-player__overlay is-error">
         <p>{{ errorMessage || '视频加载失败' }}</p>
-        <ui-button size="small" plain type="primary" @click="startPlay"><RefreshCw />重新连接</ui-button>
+        <ui-button size="small" plain type="primary" @click="startPlay"><RefreshCw />{{ playbackMode ? '返回实时画面' : '重新连接' }}</ui-button>
       </div>
 
       <div class="camera-player__badge-bar">
@@ -805,6 +799,7 @@ onBeforeUnmount(() => {
   50% { opacity: 0.25; }
 }
 .camera-player__controls {
+  flex-wrap: wrap;
   flex: none;
   display: flex;
   align-items: center;
@@ -817,6 +812,7 @@ onBeforeUnmount(() => {
 .camera-player__controls-left,
 .camera-player__controls-right {
   display: inline-flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 6px;
 }
@@ -940,9 +936,6 @@ onBeforeUnmount(() => {
   font-size: 12px;
 }
 @media (max-width: 767px) {
-  .camera-player__controls {
-    flex-wrap: wrap;
-  }
   .recordings-filter {
     grid-template-columns: 1fr;
   }
