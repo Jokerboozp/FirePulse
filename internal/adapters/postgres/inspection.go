@@ -64,32 +64,16 @@ func (r *Repository) LatestHealthInspectionSummary(ctx context.Context, tenant, 
 }
 func (r *Repository) HealthInspectionPage(ctx context.Context, tenant, id string, limit, offset int) (model.HealthInspectionJob, error) {
 	v, err := queryJSONOne[model.HealthInspectionJob](ctx, r.pool, `SELECT body FROM health_inspection_job WHERE tenant_id=$1 AND id=$2`, tenant, id)
-	if err != nil {
+	if err != nil || limit <= 0 {
 		return v, err
 	}
-	limit = max(1, min(limit, 2000))
+	limit = min(limit, 2000)
 	offset = max(0, offset)
 	items, err := queryJSON[model.DeviceHealthItem](ctx, r.pool, limit, `SELECT body FROM health_inspection_item WHERE tenant_id=$1 AND job_id=$2 AND position >= $3 AND position < $3+$4 ORDER BY position`, tenant, id, offset, limit)
 	if err != nil {
 		return v, err
 	}
 	v.Report.Items = items
-	return v, nil
-}
-
-// Full reads remain available to internal callers; HTTP uses summary/pages.
-func (r *Repository) LatestHealthInspectionJob(ctx context.Context, tenant, status string) (model.HealthInspectionJob, error) {
-	v, err := r.LatestHealthInspectionSummary(ctx, tenant, status)
-	if err != nil {
-		return v, err
-	}
-	for offset := 0; offset < v.Report.TotalItems; offset += 2000 {
-		page, e := r.HealthInspectionPage(ctx, tenant, v.ID, 2000, offset)
-		if e != nil {
-			return v, e
-		}
-		v.Report.Items = append(v.Report.Items, page.Report.Items...)
-	}
 	return v, nil
 }
 

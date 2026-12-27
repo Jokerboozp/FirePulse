@@ -318,9 +318,22 @@ func (s *Server) saveCamera(w http.ResponseWriter, r *http.Request) {
 	if !s.requireCameras(w) || !requireAllDeviceScope(w, r) {
 		return
 	}
-	var in cameras.SaveCameraInput
-	if decode(w, r, &in) != nil {
+	// The camera form omits coordinates. Only the floor plan sends an explicit null pair to remove a marker.
+	var body struct {
+		cameras.SaveCameraInput
+		X json.RawMessage `json:"x"`
+		Y json.RawMessage `json:"y"`
+	}
+	if decode(w, r, &body) != nil {
 		return
+	}
+	in := body.SaveCameraInput
+	if body.X != nil || body.Y != nil {
+		if json.Unmarshal(body.X, &in.X) != nil || json.Unmarshal(body.Y, &in.Y) != nil {
+			problem(w, 422, "平面图坐标 X 与 Y 须同时提供数字或同时置空")
+			return
+		}
+		in.ClearPosition = in.X == nil && in.Y == nil
 	}
 	if id := r.PathValue("id"); id != "" {
 		in.ID = id

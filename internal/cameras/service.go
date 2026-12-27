@@ -494,21 +494,22 @@ func (s *Service) GetCamera(ctx context.Context, tenantID, id string) (Camera, e
 }
 
 type SaveCameraInput struct {
-	ID           string   `json:"id"`
-	Name         string   `json:"name"`
-	Code         string   `json:"code"`
-	AccessType   string   `json:"accessType"`
-	GBDeviceID   string   `json:"gbDeviceId"`
-	GBChannelID  string   `json:"gbChannelId"`
-	StreamURL    string   `json:"streamUrl"`
-	SubStreamURL string   `json:"subStreamUrl"`
-	Vendor       string   `json:"vendor"`
-	SiteID       string   `json:"siteId"`
-	BuildingID   string   `json:"buildingId"`
-	FloorID      string   `json:"floorId"`
-	X            *float64 `json:"x"`
-	Y            *float64 `json:"y"`
-	Enabled      *bool    `json:"enabled"`
+	ID            string   `json:"id"`
+	Name          string   `json:"name"`
+	Code          string   `json:"code"`
+	AccessType    string   `json:"accessType"`
+	GBDeviceID    string   `json:"gbDeviceId"`
+	GBChannelID   string   `json:"gbChannelId"`
+	StreamURL     string   `json:"streamUrl"`
+	SubStreamURL  string   `json:"subStreamUrl"`
+	Vendor        string   `json:"vendor"`
+	SiteID        string   `json:"siteId"`
+	BuildingID    string   `json:"buildingId"`
+	FloorID       string   `json:"floorId"`
+	X             *float64 `json:"x"`
+	Y             *float64 `json:"y"`
+	ClearPosition bool     `json:"-"`
+	Enabled       *bool    `json:"enabled"`
 }
 
 func (s *Service) prepareStreamURL(tenantID, camID, prevAccessType, accessType, rawURL, existingEnc string, required bool) (string, error) {
@@ -573,7 +574,7 @@ func (s *Service) SaveCamera(ctx context.Context, tenantID string, in SaveCamera
 	existing.Vendor = strings.TrimSpace(in.Vendor)
 	existing.SiteID = strings.TrimSpace(in.SiteID)
 	existing.BuildingID = strings.TrimSpace(in.BuildingID)
-	existing.FloorID = strings.TrimSpace(in.FloorID)
+	in.FloorID = strings.TrimSpace(in.FloorID)
 	if (in.X != nil) != (in.Y != nil) {
 		return Camera{}, Invalid("平面图坐标 X 与 Y 须同时提供或同时留空")
 	}
@@ -583,8 +584,10 @@ func (s *Service) SaveCamera(ctx context.Context, tenantID string, in SaveCamera
 			return Camera{}, Invalid("平面图坐标 X 与 Y 须在 0 到 1 之间")
 		}
 	}
-	existing.X = in.X
-	existing.Y = in.Y
+	if in.X != nil || in.ClearPosition || existing.FloorID != in.FloorID {
+		existing.X, existing.Y = in.X, in.Y
+	}
+	existing.FloorID = in.FloorID
 	if in.Enabled != nil {
 		existing.Enabled = *in.Enabled
 	}

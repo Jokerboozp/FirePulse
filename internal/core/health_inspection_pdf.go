@@ -186,7 +186,7 @@ func inspectionPDFPages(report model.DeviceHealthReport) []*inspectionPDFCanvas 
 			current = inspectionPDFNewDetailPage(report)
 			y = inspectionPDFDetailTableTop - 28
 		}
-		current.mixedText(50, y-14, fmt.Sprintf("另有 %d 台设备未逐台列出：本报告按严重程度列出前 %d 台，完整清单请在智能巡检页面查看。", omitted, InspectionPDFMaxDevices), 9, inspectionPDFMuted, "F2")
+		current.mixedText(50, y-14, fmt.Sprintf("本报告按严重程度列出前 %d 台设备，另有 %d 台未逐台列出。", InspectionPDFMaxDevices, omitted), 9, inspectionPDFMuted, "F2")
 	}
 	pages = append(pages, current)
 	return pages

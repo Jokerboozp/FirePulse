@@ -563,18 +563,12 @@ function clearSelection() {
   selectedAlarmIds.value = []
   batchFailures.value = []
 }
-function toggleSelectAll(checked) {
+function setRowsSelected(rows, checked) {
   const next = new Set(selectedAlarmIds.value)
-  for (const row of items.value) {
+  for (const row of rows) {
     if (checked) next.add(row.alarmId)
     else next.delete(row.alarmId)
   }
-  selectedAlarmIds.value = [...next]
-}
-function toggleSelectRow(alarmId, checked) {
-  const next = new Set(selectedAlarmIds.value)
-  if (checked) next.add(alarmId)
-  else next.delete(alarmId)
   selectedAlarmIds.value = [...next]
 }
 const evidenceView = computed(() =>
@@ -686,11 +680,6 @@ const alarmClusters = computed(() => {
   }
   return clusters
 })
-function selectCluster(cluster) {
-  const next = new Set(selectedAlarmIds.value)
-  for (const row of cluster.items) next.add(row.alarmId)
-  selectedAlarmIds.value = [...next]
-}
 </script>
 
 <template>
@@ -810,7 +799,7 @@ function selectCluster(cluster) {
             v-permission="'POST /api/v1/alarms/batch-actions'"
             size="small"
             text
-            @click.prevent="selectCluster(cluster)"
+            @click.prevent="setRowsSelected(cluster.items, true)"
             >全选本组</ui-button
           >
         </summary>
@@ -829,13 +818,17 @@ function selectCluster(cluster) {
       <ui-table v-loading="loading" :data="items" :empty-text="filtered ? '没有符合筛选条件的告警' : '暂无告警'">
         <ui-table-column width="46" align="center">
           <template #header>
-            <ui-checkbox :model-value="allPageSelected" aria-label="全选当前页告警" @update:model-value="toggleSelectAll" />
+            <ui-checkbox
+              :model-value="allPageSelected"
+              aria-label="全选当前页告警"
+              @update:model-value="checked => setRowsSelected(items, checked)"
+            />
           </template>
           <template #default="{ row }">
             <ui-checkbox
               :model-value="selectedAlarmIdSet.has(row.alarmId)"
               :aria-label="`选择告警 ${row.deviceName || row.deviceId}`"
-              @update:model-value="checked => toggleSelectRow(row.alarmId, checked)"
+              @update:model-value="checked => setRowsSelected([row], checked)"
             />
           </template>
         </ui-table-column>

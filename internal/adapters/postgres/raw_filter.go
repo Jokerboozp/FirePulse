@@ -25,6 +25,9 @@ func rawFilterSQL(f ports.RawFilter) (string, []any) {
 	if f.DeviceIDs != nil {
 		add("r.device_id=ANY($%d)", f.DeviceIDs)
 	}
+	if f.MessageIDs != nil {
+		add("r.message_id=ANY($%d)", f.MessageIDs)
+	}
 	if f.Protocol != "" {
 		add("lower(r.protocol)=lower($%d)", f.Protocol)
 	}

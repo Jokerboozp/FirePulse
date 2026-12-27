@@ -45,6 +45,36 @@ func TestCamerasPluginDisabledReturns404(t *testing.T) {
 	}
 }
 
+func TestCameraEditPreservesFloorMarkerUntilClearedOrMoved(t *testing.T) {
+	a := newTestAPI(t, memory.NewRepository(), nil)
+	token := a.adminToken(t, "tenant_a")
+	input := map[string]any{
+		"name": "门厅", "floorId": "f1", "x": 0, "y": 0.43,
+		"accessType": cameras.AccessTypeGB28181, "gbDeviceId": "34020000001320000001", "gbChannelId": "34020000001310000001",
+	}
+	created := a.request(t, http.MethodPost, "/api/v1/cameras", token, input, http.StatusCreated)
+	path := "/api/v1/cameras/" + created["id"].(string)
+	edit := func() map[string]any { return a.request(t, http.MethodPut, path, token, input, http.StatusOK) }
+	input["name"] = "门厅东侧"
+	delete(input, "x")
+	delete(input, "y")
+	if got := edit(); got["x"] != float64(0) || got["y"] != 0.43 {
+		t.Fatalf("rename lost marker: %v", got)
+	}
+	input["x"], input["y"] = nil, nil
+	if got := edit(); got["x"] != nil || got["y"] != nil {
+		t.Fatalf("explicit removal retained marker: %v", got)
+	}
+	input["x"], input["y"] = 0.5, 0.25
+	edit()
+	input["floorId"] = "f2"
+	delete(input, "x")
+	delete(input, "y")
+	if got := edit(); got["x"] != nil || got["y"] != nil {
+		t.Fatalf("marker carried to another floor: %v", got)
+	}
+}
+
 func TestCamerasAlarmLinkageSnapshotAndTenantIsolation(t *testing.T) {
 	jpegBytes := minimalTestJPEG(t)
 	zlm := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

@@ -1168,7 +1168,6 @@ func TestRepositoryDeviceReadsFollowDeviceScope(t *testing.T) {
 		"GetVideoCameraMapping":         "摄像头菜单仅全量范围可见；直播入口另按关联设备校验",
 		"ListVideoCameraMappingsPage":   "摄像头菜单仅全量范围可见",
 		"HealthInspectionPage":          "智能巡检菜单仅全量范围可见",
-		"LatestHealthInspectionJob":     "智能巡检菜单仅全量范围可见",
 		"LatestHealthInspectionSummary": "智能巡检菜单仅全量范围可见",
 		"ListCredentialRevocations":     "单设备：调用前已用受范围约束的 GetManagedDevice 校验",
 		"ListDeviceCommands":            "单设备：调用前已用受范围约束的 GetManagedDevice 校验",

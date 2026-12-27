@@ -6,6 +6,7 @@
 `RawMessage（原始报文） → 原始归档/索引 → PG Bus 队列 → Parser（Go 协议包 / 内置标准 JSON） → StandardMessage → 状态/规则/告警`
 
 - 原文详情、批量导出与回放（`POST /api/v1/raw-messages/replay`）均以 `rawMessageId` 索引；解析失败保留原文，不伪造标准消息；回放任务自动留痕（支持在「回放记录」中查询），原始报文最多保留 7 天并自动清理。
+- 回放勾选的报文时，提交 `{"mode":"REINGEST","messageIds":["raw-a","raw-c"]}`。数组须包含 1 至 500 个互不重复的原始报文 ID。服务端在当前租户和设备范围内核对全部 ID，按接收时间顺序回放。有报文不可用时整批拒绝。按时间区间回放仍使用 `start`、`end` 和可选的 `deviceId`、`productId`，与 `messageIds` 互斥。
 - 接入协议统一采用预编译 Go 协议包与内置标准 JSON 协议（`iot-standard@1.0.0`），开发打包与 3 步闭环请查阅 [协议包 SDK 开发指南](PROTOCOL_SDK.md)。
 - 支持独立设备、主设备（网关）与子设备接入；主设备下子设备首次上报时支持按协议自动登记。
 

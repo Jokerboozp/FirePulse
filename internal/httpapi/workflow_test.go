@@ -966,6 +966,66 @@ func TestDeleteKnowledgeDocumentClearsIndexObjectAndRecord(t *testing.T) {
 	}
 }
 
+func TestReplayOnlySelectedRawMessages(t *testing.T) {
+	forEachStore(t, func(t *testing.T, repo ports.Repository) {
+		ctx := context.Background()
+		archive, err := local.NewArchive(t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		api := newTestAPI(t, repo, nil)
+		api.engine.Clock, api.engine.RawStore, api.engine.Bus = ports.RealClock{}, archive, local.NewBus()
+		now := time.Now().UnixMilli()
+		for i, id := range []string{"a", "b", "c", "other"} {
+			raw := model.RawMessage{TenantID: "tenant_a", MessageID: id, DeviceID: "d", ProductID: "p", ReceivedAt: now + int64(i), Payload: json.RawMessage(`{}`)}
+			if id == "other" {
+				raw.TenantID = "tenant_b"
+			}
+			idx, err := archive.PutRaw(ctx, raw)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := repo.SaveRawIndex(ctx, idx); err != nil {
+				t.Fatal(err)
+			}
+		}
+		token := api.adminToken(t, "tenant_a")
+		const path = "/api/v1/raw-messages/replay"
+		for _, ids := range [][]string{{}, {"a", "a"}, {"a", "other"}} {
+			api.request(t, "POST", path, token, map[string]any{"mode": "REINGEST", "messageIds": ids}, 422)
+		}
+		var mu sync.Mutex
+		var got []string
+		if err := api.engine.Bus.Subscribe(ctx, model.TopicRaw, "selected", func(_ context.Context, data []byte) error {
+			var raw model.RawMessage
+			if err := json.Unmarshal(data, &raw); err != nil {
+				return err
+			}
+			mu.Lock()
+			got = append(got, raw.MessageID)
+			mu.Unlock()
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		task := api.request(t, "POST", path, token, map[string]any{"mode": "REINGEST", "messageIds": []string{"c", "a"}}, 202)
+		for deadline := time.Now().Add(3 * time.Second); ; time.Sleep(5 * time.Millisecond) {
+			status, err := repo.GetReplay(ctx, task["id"].(string))
+			if err != nil || time.Now().After(deadline) {
+				t.Fatalf("replay did not complete: %v %v", status, err)
+			}
+			if status.Status == "COMPLETED" {
+				mu.Lock()
+				defer mu.Unlock()
+				if status.Failed != 0 || status.Processed != 2 || strings.Join(got, ",") != "a,c" {
+					t.Fatalf("replayed %v, expected only a,c in order: %+v", got, status)
+				}
+				break
+			}
+		}
+	})
+}
+
 func TestReplayRateValidationHTTP(t *testing.T) {
 	cfg := config.Config{JWTSecret: "replay-test-secret-at-least-32-characters"}
 	api := New(cfg, &core.Engine{Repo: devicescope.Wrap(memory.NewRepository()), Clock: ports.RealClock{}}, metrics.New(), slog.New(slog.NewTextHandler(io.Discard, nil)))

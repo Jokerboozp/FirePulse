@@ -107,6 +107,7 @@ type WorkflowKnowledgeBinding struct {
 }
 
 type ReplayRequest struct {
+	MessageIDs        []string       `json:"messageIds,omitempty"`
 	ID                string         `json:"id"`
 	TenantID          string         `json:"tenantId"`
 	ProductID         string         `json:"productId,omitempty"`

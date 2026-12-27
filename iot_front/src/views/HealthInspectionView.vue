@@ -121,9 +121,9 @@ function handleProgress(value, token, announce = false) {
   loading.value = false
   stopProgressPolling()
   if (value.status === 'succeeded' && value.report) {
+    pageLoader.cancel()
     report.value = value.report
     saveHealthInspection(inspectionStorage, inspectionIdentity(), value.report)
-    void loadReportSummary(value.report.reportId)
     if (announce && previous?.status === 'running') {
       void loadHistory()
       UiMessage.success('设备健康巡检已完成')
@@ -182,7 +182,7 @@ async function run() {
   }
 }
 
-async function loadReportSummary(id = report.value?.reportId || progress.value?.jobId) {
+async function loadReportSummary(id) {
   if (!id) return
   const view = viewToken
   try {

@@ -51,36 +51,42 @@ const wallSlots = ref([])
 // Camera dialog
 const cameraDialogVisible = ref(false)
 const cameraSaving = ref(false)
-const cameraForm = reactive({
-  id: '',
-  name: '',
-  code: '',
-  accessType: 'rtsp',
-  gbDeviceId: '',
-  gbChannelId: '',
-  streamUrl: '',
-  subStreamUrl: '',
-  vendor: '',
-  siteId: '',
-  buildingId: '',
-  floorId: '',
-  enabled: true
-})
+function cameraFields(cam) {
+  return {
+    id: cam?.id || '',
+    name: cam?.name || '',
+    code: cam?.code || '',
+    accessType: cam?.accessType || 'rtsp',
+    gbDeviceId: cam?.gbDeviceId || '',
+    gbChannelId: cam?.gbChannelId || '',
+    streamUrl: '',
+    subStreamUrl: '',
+    vendor: cam?.vendor || '',
+    siteId: cam?.siteId || '',
+    buildingId: cam?.buildingId || '',
+    floorId: cam?.floorId || '',
+    enabled: cam?.enabled !== false
+  }
+}
+const cameraForm = reactive(cameraFields())
 
 // GB28181 device dialog
 const gbDialogVisible = ref(false)
 const gbSaving = ref(false)
-const gbForm = reactive({
-  id: '',
-  gbDeviceId: '',
-  name: '',
-  vendor: '',
-  transport: 'tcp_passive',
-  password: '',
-  siteId: '',
-  buildingId: '',
-  enabled: true
-})
+function gbFields(dev) {
+  return {
+    id: dev?.id || '',
+    gbDeviceId: dev?.gbDeviceId || '',
+    name: dev?.name || '',
+    vendor: dev?.vendor || '',
+    transport: dev?.transport || 'tcp_passive',
+    password: '',
+    siteId: dev?.siteId || '',
+    buildingId: dev?.buildingId || '',
+    enabled: dev?.enabled !== false
+  }
+}
+const gbForm = reactive(gbFields())
 
 // Bindings dialog
 const bindingDialogVisible = ref(false)
@@ -220,21 +226,7 @@ function toggleWallCamera(id) {
 }
 
 function openCameraDialog(cam = null) {
-  Object.assign(cameraForm, {
-    id: cam?.id || '',
-    name: cam?.name || '',
-    code: cam?.code || '',
-    accessType: cam?.accessType || 'rtsp',
-    gbDeviceId: cam?.gbDeviceId || '',
-    gbChannelId: cam?.gbChannelId || '',
-    streamUrl: '',
-    subStreamUrl: '',
-    vendor: cam?.vendor || '',
-    siteId: cam?.siteId || '',
-    buildingId: cam?.buildingId || '',
-    floorId: cam?.floorId || '',
-    enabled: cam ? cam.enabled !== false : true
-  })
+  Object.assign(cameraForm, cameraFields(cam))
   cameraDialogVisible.value = true
 }
 
@@ -281,17 +273,7 @@ async function testCameraConn(cam) {
 }
 
 function openGBDialog(dev = null) {
-  Object.assign(gbForm, {
-    id: dev?.id || '',
-    gbDeviceId: dev?.gbDeviceId || '',
-    name: dev?.name || '',
-    vendor: dev?.vendor || '',
-    transport: dev?.transport || 'tcp_passive',
-    password: '',
-    siteId: dev?.siteId || '',
-    buildingId: dev?.buildingId || '',
-    enabled: dev ? dev.enabled !== false : true
-  })
+  Object.assign(gbForm, gbFields(dev))
   gbDialogVisible.value = true
 }
 

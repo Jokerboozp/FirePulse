@@ -53,7 +53,7 @@ func (r *Repository) UpdateRunningHealthInspectionJob(_ context.Context, v model
 	}
 	return false, nil
 }
-func (r *Repository) LatestHealthInspectionJob(_ context.Context, tenant, status string) (model.HealthInspectionJob, error) {
+func (r *Repository) LatestHealthInspectionSummary(_ context.Context, tenant, status string) (model.HealthInspectionJob, error) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	var latest model.HealthInspectionJob
@@ -66,6 +66,7 @@ func (r *Repository) LatestHealthInspectionJob(_ context.Context, tenant, status
 	if !found {
 		return latest, ErrNotFound
 	}
+	latest.Report.ReportID, latest.Report.TotalItems, latest.Report.Items = latest.ID, len(latest.Report.Items), nil
 	return latest, nil
 }
 func (r *Repository) CreateAlarmAnalysisJob(_ context.Context, v model.AlarmAnalysisJob) (bool, error) {

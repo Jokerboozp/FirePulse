@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -85,7 +87,7 @@ func (e *Engine) CancelReplay(ctx context.Context, tenant, id string) error {
 }
 
 func (e *Engine) StartReplay(ctx context.Context, req model.ReplayRequest) (model.ReplayRequest, error) {
-	if req.TenantID == "" || req.Start <= 0 || req.End <= req.Start {
+	if req.TenantID == "" || (req.MessageIDs == nil && (req.Start <= 0 || req.End <= req.Start)) {
 		return req, fmt.Errorf("tenantId and a valid start/end range are required")
 	}
 	switch req.Mode {
@@ -98,6 +100,33 @@ func (e *Engine) StartReplay(ctx context.Context, req model.ReplayRequest) (mode
 	}
 	if req.RatePerSecond > MaxReplayRatePerSecond {
 		return req, fmt.Errorf("ratePerSecond must not exceed %d", MaxReplayRatePerSecond)
+	}
+	// Resolve the entire selection under the caller's scope before queuing any work.
+	var selected []model.RawArchiveIndex
+	if req.MessageIDs != nil {
+		if len(req.MessageIDs) == 0 || len(req.MessageIDs) > 500 || req.Start != 0 || req.End != 0 || req.DeviceID != "" || req.ProductID != "" {
+			return req, errors.New("指定回放须提供 1 至 500 个原始报文 ID，不能同时指定时间、设备或产品")
+		}
+		ids := make(map[string]bool, len(req.MessageIDs))
+		for _, id := range req.MessageIDs {
+			if strings.TrimSpace(id) == "" || ids[id] {
+				return req, errors.New("原始报文 ID 不能为空或重复")
+			}
+			ids[id] = true
+		}
+		var err error
+		selected, err = e.Repo.ListRawIndexes(ctx, ports.RawFilter{TenantID: req.TenantID, MessageIDs: req.MessageIDs, Limit: len(req.MessageIDs)})
+		if err != nil {
+			return req, err
+		}
+		for _, index := range selected {
+			delete(ids, index.MessageID)
+		}
+		if len(ids) != 0 || len(selected) != len(req.MessageIDs) {
+			return req, errors.New("所选原始报文不存在或已过期，请刷新后重试")
+		}
+		slices.Reverse(selected)
+		req.Start, req.End = selected[0].ReceivedAt, selected[len(selected)-1].ReceivedAt
 	}
 	req.ID = idgen.Prefixed("replay")
 	req.Status = "PENDING"
@@ -117,11 +146,15 @@ func (e *Engine) StartReplay(ctx context.Context, req model.ReplayRequest) (mode
 		cancel()
 		return req, err
 	}
-	e.RecordAudit(ctx, model.AuditLog{TenantID: req.TenantID, Actor: req.CreatedBy, Action: "replay.create", TargetType: "replay", TargetID: req.ID, Details: map[string]any{"mode": req.Mode, "start": req.Start, "end": req.End}, CreatedAt: req.CreatedAt})
+	details := map[string]any{"mode": req.Mode, "start": req.Start, "end": req.End}
+	if selected != nil {
+		details["messageIds"] = req.MessageIDs
+	}
+	e.RecordAudit(ctx, model.AuditLog{TenantID: req.TenantID, Actor: req.CreatedBy, Action: "replay.create", TargetType: "replay", TargetID: req.ID, Details: details, CreatedAt: req.CreatedAt})
 	go func() {
 		defer cancel()
 		defer e.replays.unregister(req.ID)
-		e.runReplay(runCtx, req)
+		e.runReplay(runCtx, req, selected)
 	}()
 	return req, nil
 }
@@ -161,7 +194,7 @@ func (e *Engine) RefreshReplay(ctx context.Context, req model.ReplayRequest) mod
 	return req
 }
 
-func (e *Engine) runReplay(ctx context.Context, req model.ReplayRequest) {
+func (e *Engine) runReplay(ctx context.Context, req model.ReplayRequest, selected []model.RawArchiveIndex) {
 	// Status writes outlive cancellation so a stopped replay is still saved.
 	store := context.WithoutCancel(ctx)
 	req.Status = "RUNNING"
@@ -209,7 +242,9 @@ func (e *Engine) runReplay(ctx context.Context, req model.ReplayRequest) {
 		filter := ports.RawFilter{TenantID: req.TenantID, ProductID: req.ProductID, DeviceID: req.DeviceID, Start: req.Start, End: req.End, Limit: 500}
 		var indexes []model.RawArchiveIndex
 		var err error
-		if hasAsc {
+		if selected != nil {
+			indexes = selected
+		} else if hasAsc {
 			filter.After = after
 			indexes, err = ascLister.ListRawIndexesAsc(ctx, filter)
 		} else {
@@ -384,7 +419,7 @@ func (e *Engine) runReplay(ctx context.Context, req model.ReplayRequest) {
 			req.Status = "CANCELLED"
 			break
 		}
-		if len(indexes) < 500 {
+		if selected != nil || len(indexes) < filter.Limit {
 			req.Status = "COMPLETED"
 			break
 		}

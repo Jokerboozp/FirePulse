@@ -13,7 +13,7 @@ import (
 
 const directAlarmRulePrefix = "device-report:"
 
-func (e *Engine) raiseDirectAlarm(ctx context.Context, msg model.StandardMessage) (model.Alarm, bool, error) {
+func (e *Engine) raiseDirectAlarm(ctx context.Context, msg model.StandardMessage) error {
 	now := e.Clock.Now().UnixMilli()
 	alarmType, level := directAlarmMetadata(msg)
 	a := model.Alarm{
@@ -27,13 +27,13 @@ func (e *Engine) raiseDirectAlarm(ctx context.Context, msg model.StandardMessage
 	a.Location = e.alarmLocation(ctx, msg.TenantID, msg.DeviceID, "")
 	saved, created, err := e.Repo.UpsertAlarm(ctx, a)
 	if err != nil {
-		return saved, false, err
+		return err
 	}
 	if created {
 		e.publishNewAlarm(ctx, saved)
 	}
 	e.flushOutbox(ctx)
-	return saved, created, nil
+	return nil
 }
 
 func firstMessageValue(msg model.StandardMessage, keys ...string) any {

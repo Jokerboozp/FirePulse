@@ -17,6 +17,8 @@ type RawFilter struct {
 	Limit, Offset                                                        int
 	// DeviceIDs, when non-nil, restricts results to these devices.
 	DeviceIDs []string
+	// MessageIDs, when non-nil, restricts results to these raw messages.
+	MessageIDs []string
 	// CountLimit, when positive, stops CountRawIndexes at this many rows.
 	CountLimit int
 	// After, when set, makes ListRawIndexes return the rows that follow this

@@ -33,6 +33,9 @@ func matchesRawFilter(v model.RawArchiveIndex, message model.StandardMessage, f 
 	if f.DeviceIDs != nil && !slices.Contains(f.DeviceIDs, v.DeviceID) {
 		return false
 	}
+	if f.MessageIDs != nil && !slices.Contains(f.MessageIDs, v.MessageID) {
+		return false
+	}
 	if f.Protocol != "" && !strings.EqualFold(v.Protocol, f.Protocol) || f.PayloadFormat != "" && !strings.EqualFold(v.PayloadFormat, f.PayloadFormat) {
 		return false
 	}

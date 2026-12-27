@@ -367,28 +367,15 @@ async function pollReplay(id, token = replayViewToken) {
 }
 
 async function replaySelected() {
-  if (!selection.value.length || replaying.value) return
-  const times = selection.value.map(item => Number(item.receivedAt)).filter(ts => Number.isFinite(ts) && ts > 0)
-  if (!times.length) {
-    UiMessage.warning('所选报文缺少接收时间，无法提交回放')
-    return
-  }
-  const start = Math.max(1, Math.min(...times) - 1000)
-  const end = Math.max(...times) + 1000
-  const deviceIds = [...new Set(selection.value.map(item => item.deviceId).filter(Boolean))]
-  const productIds = [...new Set(selection.value.map(item => item.productId).filter(Boolean))]
-  const deviceId = deviceIds.length === 1 ? deviceIds[0] : appliedFilters.value.deviceId || ''
-  const productId = productIds.length === 1 ? productIds[0] : appliedFilters.value.productId || ''
-  const payload = { mode: 'REINGEST', start, end }
-  if (deviceId) payload.deviceId = deviceId
-  if (productId) payload.productId = productId
+  const messageIds = selectedIds.value
+  if (!messageIds.length || replaying.value) return
   replaying.value = true
   try {
     const task = await api('/api/v1/raw-messages/replay', {
       method: 'POST',
-      body: JSON.stringify(payload)
+      body: JSON.stringify({ mode: 'REINGEST', messageIds })
     })
-    UiMessage.success(`已提交 ${selection.value.length} 条原始报文回放任务（${task.id || '已排队'}）`)
+    UiMessage.success(`已提交 ${messageIds.length} 条原始报文回放任务（${task.id || '已排队'}）`)
     if (task?.id) {
       replayViewToken += 1
       replayJob.value = task
@@ -698,7 +685,8 @@ function rowActions(row) {
       >
       <ui-table-column label="回放范围" min-width="280"
         ><template #default="{ row }"
-          ><div class="replay-scope-name">
+          ><div v-if="row.messageIds?.length" class="replay-scope-name">勾选的 {{ row.messageIds.length }} 条报文</div>
+          <div v-else class="replay-scope-name">
             {{ row.deviceId ? deviceName(row.deviceId) || row.deviceId : row.productId ? productName(row.productId) || row.productId : '当前租户' }}
           </div>
           <small class="subline replay-cell-nowrap">{{ formatTime(row.start) }} ~ {{ formatTime(row.end) }}</small></template

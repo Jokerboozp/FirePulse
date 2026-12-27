@@ -753,13 +753,27 @@ function fixture(api, { allowed = () => false, notified = [] } = {}) {
   return {
     ...vm.runInContext(
       script +
-        '\n;({filters, appliedFilters, page, items, total, selection, load, search, resetFilters, recentHours, changePage, parseState, loadError, deviceName, productName, detailParseTag, show, opening, downloadOne, downloading})',
+        '\n;({filters, appliedFilters, page, items, total, selection, replaySelected, load, search, resetFilters, recentHours, changePage, parseState, loadError, deviceName, productName, detailParseTag, show, opening, downloadOne, downloading})',
       context
     ),
     warnings,
     notified
   }
 }
+
+test('勾选回放仅提交原始报文 ID，不扩大为时间区间', async () => {
+  let payload
+  const f = fixture(async (_, options) => {
+    payload = JSON.parse(options.body)
+    return { id: 'job' }
+  })
+  f.selection.value = [
+    { messageId: 'a', deviceId: 'd', receivedAt: 20000 },
+    { messageId: 'c', deviceId: 'd', receivedAt: 22000 }
+  ]
+  await f.replaySelected()
+  assert.deepEqual(payload, { mode: 'REINGEST', messageIds: ['a', 'c'] })
+})
 
 test('raw filters combine criteria, preserve applied filters on pagination and reset all fields', async () => {
   const requests = []

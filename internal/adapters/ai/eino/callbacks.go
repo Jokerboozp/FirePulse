@@ -57,12 +57,10 @@ func (o *runObserver) handler() callbacks.Handler {
 				summary = summarizeText(in.ArgumentsInJSON, 160)
 			}
 			o.send(ports.AIWorkflowEvent{
-				Type:       "tool.started",
-				RunID:      o.runID,
-				WorkflowID: o.workflowID,
-				Tool:       toolName,
-				CallID:     callID,
-				Data:       map[string]any{"inputSummary": summary},
+				Type:   "tool.started",
+				Tool:   toolName,
+				CallID: callID,
+				Data:   map[string]any{"inputSummary": summary},
 			})
 			return context.WithValue(ctx, toolCallContextKey{}, callID)
 		}).
@@ -164,22 +162,18 @@ func (o *runObserver) emitToolEnd(ctx context.Context, toolName string, out *ein
 		}
 	}
 	o.send(ports.AIWorkflowEvent{
-		Type:       "tool.completed",
-		RunID:      o.runID,
-		WorkflowID: o.workflowID,
-		Tool:       toolName,
-		CallID:     callID,
-		Success:    &success,
-		Data:       data,
+		Type:    "tool.completed",
+		Tool:    toolName,
+		CallID:  callID,
+		Success: &success,
+		Data:    data,
 	})
 }
 
 func (o *runObserver) sendTextDelta(text string) {
 	o.send(ports.AIWorkflowEvent{
-		Type:       "text.delta",
-		RunID:      o.runID,
-		WorkflowID: o.workflowID,
-		Delta:      text,
+		Type:  "text.delta",
+		Delta: text,
 	})
 }
 
@@ -189,6 +183,7 @@ func (o *runObserver) send(event ports.AIWorkflowEvent) {
 	}
 	o.mu.Lock()
 	defer o.mu.Unlock()
+	event.RunID, event.WorkflowID = o.runID, o.workflowID
 	_ = o.emit(event)
 }
 

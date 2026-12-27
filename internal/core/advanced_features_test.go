@@ -374,14 +374,14 @@ func TestReplaySelectedProtocolVersion(t *testing.T) {
 	if err = repo.SaveReplay(ctx, req); err != nil {
 		t.Fatal(err)
 	}
-	e.runReplay(ctx, req)
+	e.runReplay(ctx, req, nil)
 	if parsed.Properties["temperature"] != float64(99) {
 		t.Fatalf("DRY_RUN version 2 yields temperature=99; REINGEST yields %v, protocolVersion=%q parserVersion=%q", parsed.Properties["temperature"], got.ProtocolVersion, got.ParserVersion)
 	}
 	if got.PointTableVersion != "points-2" || got.Metadata["protocolState"] != "frame-before-state" {
 		t.Fatalf("incorrect replay snapshot: %+v", got)
 	}
-	e.runReplay(ctx, req)
+	e.runReplay(ctx, req, nil)
 	stored, err := repo.GetStandardMessageByRaw(ctx, raw.TenantID, raw.MessageID)
 	if err != nil || stored.Properties["temperature"] != float64(99) {
 		t.Fatalf("replayed data not persisted: %+v %v", stored, err)
@@ -396,7 +396,7 @@ func TestReplaySelectedProtocolVersion(t *testing.T) {
 	}
 	// No override follows the archive, even after the product binding changed.
 	req.ParserVersion = ""
-	e.runReplay(ctx, req)
+	e.runReplay(ctx, req, nil)
 	if got.ProtocolVersion != "1" || got.PointTableVersion != "archived-points" || parsed.Properties["temperature"] != float64(42) {
 		t.Fatalf("default replay did not use archive: %+v %+v", got, parsed)
 	}
@@ -411,7 +411,7 @@ func TestReplaySelectedProtocolVersion(t *testing.T) {
 	for _, version := range []string{"2", "missing"} {
 		req.ParserVersion = version
 		got = model.RawMessage{}
-		e.runReplay(ctx, req)
+		e.runReplay(ctx, req, nil)
 		job, err := repo.GetReplay(ctx, req.ID)
 		if err != nil || job.Failed != 1 || got.MessageID != "" {
 			t.Fatalf("invalid version published: job=%+v raw=%+v err=%v", job, got, err)
@@ -724,7 +724,7 @@ func TestReplayNilLoggerCancelAndUnpublishedPackageFallback(t *testing.T) {
 	if err := repo.SaveReplay(ctx, nilReq); err != nil {
 		t.Fatal(err)
 	}
-	eNilLog.runReplay(ctx, nilReq)
+	eNilLog.runReplay(ctx, nilReq, nil)
 	gotNil, err := repo.GetReplay(ctx, nilReq.ID)
 	if err != nil || gotNil.Status != "COMPLETED" || gotNil.Failed != 1 {
 		t.Fatalf("nil-logger replay status=%+v err=%v", gotNil, err)
@@ -748,7 +748,7 @@ func TestReplayNilLoggerCancelAndUnpublishedPackageFallback(t *testing.T) {
 	if err := repo.SaveReplay(ctx, cancelReq); err != nil {
 		t.Fatal(err)
 	}
-	eCancel.runReplay(runCtx, cancelReq)
+	eCancel.runReplay(runCtx, cancelReq, nil)
 	gotCancel, err := repo.GetReplay(ctx, cancelReq.ID)
 	if err != nil || gotCancel.Status != "CANCELLED" || gotCancel.Failed != 0 || gotCancel.DiffSummary["errors"] != 0 || len(gotCancel.Diffs) != 0 {
 		t.Fatalf("cancelled DIFF replay miscounted failure: %+v err=%v", gotCancel, err)

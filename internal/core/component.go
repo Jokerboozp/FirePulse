@@ -10,16 +10,19 @@ import (
 	"iot-platform/internal/model"
 )
 
-func (e *Engine) applyComponentAlarms(ctx context.Context, msg model.StandardMessage, components []model.ComponentStatus) ([]string, error) {
-	var ids []string
+func (e *Engine) applyComponentAlarms(ctx context.Context, msg model.StandardMessage, components []model.ComponentStatus) error {
 	if len(components) == 0 {
-		return ids, nil
+		return nil
 	}
 	// A controller reports up to hundreds of components in one message; the
 	// device name and cameras are the same for all of them, and pending
 	// outbox events are drained once after every component is stored.
 	deviceName := e.alarmDeviceName(ctx, msg.TenantID, msg.DeviceID)
 	defer e.flushOutbox(ctx)
+	var alarmType, level string
+	if msg.MessageType == model.AlarmReport {
+		alarmType, level = directAlarmMetadata(msg)
+	}
 	for _, component := range components {
 		if len(component.Alarms) == 0 {
 			continue
@@ -39,7 +42,7 @@ func (e *Engine) applyComponentAlarms(ctx context.Context, msg model.StandardMes
 				AlarmType: kind, AlarmLevel: "HIGH", Status: "ACTIVE", Source: "device", FirstTriggeredAt: now, LastTriggeredAt: now, TriggerCount: 1,
 				CityCode: tag(msg, "cityCode", "unknown"), DistrictCode: tag(msg, "districtCode", "unknown"), BuildingID: tag(msg, "buildingId", "unknown"), AreaID: tag(msg, "areaId", ""), DeviceType: tag(msg, "deviceType", msg.ProductID),
 				Details: map[string]any{"message": msg, "component": component, "direct": true}}
-			if alarmType, level := directAlarmMetadata(msg); alarmType == kind && msg.MessageType == model.AlarmReport {
+			if msg.MessageType == model.AlarmReport && alarmType == kind {
 				a.AlarmLevel = level
 				if len(components) == 1 {
 					a.Content = alarmContent(msg, a.Content)
@@ -48,10 +51,7 @@ func (e *Engine) applyComponentAlarms(ctx context.Context, msg model.StandardMes
 			a.Location = location
 			saved, event, err := e.Repo.ApplyComponentAlarm(ctx, a, model.ComponentAlarmState{Timestamp: component.Timestamp, MessageID: msg.MessageID, Active: component.Alarms[kind]})
 			if err != nil {
-				return nil, err
-			}
-			if saved.ID != "" {
-				ids = append(ids, saved.ID)
+				return err
 			}
 			if event == "recovered" {
 				// TopicAlarmRecovered is committed atomically in the outbox by
@@ -60,17 +60,17 @@ func (e *Engine) applyComponentAlarms(ctx context.Context, msg model.StandardMes
 			} else if event != "" {
 				payload := mustJSON(saved)
 				if err = e.Bus.Publish(ctx, model.TopicAlarmRaised, saved.ID, payload); err != nil {
-					return nil, err
+					return err
 				}
 				if e.Realtime != nil {
 					if err = e.Realtime.Publish(ctx, saved.MQTTTopic(event), payload, 1, false); err != nil {
-						return nil, err
+						return err
 					}
 				}
 			}
 		}
 	}
-	return ids, nil
+	return nil
 }
 
 // componentAlarmContent names the component and where it is installed.

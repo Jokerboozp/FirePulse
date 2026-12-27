@@ -19,12 +19,11 @@ type AIStore interface {
 	// TransitionHealthInspectionJob claims or interrupts the observed version. A successful claim returns its saved device snapshot.
 	TransitionHealthInspectionJob(context.Context, model.HealthInspectionJob, string, int64) (*model.DeviceHealthReport, bool, error)
 	SaveInspectionCheckpoint(context.Context, string, string, int, model.DeviceHealthReport) (bool, error)
-	// LatestHealthInspectionJob returns the newest job, optionally with status.
-	LatestHealthInspectionJob(ctx context.Context, tenantID, status string) (model.HealthInspectionJob, error)
 	// Summary never loads device detail rows. Pages address an immutable report ID.
 	LatestHealthInspectionSummary(context.Context, string, string) (model.HealthInspectionJob, error)
 	InspectionHistory(ctx context.Context, tenant string, limit, offset int) ([]model.DeviceHealthReport, error)
-	HealthInspectionPage(context.Context, string, string, int, int) (model.HealthInspectionJob, error)
+	// A zero limit reads only the job metadata, including its report summary.
+	HealthInspectionPage(ctx context.Context, tenant, id string, limit, offset int) (model.HealthInspectionJob, error)
 	DeleteHealthInspectionReport(ctx context.Context, tenant, jobID string) error
 	// CreateAlarmAnalysisJob returns false while a job for the same alarm and
 	// knowledge scope is running; finished jobs of that alarm and scope are

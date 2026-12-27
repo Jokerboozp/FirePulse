@@ -653,8 +653,8 @@ func TestHealthInspectionStaleRunningJobIsMarkedInterrupted(t *testing.T) {
 		t.Fatalf("recovery must keep the same inspection ID: %v", started)
 	}
 	for deadline := time.Now().Add(2 * time.Second); ; time.Sleep(10 * time.Millisecond) {
-		job, e := repo.LatestHealthInspectionJob(context.Background(), "tenant-a", "succeeded")
-		if e == nil {
+		job, e := repo.HealthInspectionPage(context.Background(), "tenant-a", "inspection_job_orphan", 2, 0)
+		if e == nil && job.Status == "succeeded" {
 			if job.Report.GeneratedAt != old || len(job.Report.Items) != 1 || job.Report.Items[0].DeviceID != "original" {
 				t.Fatalf("lost checkpoint: %+v", job.Report)
 			}
@@ -1151,41 +1151,55 @@ func TestKnowledgeUploadAndTenantScopedList(t *testing.T) {
 }
 
 type inspectionReadCounter struct {
-	*memory.Repository
-	fullReads int
+	ports.Repository
+	detailReads atomic.Int32
 }
 
-func (r *inspectionReadCounter) LatestHealthInspectionJob(ctx context.Context, tenant, status string) (model.HealthInspectionJob, error) {
-	r.fullReads++
-	return r.Repository.LatestHealthInspectionJob(ctx, tenant, status)
+func (r *inspectionReadCounter) HealthInspectionPage(ctx context.Context, tenant, id string, limit, offset int) (model.HealthInspectionJob, error) {
+	page, err := r.Repository.HealthInspectionPage(ctx, tenant, id, limit, offset)
+	if len(page.Report.Items) > 0 {
+		r.detailReads.Add(1)
+	}
+	return page, err
 }
+
 func TestInspectionDownloadReadsMetadataBeforePDFCache(t *testing.T) {
-	repo := &inspectionReadCounter{Repository: memory.NewRepository()}
-	now := time.Now().UnixMilli()
-	items := make([]model.DeviceHealthItem, 10000)
-	_, _ = repo.CreateHealthInspectionJob(context.Background(), model.HealthInspectionJob{ID: "stable-report", TenantID: "t", Status: "succeeded", StartedAt: now, FinishedAt: now, Report: model.DeviceHealthReport{GeneratedAt: now, Items: items}})
-	e := &core.Engine{Repo: devicescope.Wrap(repo), Clock: ports.RealClock{}}
-	api := New(config.Config{DevMode: true}, e, metrics.New(), slog.New(slog.NewTextHandler(io.Discard, nil)))
-	api.inspection.pdfs.renderPDF = func(model.DeviceHealthReport) ([]byte, error) { return []byte("%PDF-test"), nil }
-	srv := httptest.NewServer(api.Handler())
-	defer srv.Close()
-	token, _ := api.auth.IssueWithVersion("admin", "t", "admin", api.adminSessionVersion(), time.Hour)
-	for i := 0; i < 2; i++ {
-		req, _ := http.NewRequest("POST", srv.URL+"/api/v1/ai/health-inspection/pdf", nil)
-		req.Header.Set("Authorization", "Bearer "+token)
-		res, err := srv.Client().Do(req)
-		if err != nil {
-			t.Fatal(err)
+	forEachStore(t, func(t *testing.T, store ports.Repository) {
+		repo := &inspectionReadCounter{Repository: store}
+		now := time.Now().UnixMilli()
+		items := make([]model.DeviceHealthItem, core.InspectionPDFMaxDevices+1)
+		created, err := repo.CreateHealthInspectionJob(context.Background(), model.HealthInspectionJob{ID: "stable-report", TenantID: "t", Status: "succeeded", StartedAt: now, FinishedAt: now, Report: model.DeviceHealthReport{GeneratedAt: now, Items: items}})
+		if err != nil || !created {
+			t.Fatalf("create inspection: %v, %v", created, err)
 		}
-		io.Copy(io.Discard, res.Body)
-		res.Body.Close()
-		if res.StatusCode != 200 {
-			t.Fatalf("download %d", res.StatusCode)
+		e := &core.Engine{Repo: devicescope.Wrap(repo), Clock: ports.RealClock{}}
+		api := New(config.Config{DevMode: true}, e, metrics.New(), slog.New(slog.NewTextHandler(io.Discard, nil)))
+		api.inspection.pdfs.renderPDF = func(report model.DeviceHealthReport) ([]byte, error) {
+			if len(report.Items) != core.InspectionPDFMaxDevices || report.TotalItems != len(items) || len(report.Warnings) == 0 {
+				return nil, fmt.Errorf("unexpected PDF truncation: %d/%d, warnings=%v", len(report.Items), report.TotalItems, report.Warnings)
+			}
+			return []byte("%PDF-test"), nil
 		}
-	}
-	if repo.fullReads != 0 {
-		t.Fatalf("PDF cache hit still loads entire inspection: fullReads=%d", repo.fullReads)
-	}
+		srv := httptest.NewServer(api.Handler())
+		defer srv.Close()
+		token, _ := api.auth.IssueWithVersion("admin", "t", "admin", api.adminSessionVersion(), time.Hour)
+		for _, query := range []string{"", "?jobId=stable-report", ""} {
+			req, _ := http.NewRequest("POST", srv.URL+"/api/v1/ai/health-inspection/pdf"+query, nil)
+			req.Header.Set("Authorization", "Bearer "+token)
+			res, err := srv.Client().Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			io.Copy(io.Discard, res.Body)
+			res.Body.Close()
+			if res.StatusCode != 200 {
+				t.Fatalf("download %d", res.StatusCode)
+			}
+		}
+		if reads := repo.detailReads.Load(); reads != 1 {
+			t.Fatalf("expected one detail read across repeated downloads, got %d", reads)
+		}
+	})
 }
 
 func TestInspectionReportPagesUseImmutableIDAndTenant(t *testing.T) {
@@ -1644,7 +1658,11 @@ func TestScheduledInspectionConfiguredTenants(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, ten := range api.cfg.AdminTenants {
-		job, err := repo.LatestHealthInspectionJob(ctx, ten, "succeeded")
+		metadata, err := repo.LatestHealthInspectionSummary(ctx, ten, "succeeded")
+		if err != nil {
+			t.Fatal(err)
+		}
+		job, err := repo.HealthInspectionPage(ctx, ten, metadata.ID, 2, 0)
 		if err != nil || len(job.Report.Items) != 1 || job.Report.Items[0].DeviceID != ten {
 			t.Fatalf("tenant %s report %v err %v", ten, job.Report.Items, err)
 		}

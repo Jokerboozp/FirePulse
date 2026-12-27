@@ -73,7 +73,7 @@ func (s *Server) healthInspectionPDF(w http.ResponseWriter, r *http.Request) {
 	var job model.HealthInspectionJob
 	var err error
 	if id := r.URL.Query().Get("jobId"); id != "" {
-		job, err = s.engine.Repo.HealthInspectionPage(ctx, tenant, id, 1, 0)
+		job, err = s.engine.Repo.HealthInspectionPage(ctx, tenant, id, 0, 0)
 	} else {
 		job, err = s.engine.Repo.LatestHealthInspectionSummary(ctx, tenant, "succeeded")
 	}
@@ -92,7 +92,7 @@ func (s *Server) healthInspectionPDF(w http.ResponseWriter, r *http.Request) {
 	data, err := s.inspection.pdfs.load(ctx, tenant, job.ID, func(loadCtx context.Context) (model.DeviceHealthReport, error) {
 		page, e := s.engine.Repo.HealthInspectionPage(loadCtx, tenant, job.ID, core.InspectionPDFMaxDevices, 0)
 		if e == nil && page.Report.TotalItems > len(page.Report.Items) {
-			page.Report.Warnings = append(page.Report.Warnings, fmt.Sprintf("PDF 仅展示前 %d 台设备明细，完整 %d 台设备请在巡检页面分页查看。", len(page.Report.Items), page.Report.TotalItems))
+			page.Report.Warnings = append(page.Report.Warnings, fmt.Sprintf("本次巡检共 %d 台设备，PDF 仅展示前 %d 台设备明细。", page.Report.TotalItems, len(page.Report.Items)))
 		}
 		return page.Report, e
 	})

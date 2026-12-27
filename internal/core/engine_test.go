@@ -498,7 +498,7 @@ func TestAlarmReportSurvivesPublishFailure(t *testing.T) {
 	e := New(memory.NewRepository(), nil, bus, local.NewRealtime(), nil, nil)
 	reports := 0
 	_ = bus.Subscribe(ctx, model.TopicAlarmReported, "test", func(context.Context, []byte) error { reports++; return nil })
-	if _, _, err := e.raiseDirectAlarm(ctx, model.StandardMessage{TenantID: "t", DeviceID: "d", MessageID: "m", MessageType: model.AlarmReport}); err != nil {
+	if err := e.raiseDirectAlarm(ctx, model.StandardMessage{TenantID: "t", DeviceID: "d", MessageID: "m", MessageType: model.AlarmReport}); err != nil {
 		t.Fatal(err)
 	}
 	bus.failed = false
@@ -1062,7 +1062,7 @@ func TestComponentReportLooksUpTheDeviceOnce(t *testing.T) {
 		components[i] = model.ComponentStatus{ID: fmt.Sprintf("loop-%03d", i), Name: "探测器", Alarms: map[string]bool{"FIRE": true, "DEVICE_FAULT": false}}
 	}
 	before := repo.deviceLookups.Load()
-	if _, err := e.applyComponentAlarms(ctx, model.StandardMessage{MessageID: "m-bulk", TenantID: "t", ProductID: "p", DeviceID: "controller", MessageType: model.StateChange, Timestamp: 1000}, components); err != nil {
+	if err := e.applyComponentAlarms(ctx, model.StandardMessage{MessageID: "m-bulk", TenantID: "t", ProductID: "p", DeviceID: "controller", MessageType: model.StateChange, Timestamp: 1000}, components); err != nil {
 		t.Fatal(err)
 	}
 	if lookups := repo.deviceLookups.Load() - before; lookups > 2 {

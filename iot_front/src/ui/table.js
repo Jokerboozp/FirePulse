@@ -183,7 +183,7 @@ export const UiTable = defineComponent({
       const tbodyRows = []
       if (props.data.length) {
         props.data.forEach((row, rowIndex) => {
-          const rk = keyOf(row, rowIndex)
+          const rk = allRowKeys[rowIndex]
           const extra = attrs.rowProps?.(row, rowIndex) || {}
           const customClass = props.rowClassName?.({ row, rowIndex })
 

@@ -102,7 +102,7 @@
 | `GET` | `/api/v1/alarms/:id` | 告警中心 | — |
 | `POST` | `/api/v1/alarms/batch-actions` | 告警中心 | 批量处置告警 |
 | `GET` | `/api/v1/alarms/export` | 告警中心 | 导出告警 |
-| `GET` | `/api/v1/alarms/notifications/failed` | 告警中心 | 分页查看设备权限范围内的失败通知，含渠道名称 `channelName`（不可用时为空）、失败原因和能否补发 |
+| `GET` | `/api/v1/alarms/notifications/failed` | 告警中心 | — |
 | `GET` | `/api/v1/alarms/reports/monthly` | 告警中心 | 下载告警月报 |
 | `GET` | `/api/v1/alarms/statistics/ai-analysis` | 告警中心 | — |
 | `GET` | `/api/v1/alarms/statistics/disposition` | 告警中心 | — |

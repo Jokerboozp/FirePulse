@@ -496,7 +496,6 @@ function cameraOption(cam) {
 onMounted(load)
 onBeforeUnmount(() => {
   stopDragListeners?.()
-  releasePlan()
   deviceSearch.dispose()
 })
 </script>

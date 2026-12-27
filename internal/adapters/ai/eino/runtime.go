@@ -364,8 +364,6 @@ func (r *Runtime) StreamChat(ctx context.Context, req ports.AIWorkflowRequest, e
 	observer := newRunObserver(req.RunID, manifest.ID, emit)
 	observer.send(ports.AIWorkflowEvent{
 		Type:            "run.started",
-		RunID:           req.RunID,
-		WorkflowID:      manifest.ID,
 		Model:           cfg.Model,
 		WorkflowVersion: manifest.Version,
 	})
@@ -420,8 +418,6 @@ func (r *Runtime) StreamChat(ctx context.Context, req ports.AIWorkflowRequest, e
 	}
 	observer.send(ports.AIWorkflowEvent{
 		Type:            "run.completed",
-		RunID:           req.RunID,
-		WorkflowID:      manifest.ID,
 		Model:           cfg.Model,
 		Answer:          answer,
 		Usage:           usagePtr,
@@ -455,14 +451,12 @@ func (r *Runtime) finishFailure(
 		code = "TIMEOUT"
 	}
 	observer.send(ports.AIWorkflowEvent{
-		Type:       "run.failed",
-		RunID:      req.RunID,
-		WorkflowID: manifest.ID,
-		Model:      modelName,
-		Code:       code,
-		Message:    ports.PublicAIError(err),
-		Usage:      usagePtr,
-		ToolCalls:  toolCalls,
+		Type:      "run.failed",
+		Model:     modelName,
+		Code:      code,
+		Message:   ports.PublicAIError(err),
+		Usage:     usagePtr,
+		ToolCalls: toolCalls,
 	})
 	return ports.AIWorkflowResult{
 		RunID:           req.RunID,

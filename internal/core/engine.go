@@ -509,12 +509,12 @@ func (e *Engine) handleStandard(ctx context.Context, b []byte) error {
 	// classify it and trigger actions when they match, but a missing rule must
 	// never discard a device-originated alarm.
 	if len(components) > 0 {
-		if _, err := e.applyComponentAlarms(ctx, msg, components); err != nil {
+		if err := e.applyComponentAlarms(ctx, msg, components); err != nil {
 			return err
 		}
 	}
 	if len(components) == 0 && msg.MessageType == model.AlarmReport && !ruleAlarmHandled {
-		if _, _, err := e.raiseDirectAlarm(ctx, msg); err != nil {
+		if err := e.raiseDirectAlarm(ctx, msg); err != nil {
 			return err
 		}
 	}

@@ -66,14 +66,8 @@ function expandPathForFloor(floorId) {
   const floor = floors.value.find(f => f.id === floorId)
   if (!floor) return
   const bld = buildings.value.find(b => b.id === floor.buildingId)
-  const nextB = new Set(expandedBuildings.value)
-  nextB.add(floor.buildingId)
-  expandedBuildings.value = nextB
-  if (bld?.unitId) {
-    const nextU = new Set(expandedUnits.value)
-    nextU.add(bld.unitId)
-    expandedUnits.value = nextU
-  }
+  expandedBuildings.value.add(floor.buildingId)
+  if (bld?.unitId) expandedUnits.value.add(bld.unitId)
 }
 const statusFilter = ref('ALL')
 const monitor = ref(null)
@@ -141,7 +135,6 @@ async function loadTree() {
       const preferred = floors.value.find(f => f.id === target.floorId) || floors.value.find(f => f.plan) || floors.value[0]
       selectedFloorId.value = preferred.id
     }
-    if (selectedFloorId.value) expandPathForFloor(selectedFloorId.value)
   } catch (e) {
     notifyError(e)
   } finally {
