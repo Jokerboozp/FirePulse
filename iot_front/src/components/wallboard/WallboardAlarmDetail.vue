@@ -1,5 +1,5 @@
 <script setup>
-import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
 import { ArrowUpRight, MapPin, Sparkles, X } from '@lucide/vue'
 import { api, formatTime } from '../../api'
 import { alarmLevel, alarmStatuses, alarmType, dispositionResults, isCritical, rootCauseCategories } from '../../labels'
@@ -32,6 +32,9 @@ const form = reactive({
   arrivedAt: previous?.arrivedAt || 0
 })
 const closeAfterSave = ref(false)
+const pendingLeave = ref('')
+const continueButton = ref(null)
+const resultSelect = ref(null)
 const saving = ref(false)
 const saveError = ref('')
 const formSnapshot = () => JSON.stringify(form)
@@ -45,14 +48,28 @@ const submitLabel = computed(() => {
 })
 const formatReading = value => (typeof value === 'boolean' ? (value ? '是' : '否') : value)
 
-function leave(openFull = false) {
-  if (saving.value || (formSnapshot() !== baseline && !window.confirm('核实结论尚未保存，确定放弃修改？'))) return
+function leave(target = 'close') {
+  if (saving.value) return
+  if (pendingLeave.value) return resumeEditing()
+  if (formSnapshot() === baseline) return finishLeave(target)
+  // 原生确认框可能打断浏览器全屏，直接在当前对话框底部确认。
+  pendingLeave.value = target
+  nextTick(() => continueButton.value?.focus())
+}
+
+function resumeEditing() {
+  pendingLeave.value = ''
+  verifying.value = true
+  nextTick(() => resultSelect.value?.focus())
+}
+
+function finishLeave(target) {
   dialog.value.close()
-  if (openFull && can('menu:alarms')) emit('navigate', 'alarms', { alarmId: props.alarm.alarmId })
+  if (target === 'alarms' && can('menu:alarms')) emit('navigate', 'alarms', { alarmId: props.alarm.alarmId })
 }
 
 async function save() {
-  if (!canVerify.value || saving.value || !form.result) return
+  if (!canVerify.value || saving.value || pendingLeave.value || !form.result) return
   saving.value = true
   saveError.value = ''
   const body = formSnapshot()
@@ -171,12 +188,12 @@ onBeforeUnmount(() => {
 
 <template>
   <dialog ref="dialog" aria-labelledby="wb-alarm-title" @cancel.prevent="leave()" @close="emit('close')">
-    <header>
+    <header :inert="!!pendingLeave">
       <button class="tab" :aria-pressed="!verifying" :disabled="saving" @click="showDetails">告警详情</button>
       <button v-if="canVerify" class="tab" :aria-pressed="verifying" @click="verifying = true">核实处置</button>
       <button class="wb-icon" aria-label="关闭详情" :disabled="saving" @click="leave()"><X /></button>
     </header>
-    <div class="body">
+    <div class="body" :inert="!!pendingLeave">
       <div class="meta">
         <strong :class="{ urgent: isCritical(alarm.alarmLevel) }"
           >{{ alarmLevel(alarm.alarmLevel) }} · {{ alarmType(alarm.alarmType) }}</strong
@@ -192,7 +209,7 @@ onBeforeUnmount(() => {
         <fieldset :disabled="saving">
           <label
             >核实结论
-            <select v-model="form.result" required>
+            <select ref="resultSelect" v-model="form.result" required>
               <option value="" disabled>请选择核实结论</option>
               <option v-for="(text, code) in dispositionResults" :key="code" :value="code">{{ text }}</option>
             </select>
@@ -272,9 +289,14 @@ onBeforeUnmount(() => {
         </section>
       </template>
     </div>
-    <footer>
+    <footer v-if="pendingLeave" class="discard">
+      <p role="alert">核实结论尚未保存，放弃后将丢失修改。</p>
+      <button ref="continueButton" class="wb-btn primary" @click="resumeEditing">继续编辑</button>
+      <button class="wb-btn" @click="finishLeave(pendingLeave)">{{ pendingLeave === 'alarms' ? '放弃并查看详情' : '放弃修改' }}</button>
+    </footer>
+    <footer v-else>
       <p v-if="verifying && saveError" class="error" role="alert">{{ saveError }}</p>
-      <button v-if="can('menu:alarms')" class="more" :disabled="saving" @click="leave(true)">完整详情<ArrowUpRight /></button>
+      <button v-if="can('menu:alarms')" class="more" :disabled="saving" @click="leave('alarms')">完整详情<ArrowUpRight /></button>
       <button class="wb-btn" :disabled="saving" @click="leave()">{{ verifying ? '取消' : '返回' }}</button>
       <button v-if="verifying && canVerify" class="wb-btn primary" form="wb-verify" type="submit" :disabled="saving || !form.result">
         {{ submitLabel }}
@@ -336,6 +358,10 @@ footer {
   border-top: 1px solid var(--line);
   justify-content: flex-end;
   padding-block: 16px;
+}
+.discard p {
+  margin-right: auto;
+  color: var(--amber);
 }
 .tab,
 .more {
