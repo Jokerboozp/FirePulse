@@ -340,6 +340,20 @@ func (s *Server) notificationOptions(w http.ResponseWriter, r *http.Request) {
 	write(w, 200, map[string]any{"users": users, "roles": roles})
 }
 
+// Channel names are optional. Keep task records readable by ID if the
+// channel was deleted or its current name cannot be loaded.
+func notificationChannelNames(ctx context.Context, store notify.Store, tenant string) map[string]string {
+	channels, err := store.ListChannels(ctx, tenant)
+	if err != nil {
+		return nil
+	}
+	names := make(map[string]string, len(channels))
+	for _, c := range channels {
+		names[c.ID] = c.Name
+	}
+	return names
+}
+
 // alarmNotifications is the delivery timeline of one alarm. The alarm is
 // read through the request's device scope first.
 func (s *Server) alarmNotifications(w http.ResponseWriter, r *http.Request) {
@@ -361,12 +375,7 @@ func (s *Server) alarmNotifications(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err, "读取通知记录失败")
 		return
 	}
-	names := map[string]string{}
-	if channels, err := s.notifications.Store.ListChannels(r.Context(), tenant); err == nil {
-		for _, c := range channels {
-			names[c.ID] = c.Name
-		}
-	}
+	names := notificationChannelNames(r.Context(), s.notifications.Store, tenant)
 	type item struct {
 		notify.Task
 		ChannelName string `json:"channelName"`
@@ -397,9 +406,11 @@ func (s *Server) failedNotifications(w http.ResponseWriter, r *http.Request) {
 	tenant := claims(r).TenantID
 	type item struct {
 		notify.Task
-		DeviceName string `json:"deviceName"`
-		Retryable  bool   `json:"retryable"`
+		DeviceName  string `json:"deviceName"`
+		ChannelName string `json:"channelName"`
+		Retryable   bool   `json:"retryable"`
 	}
+	channelNames := notificationChannelNames(r.Context(), svc.Store, tenant)
 	const pageSize = 25
 	items := make([]item, 0, pageSize)
 	type alarmBatchReader interface {
@@ -466,7 +477,10 @@ func (s *Server) failedNotifications(w http.ResponseWriter, r *http.Request) {
 				write(w, 200, map[string]any{"items": items, "nextBefore": items[len(items)-1].ID})
 				return
 			}
-			items = append(items, item{Task: t, DeviceName: cached.DeviceName, Retryable: t.RetryRelevant(*cached)})
+			items = append(items, item{
+				Task: t, DeviceName: cached.DeviceName, ChannelName: channelNames[t.ChannelID],
+				Retryable: t.RetryRelevant(*cached),
+			})
 		}
 		if len(batch) < 100 {
 			break

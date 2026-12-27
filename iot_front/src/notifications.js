@@ -16,6 +16,13 @@ export const taskStatuses = { PENDING: '等待发送', SENDING: '发送中', SEN
 export const taskTone = status =>
   ({ SENT: 'success', FAILED: 'danger', CANCELLED: 'neutral', PENDING: 'warning', SENDING: 'warning' })[status] || 'neutral'
 
+// Go 的 HTTP 错误以 Post、Get 等方法名开头，去掉请求和连接前缀，保留具体原因。
+export function failureReason(text) {
+  const raw = String(text || '').trim()
+  const reason = raw.replace(/^[a-z]+ "https?:\/\/[^"]*":\s*/i, '').replace(/^(dial|read|write) (tcp|udp)[46]? \S+:\s+/, '')
+  return reason || raw
+}
+
 export function blankChannel() {
   return {
     id: '',

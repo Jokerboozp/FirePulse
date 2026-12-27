@@ -729,7 +729,7 @@ function selectCluster(cluster) {
       </div>
     </div>
   </section>
-  <ui-dialog v-model="failuresVisible" class="failed-notifications-dialog" title="失败通知" width="min(860px, 94vw)">
+  <ui-dialog v-model="failuresVisible" class="failed-notifications-dialog" title="失败通知" width="min(1040px, 94vw)">
     <FailedNotifications v-if="failuresVisible" />
   </ui-dialog>
   <ui-dialog v-model="qualityVisible" title="AI 研判质量统计" width="min(960px, 95vw)">
