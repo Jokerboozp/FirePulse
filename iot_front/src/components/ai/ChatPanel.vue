@@ -155,6 +155,7 @@ defineExpose({ follow, scheduleScroll })
   flex-direction: column;
 }
 .ai-chat-card :deep(.ui-card__header) {
+  container-type: inline-size;
   flex: none;
   padding: 14px 20px;
   border-bottom: 1px solid var(--border);
@@ -177,7 +178,7 @@ defineExpose({ follow, scheduleScroll })
   width: min(100%, 620px);
   min-width: 0;
   display: grid;
-  grid-template-columns: 150px minmax(220px, 1fr);
+  grid-template-columns: 150px minmax(0, 1fr);
   align-items: center;
   gap: 16px;
 }
@@ -318,17 +319,21 @@ defineExpose({ follow, scheduleScroll })
     flex: none;
   }
 }
-@media (max-width: 900px) {
+@container (max-width: 480px) {
   .chat-header {
-    align-items: stretch;
-    flex-direction: column;
+    align-items: flex-end;
     gap: 12px;
   }
   .ai-chat-card .chat-header > .chat-workflow {
-    width: 100%;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 7px;
   }
-  .chat-header > .chat-header-actions {
-    justify-content: flex-end;
+}
+@container (max-width: 320px) {
+  .chat-header {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 8px;
   }
 }
 @media (max-width: 767px) {
@@ -337,24 +342,6 @@ defineExpose({ follow, scheduleScroll })
   }
 }
 @media (max-width: 640px) {
-  .chat-header {
-    align-items: flex-start;
-    gap: 8px;
-  }
-  .ai-chat-card .chat-header > .chat-workflow {
-    grid-template-columns: minmax(0, 1fr);
-    gap: 7px;
-  }
-  .chat-workflow-label small {
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-    max-width: 220px;
-  }
-  .chat-header > .chat-header-actions {
-    flex-wrap: wrap;
-    justify-content: flex-start;
-  }
   .quick-prompts {
     align-items: flex-start;
     flex-direction: column;

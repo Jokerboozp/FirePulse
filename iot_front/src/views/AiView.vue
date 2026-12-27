@@ -221,10 +221,11 @@ const workbenchRef = ref(null)
 const historyWidth = ref(loadHistoryWidth())
 const resizing = ref(false)
 
-function clampHistoryWidth(next) {
+function adjustedHistoryWidth(width, delta) {
   const containerWidth = workbenchRef.value?.clientWidth || 0
   const upper = containerWidth > 0 ? Math.min(MAX_HISTORY_WIDTH, Math.floor(containerWidth * 0.5)) : MAX_HISTORY_WIDTH
-  return Math.max(MIN_HISTORY_WIDTH, Math.min(Math.max(MIN_HISTORY_WIDTH, upper), Math.round(next)))
+  const visibleWidth = Math.min(width, upper)
+  return Math.max(MIN_HISTORY_WIDTH, Math.min(upper, Math.round(visibleWidth + delta)))
 }
 
 function saveHistoryWidth(value) {
@@ -247,7 +248,7 @@ function startResize(event) {
   resizing.value = true
   target?.setPointerCapture?.(event.pointerId)
   const onMove = e => {
-    historyWidth.value = clampHistoryWidth(startWidth + (e.clientX - startX))
+    historyWidth.value = adjustedHistoryWidth(startWidth, e.clientX - startX)
   }
   const cleanup = () => {
     window.removeEventListener('pointermove', onMove)
@@ -272,7 +273,7 @@ function resetHistoryWidth() {
 }
 
 function stepHistoryWidth(delta) {
-  historyWidth.value = clampHistoryWidth(historyWidth.value + delta)
+  historyWidth.value = adjustedHistoryWidth(historyWidth.value, delta)
   saveHistoryWidth(historyWidth.value)
 }
 
@@ -445,7 +446,7 @@ onBeforeUnmount(() => {
   overflow: hidden;
   display: grid;
   grid-template-rows: minmax(0, 1fr);
-  grid-template-columns: var(--ai-history-width, 250px) 14px minmax(0, 1fr);
+  grid-template-columns: min(var(--ai-history-width, 250px), 50%) 14px minmax(0, 1fr);
   align-items: stretch;
 }
 .ai-workbench.is-resizing {

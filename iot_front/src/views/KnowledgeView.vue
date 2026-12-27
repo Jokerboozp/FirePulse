@@ -467,7 +467,6 @@ function removeDocument(row) {
   align-items: center;
   flex-wrap: wrap;
   gap: 8px;
-  flex: none;
 }
 .knowledge-intro-actions .ui-button {
   margin: 0;
