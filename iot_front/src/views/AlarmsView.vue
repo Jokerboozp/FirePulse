@@ -8,7 +8,6 @@ import { useListLoader } from '../composables/useListLoader'
 import { usePageState } from '../composables/usePageState.js'
 import { confirmDelete } from '../deleteAction'
 import {
-  alarmLevel,
   alarmLevels,
   alarmSources,
   alarmStatuses,
@@ -40,6 +39,7 @@ import AlarmDisposition from '../components/AlarmDisposition.vue'
 import AlarmAttachments from '../components/AlarmAttachments.vue'
 import AlarmLinkedCameras from '../components/AlarmLinkedCameras.vue'
 import AlarmLocation from '../components/AlarmLocation.vue'
+import AlarmAnalysisResult from '../components/AlarmAnalysisResult.vue'
 import AiAnalysisQuality from '../components/AiAnalysisQuality.vue'
 import { usePagedList } from '../composables/usePagedList'
 import { useMediaQuery } from '../composables/useMediaQuery'
@@ -197,7 +197,6 @@ async function navigateFromDetail(page, target) {
   emit('navigate', page, target)
 }
 const detailOpen = computed(() => ['ACTIVE', 'ACKED'].includes(detail.value?.status))
-const riskAlertType = value => ({ danger: 'error', warning: 'warning', success: 'success' })[tagType(value)] || 'info'
 
 function handleDetailClosed() {
   // 关闭从深链接打开的详情后，地址回到告警列表。
@@ -207,103 +206,6 @@ function handleDetailClosed() {
   releaseVisionThumbs()
   analysisLoading.value = false
   analysisProgress.value = null
-}
-
-// 研判结果按知识范围分开保存，这里说明当前显示的结果依据了哪些知识。
-const evidenceLabels = {
-  deviceCategory: '设备品类',
-  faultCodes: '故障码',
-  thingModelProperties: '物模型',
-  code: '编码',
-  name: '名称',
-  type: '类型',
-  unit: '单位',
-  min: '下限',
-  max: '上限',
-  categoryCounts: '根因次数',
-  windowDays: '天数',
-  windowMinutes: '分钟数',
-  windowHours: '小时数',
-  recentCases: '核实记录',
-  alarmId: '告警编号',
-  deviceId: '设备编号',
-  deviceName: '设备',
-  alarmType: '告警类型',
-  rootCauseCategory: '根因分类',
-  rootCauseDetail: '核实详情',
-  result: '核实结论',
-  verifiedAt: '核实时间',
-  notes: '备注',
-  matchScope: '关联范围',
-  triggeredLocalHour: '触发小时',
-  timePeriodHint: '时段',
-  last30dAlarms: '近30天告警',
-  last30dFalseAlarms: '已核实误报',
-  last30dRealFires: '已核实火警',
-  samples: '样本数',
-  firstValue: '起始值',
-  lastValue: '最近值',
-  minValue: '最低值',
-  maxValue: '最高值',
-  delta: '变化量',
-  property: '测点',
-  value: '数值',
-  ts: '时间',
-  concurrentPeerAlarms: '关联告警数',
-  sameBuildingPeers: '同楼告警数',
-  peers: '关联设备',
-  sameBuilding: '同楼',
-  lastTriggeredAt: '最近触发',
-  hint: '提示',
-  status: '状态',
-  REAL_FIRE: '真实火情',
-  FALSE_ALARM: '误报',
-  CONSTRUCTION_DUST: '施工扬尘或油烟',
-  SENSOR_POLLUTION: '传感器污染',
-  PIPE_MICRO_LEAK: '管网微漏或稳压异常',
-  POWER_FAULT: '供电或线路故障',
-  EQUIPMENT_AGING: '设备老化或硬件故障',
-  OTHER: '其他',
-  same_device: '同一设备',
-  same_alarm_type: '同类告警'
-}
-function evidenceRows(data, prefix = '') {
-  return Object.entries(data || {}).flatMap(([key, value]) => {
-    const label = prefix + (Array.isArray(data) ? String(Number(key) + 1) : evidenceLabels[key] || key)
-    if (value && typeof value === 'object') return evidenceRows(value, label + ' · ')
-    const display =
-      typeof value === 'boolean'
-        ? value
-          ? '是'
-          : '否'
-        : typeof value === 'number' && (key.endsWith('At') || key === 'ts')
-          ? formatTime(value)
-          : evidenceLabels[value] || value
-    return [{ label, display }]
-  })
-}
-function trendPoints(data) {
-  const values = (data?.points || []).map(p => Number(p.value)).filter(Number.isFinite)
-  if (values.length < 2) return ''
-  const min = Math.min(...values)
-  const range = Math.max(...values) - min || 1
-  return values.map((v, i) => `${4 + (312 * i) / (values.length - 1)},${73 - (66 * (v - min)) / range}`).join(' ')
-}
-function showEvidence(key) {
-  const el = document.getElementById('analysis-evidence-' + key)
-  if (el) {
-    el.open = true
-    el.scrollIntoView({ block: 'nearest' })
-  }
-}
-
-function analysisKnowledgeText(item) {
-  if (item?.knowledgeScope === 'alarm-handler') {
-    const count = item.knowledgeDocuments?.length || 0
-    return count ? `知识依据：告警研判智能体知识库，引用 ${count} 篇文档` : '知识依据：告警研判智能体知识库，未检索到匹配内容'
-  }
-  if (item?.knowledgeScope === 'legacy-tenant-knowledge') return '知识依据：早期结果，曾检索全租户知识库'
-  return '知识依据：未引用知识库'
 }
 
 // 云端多模态视觉复核缩略图（仅展示随本轮研判提交的现场抓拍图，关闭详情时释放 Blob URL）
@@ -571,14 +473,6 @@ function setRowsSelected(rows, checked) {
   }
   selectedAlarmIds.value = [...next]
 }
-const evidenceView = computed(() =>
-  (analysis.value?.evidence || []).map(ev => ({
-    ...ev,
-    trend: trendPoints(ev.data),
-    rows: evidenceRows(ev.data)
-  }))
-)
-const evidenceTitleByKey = computed(() => new Map((analysis.value?.evidence || []).map(ev => [ev.key, ev.title || ev.key])))
 async function runBatchAction(action, disposition = null) {
   if (!selectedAlarmIds.value.length || batchBusy.value) return
   if (selectedAlarmIds.value.length > 100) return UiMessage.warning('请将选择范围缩小至 100 条以内')
@@ -894,7 +788,7 @@ const alarmClusters = computed(() => {
     :model-value="detailVisible"
     class="alarm-detail-dialog"
     title="告警详情"
-    width="min(780px, 94vw)"
+    width="min(860px, 94vw)"
     @update:model-value="setDetailVisible"
     @closed="handleDetailClosed"
   >
@@ -951,86 +845,12 @@ const alarmClusters = computed(() => {
             <small v-else>{{ analysisProgress.status === 'succeeded' ? '处理完成' : analysisProgress.error || '处理失败' }}</small>
           </div>
           <ui-empty v-if="!analysis && !analysisLoading" description="该告警尚未研判，点击“开始研判”后执行" />
-          <div v-if="analysis" class="analysis-grid">
-            <div v-if="visionEvidenceImages.length" class="vision-review-banner">
-              <div class="vision-review-banner__head">
-                <ui-tag size="small" type="primary" round>已结合现场抓拍图复核（{{ visionEvidenceImages.length }} 张）</ui-tag>
-                <small class="subline">云端多模态辅助核实结果仅供参考，最终以人工现场确认为准</small>
-              </div>
-              <div v-if="visionThumbs.length" class="vision-thumbs">
-                <figure v-for="thumb in visionThumbs" :key="thumb.id" class="vision-thumb">
-                  <img :src="thumb.url" :alt="thumb.name" />
-                  <figcaption>{{ thumb.name }}</figcaption>
-                </figure>
-              </div>
-            </div>
-            <ui-alert :title="analysis.summary || '智能未返回摘要'" :type="riskAlertType(analysis.riskLevel)" :closable="false" />
-            <div>
-              <strong>风险等级：</strong>{{ alarmLevel(analysis.riskLevel) }}
-              <span class="subline">置信度 {{ analysis.confidence == null ? '—' : Number(analysis.confidence).toFixed(2) }}</span>
-            </div>
-            <div v-if="analysis.causes?.length">
-              <strong>可能原因 · 按置信度排序</strong>
-              <ol>
-                <li v-for="(cause, index) in analysis.causes" :key="index">
-                  {{ cause.reason }}（{{ Math.round(cause.confidence * 100) }}%）
-                  <ui-button v-for="key in cause.evidenceKeys" :key="key" size="small" plain type="primary" @click="showEvidence(key)">
-                    {{ evidenceTitleByKey.get(key) || key }}
-                  </ui-button>
-                </li>
-              </ol>
-            </div>
-            <div v-else-if="analysis.possibleReasons?.length">
-              <strong>可能原因</strong>
-              <ul>
-                <li v-for="item in analysis.possibleReasons" :key="item">{{ item }}</li>
-              </ul>
-            </div>
-            <div v-if="analysis.suspectedFalseAlarm != null || analysis.uncertainty || analysis.falseAlarmBasis">
-              <strong>{{
-                analysis.suspectedFalseAlarm == null ? '误报证据不足' : analysis.suspectedFalseAlarm ? '疑似误报，仍须现场核实' : '未判为误报'
-              }}</strong>
-              <p>{{ analysis.falseAlarmBasis }}</p>
-              <small v-if="analysis.uncertainty">待核实 · {{ analysis.uncertainty }}</small>
-            </div>
-            <div v-if="analysis.providers?.length">
-              <small v-for="p in analysis.providers" :key="p.id" class="subline"
-                >{{ p.name }} · {{ p.error || (p.status === 'ok' ? '已采集' : '暂无证据') }}
-              </small>
-            </div>
-            <div v-if="analysis.suggestions?.length">
-              <strong>建议处置</strong>
-              <ul>
-                <li v-for="item in analysis.suggestions" :key="item">{{ item }}</li>
-              </ul>
-            </div>
-            <div v-if="evidenceView.length" class="evidence-section">
-              <strong>归因证据（{{ evidenceView.length }} 项）</strong>
-              <details :id="'analysis-evidence-' + ev.key" v-for="ev in evidenceView" :key="ev.key" class="evidence-item">
-                <summary>{{ ev.title || ev.key }}</summary>
-                <svg
-                  v-if="ev.trend"
-                  viewBox="0 0 320 80"
-                  width="100%"
-                  height="96"
-                  role="img"
-                  aria-label="按时间先后排列的测点采样趋势"
-                >
-                  <polyline :points="ev.trend" fill="none" stroke="currentColor" stroke-width="2" />
-                </svg>
-                <table class="evidence-table">
-                  <tbody>
-                    <tr v-for="(row, i) in ev.rows" :key="i">
-                      <th>{{ row.label }}</th>
-                      <td>{{ row.display }}</td>
-                    </tr>
-                  </tbody>
-                </table>
-              </details>
-            </div>
-            <small class="subline">{{ analysisKnowledgeText(analysis) }}</small
-            ><small class="subline">模型：{{ analysis.model || '—' }} · 生成时间：{{ formatTime(analysis.createdAt) }}</small>
-          </div>
+          <AlarmAnalysisResult
+            v-if="analysis"
+            :analysis="analysis"
+            :vision-thumbs="visionThumbs"
+            :vision-count="visionEvidenceImages.length"
+          />
         </ui-card>
       </ui-tab-pane>
 
@@ -1225,16 +1045,6 @@ const alarmClusters = computed(() => {
     grid-column: 1 / -1;
   }
 }
-.analysis-grid {
-  display: grid;
-  gap: 9px;
-  line-height: 1.65;
-}
-.analysis-grid :deep(ul) {
-  margin: 5px 0 0;
-  padding-left: 20px;
-  color: var(--text);
-}
 .analysis-progress {
   margin: 12px 0;
   padding: 12px;
@@ -1259,18 +1069,6 @@ const alarmClusters = computed(() => {
   margin-top: 7px;
   color: var(--text-secondary);
   font-size: 12px;
-}
-.evidence-table {
-  width: 100%;
-  table-layout: fixed;
-  text-align: left;
-  overflow-wrap: anywhere;
-}
-.evidence-table th,
-.evidence-table td {
-  padding: 5px 8px;
-  border-bottom: 1px solid var(--border);
-  font-weight: 400;
 }
 .alarm-batch-bar {
   display: flex;
@@ -1321,46 +1119,6 @@ const alarmClusters = computed(() => {
 }
 .alarm-cluster-row:last-child {
   border-bottom: none;
-}
-.vision-review-banner {
-  display: grid;
-  gap: 8px;
-  padding: 10px 12px;
-  border: 1px solid var(--primary-border);
-  border-radius: var(--radius-md);
-  background: var(--primary-soft);
-}
-.vision-review-banner__head {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 8px;
-}
-.vision-thumbs {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 10px;
-}
-.vision-thumb {
-  margin: 0;
-  width: 140px;
-  display: grid;
-  gap: 4px;
-}
-.vision-thumb img {
-  width: 140px;
-  height: 88px;
-  object-fit: cover;
-  border-radius: var(--radius-sm);
-  border: 1px solid var(--border);
-  background: var(--surface);
-}
-.vision-thumb figcaption {
-  font-size: 11px;
-  color: var(--text-secondary);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 @media (max-width: 767px) {
   .monthly-report {
