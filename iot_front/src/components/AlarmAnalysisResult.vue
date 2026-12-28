@@ -532,10 +532,35 @@ function analysisKnowledgeText(item) {
           <span class="meta-item__label">综合置信度</span>
           <strong class="meta-item__val">{{ confidencePercent == null ? '—' : `${confidencePercent}%` }}</strong>
         </span>
-        <span v-if="analysis.suspectedFalseAlarm != null" class="meta-item">
-          <ui-tag :type="analysis.suspectedFalseAlarm ? 'warning' : 'info'" size="small" round>
-            {{ analysis.suspectedFalseAlarm ? '疑似误报 · 需现场复核' : '未判为误报' }}
-          </ui-tag>
+      </div>
+    </section>
+
+    <!-- 误报研判结论、待核实与采集器状态 -->
+    <section
+      v-if="analysis.suspectedFalseAlarm != null || analysis.uncertainty || analysis.falseAlarmBasis || analysis.providers?.length"
+      class="analysis-section callout-card"
+      :class="`callout-card--${falseAlarmTone}`"
+    >
+      <div v-if="analysis.suspectedFalseAlarm != null || analysis.falseAlarmBasis || analysis.uncertainty" class="callout-card__body">
+        <div class="callout-card__head">
+          <strong>{{ falseAlarmTitle }}</strong>
+        </div>
+        <p v-if="analysis.falseAlarmBasis" class="callout-card__text">{{ analysis.falseAlarmBasis }}</p>
+        <div v-if="analysis.uncertainty" class="uncertainty-box">
+          <span class="uncertainty-box__tag">待核实</span>
+          <span>{{ analysis.uncertainty }}</span>
+        </div>
+      </div>
+      <div v-if="analysis.providers?.length" class="provider-strip">
+        <span
+          v-for="p in analysis.providers"
+          :key="p.id"
+          class="provider-pill"
+          :class="p.error ? 'is-error' : p.status === 'ok' ? 'is-ok' : 'is-empty'"
+        >
+          <span class="provider-pill__dot" aria-hidden="true" />
+          <span>{{ p.name }}</span>
+          <small>{{ p.error || (p.status === 'ok' ? '已采集' : '暂无证据') }}</small>
         </span>
       </div>
     </section>
@@ -591,36 +616,6 @@ function analysisKnowledgeText(item) {
           <span>{{ item }}</span>
         </li>
       </ol>
-    </section>
-
-    <!-- 误报研判、待核实与采集器状态 -->
-    <section
-      v-if="analysis.suspectedFalseAlarm != null || analysis.uncertainty || analysis.falseAlarmBasis || analysis.providers?.length"
-      class="analysis-section callout-card"
-      :class="`callout-card--${falseAlarmTone}`"
-    >
-      <div v-if="analysis.suspectedFalseAlarm != null || analysis.falseAlarmBasis || analysis.uncertainty" class="callout-card__body">
-        <div class="callout-card__head">
-          <strong>{{ falseAlarmTitle }}</strong>
-        </div>
-        <p v-if="analysis.falseAlarmBasis" class="callout-card__text">{{ analysis.falseAlarmBasis }}</p>
-        <div v-if="analysis.uncertainty" class="uncertainty-box">
-          <span class="uncertainty-box__tag">待核实</span>
-          <span>{{ analysis.uncertainty }}</span>
-        </div>
-      </div>
-      <div v-if="analysis.providers?.length" class="provider-strip">
-        <span
-          v-for="p in analysis.providers"
-          :key="p.id"
-          class="provider-pill"
-          :class="p.error ? 'is-error' : p.status === 'ok' ? 'is-ok' : 'is-empty'"
-        >
-          <span class="provider-pill__dot" aria-hidden="true" />
-          <span>{{ p.name }}</span>
-          <small>{{ p.error || (p.status === 'ok' ? '已采集' : '暂无证据') }}</small>
-        </span>
-      </div>
     </section>
 
     <!-- 建议处置 -->
