@@ -68,6 +68,8 @@ type meteredModel struct {
 	reserve  int
 }
 
+var errModelCallBudget = errors.New("模型调用次数已达本次任务上限")
+
 func (m meteredModel) start(ctx context.Context) error {
 	o := m.observer
 	if err := o.authorize(ctx); err != nil {
@@ -76,7 +78,7 @@ func (m meteredModel) start(ctx context.Context) error {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	if o.calls >= o.maxCalls-m.reserve {
-		return errors.New("模型调用次数已达本次任务上限")
+		return errModelCallBudget
 	}
 	o.calls++
 	return nil
@@ -217,11 +219,17 @@ func (t observedTool) InvokableRun(ctx context.Context, args string, opts ...too
 	}
 	result, err := t.InvokableTool.InvokableRun(ctx, args, opts...)
 	success := err == nil
+	var expertPublicErr string
 	// Optional experts may fail without turning a read-only investigation into
 	// a failed root run. Preserve the failed tool event and never send raw errors.
-	if t.expert && err != nil && ctx.Err() == nil {
-		result = "该专家未能完成分析，请仅依据已有证据回答并说明局限。"
-		err = nil
+	if t.expert && err != nil {
+		logReason, publicErr, modelHint := expertFailureInfo(err)
+		expertPublicErr = publicErr
+		slog.WarnContext(ctx, "AI expert failed", "runId", o.runID, "role", t.name, "reason", logReason, "durationMs", time.Since(start).Milliseconds(), "error", err)
+		if ctx.Err() == nil {
+			result = modelHint
+			err = nil
+		}
 	}
 	data = map[string]any{"durationMs": time.Since(start).Milliseconds()}
 	if t.expert {
@@ -248,27 +256,59 @@ func (t observedTool) InvokableRun(ctx context.Context, args string, opts ...too
 		}
 	}
 	if !success {
-		data["error"] = "工具执行失败"
+		if expertPublicErr != "" {
+			data["error"] = expertPublicErr
+		} else {
+			data["error"] = "工具执行失败"
+		}
 	} else if !t.expert && !draft {
 		data["outputSummary"] = summarizeText(result, 200)
+		var historyEvidence string
+		var hasChart bool
 		if t.name == aitools.ToolQueryPropertyHistory {
-			if chart := buildPropertyHistoryChart(args, result); chart != nil {
+			if chart, compact := buildPropertyHistoryChartAndEvidence(args, result); chart != nil {
 				data["chart"] = chart
+				historyEvidence = compact
+				hasChart = true
 			}
 		}
 		if o.evidence != nil && len(result) > 2 {
-			stored := result
-			if len(stored) > 12<<10 {
-				stored = model.TruncateRunes(stored, 4000) + "\n...(已截断，仅保留前段样本)"
+			stored := historyEvidence
+			if stored == "" {
+				stored = result
+				if len(stored) > 12<<10 {
+					stored = model.TruncateRunes(stored, 4000) + "\n...(已截断，仅保留前段样本)"
+				}
 			}
 			o.mu.Lock()
 			o.evidence[id] = stored
 			o.mu.Unlock()
-			result = "本次可委派的证据编号 " + id + "\n" + result
+			prefix := "本次可委派的证据编号 " + id + "\n"
+			if hasChart {
+				prefix += "界面已在回答区自动绘制该属性的趋势曲线图，请直接结合趋势数据进行分析。\n"
+			}
+			result = prefix + result
+		} else if hasChart && o.workflowID == "ops-assistant" {
+			result = "界面已在回答区自动绘制该属性的趋势曲线图，请直接结合趋势数据进行分析。\n" + result
 		}
 	}
 	o.send(ports.AIWorkflowEvent{Type: "tool.completed", Tool: t.name, CallID: id, Success: &success, Data: data})
 	return result, err
+}
+
+func expertFailureInfo(err error) (logReason, publicError, modelHint string) {
+	switch {
+	case errors.Is(err, errMissingEvidenceRef):
+		return "missing_evidence_ref", "未传入本轮有效的查询证据编号", "缺少本轮有效的只读查询证据编号。请先调用只读查询工具，再将返回的 call_N 编号传入 request，或仅依据已有证据回答并说明局限。"
+	case errors.Is(err, errEmptyExpertOutput):
+		return "empty_output", "专家未返回有效分析内容", "该专家未返回有效分析内容，请仅依据已有证据回答并说明局限。"
+	case errors.Is(err, errModelCallBudget):
+		return "call_budget_exceeded", "本轮模型调用次数已达上限", "本轮模型调用次数已达上限，请仅依据已有证据直接回答并说明局限。"
+	case errors.Is(err, context.DeadlineExceeded):
+		return "timeout", "专家分析超时", "该专家分析超时，请仅依据已有证据回答并说明局限。"
+	default:
+		return "model_error", "工具执行失败", "该专家未能完成分析，请仅依据已有证据回答并说明局限。"
+	}
 }
 
 func (o *runObserver) sendTextDelta(text string) {
@@ -305,7 +345,7 @@ type chartPoint struct {
 	val float64
 }
 
-func buildPropertyHistoryChart(args, result string) map[string]any {
+func buildPropertyHistoryChartAndEvidence(args, result string) (map[string]any, string) {
 	var in struct {
 		DeviceID     string `json:"deviceId"`
 		PropertyCode string `json:"propertyCode"`
@@ -316,7 +356,7 @@ func buildPropertyHistoryChart(args, result string) map[string]any {
 		Value     any   `json:"value"`
 	}
 	if err := json.Unmarshal([]byte(result), &rows); err != nil || len(rows) < 2 {
-		return nil
+		return nil, ""
 	}
 	pts := make([]chartPoint, 0, len(rows))
 	for _, row := range rows {
@@ -330,7 +370,7 @@ func buildPropertyHistoryChart(args, result string) map[string]any {
 		pts = append(pts, chartPoint{ts: row.Timestamp, val: v})
 	}
 	if len(pts) < 2 {
-		return nil
+		return nil, ""
 	}
 	sort.Slice(pts, func(i, j int) bool { return pts[i].ts < pts[j].ts })
 	minIdx, maxIdx := 0, 0
@@ -347,16 +387,45 @@ func buildPropertyHistoryChart(args, result string) map[string]any {
 	for i, p := range sampled {
 		wire[i] = [2]any{p.ts, math.Round(p.val*1000) / 1000}
 	}
-	return map[string]any{
+	minVal := math.Round(pts[minIdx].val*1000) / 1000
+	maxVal := math.Round(pts[maxIdx].val*1000) / 1000
+	firstVal := math.Round(pts[0].val*1000) / 1000
+	latestVal := math.Round(pts[len(pts)-1].val*1000) / 1000
+	chart := map[string]any{
 		"deviceId": in.DeviceID,
 		"property": in.PropertyCode,
 		"count":    len(pts),
-		"min":      math.Round(pts[minIdx].val*1000) / 1000,
-		"max":      math.Round(pts[maxIdx].val*1000) / 1000,
-		"first":    math.Round(pts[0].val*1000) / 1000,
-		"latest":   math.Round(pts[len(pts)-1].val*1000) / 1000,
+		"min":      minVal,
+		"max":      maxVal,
+		"first":    firstVal,
+		"latest":   latestVal,
 		"points":   wire,
 	}
+
+	// Build compact, chronologically ordered evidence for trend_expert so the
+	// expert gets deterministic summary stats and readable timestamps rather
+	// than 12KB of raw millisecond JSON.
+	evPoints := downsampleChartPoints(pts, 40, minIdx, maxIdx)
+	evSamples := make([][2]any, len(evPoints))
+	for i, p := range evPoints {
+		evSamples[i] = [2]any{time.UnixMilli(p.ts).Format("2006-01-02 15:04:05"), math.Round(p.val*1000) / 1000}
+	}
+	evJSON, _ := json.Marshal(map[string]any{
+		"deviceId":  in.DeviceID,
+		"property":  in.PropertyCode,
+		"count":     len(pts),
+		"startTime": time.UnixMilli(pts[0].ts).Format("2006-01-02 15:04:05"),
+		"endTime":   time.UnixMilli(pts[len(pts)-1].ts).Format("2006-01-02 15:04:05"),
+		"first":     firstVal,
+		"latest":    latestVal,
+		"delta":     math.Round((latestVal-firstVal)*1000) / 1000,
+		"min":       minVal,
+		"minTime":   time.UnixMilli(pts[minIdx].ts).Format("2006-01-02 15:04:05"),
+		"max":       maxVal,
+		"maxTime":   time.UnixMilli(pts[maxIdx].ts).Format("2006-01-02 15:04:05"),
+		"samples":   evSamples,
+	})
+	return chart, string(evJSON)
 }
 
 func downsampleChartPoints(pts []chartPoint, maxPoints, minIdx, maxIdx int) []chartPoint {

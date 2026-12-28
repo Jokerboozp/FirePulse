@@ -4,6 +4,7 @@ import { formatTime } from '../../api'
 import { formatRuleAction } from '../../labels'
 import { ruleDraftView } from '../../ruleDraftStatus'
 import MarkdownContent from '../MarkdownContent.vue'
+import PropertyTrendChart from '../PropertyTrendChart.vue'
 import ToolCallCard from '../ToolCallCard.vue'
 
 // 对话中的一条消息：正文、工具调用、规则草稿、错误与运行信息。
@@ -16,6 +17,11 @@ const props = defineProps({
 const emit = defineEmits(['retry', 'copy', 'trace', 'edit-rule-draft'])
 
 const draft = computed(() => ruleDraftView(props.message))
+const charts = computed(() =>
+  (props.message.tools || [])
+    .filter(tool => tool?.chart && Array.isArray(tool.chart.points) && tool.chart.points.length >= 2)
+    .map((tool, index) => ({ key: tool.id || tool.toolCallId || `chart_${index}`, chart: tool.chart }))
+)
 const canRegenerate = computed(
   () => props.last && props.message.role === 'assistant' && props.message.prompt && ['succeeded', 'canceled'].includes(props.message.status)
 )
@@ -36,7 +42,10 @@ const tokens = computed(() => {
         <MarkdownContent v-if="message.text && message.role === 'assistant' && message.status !== 'streaming'" :source="message.text" />
         <p v-else-if="message.text">{{ message.text }}</p>
         <div v-else-if="message.status === 'streaming'" class="typing"><i /><i /><i /><span>正在生成回答</span></div>
-        <ToolCallCard v-for="tool in message.tools" :key="tool.id || tool.toolCallId" :tool="tool" />
+        <div v-if="message.role === 'assistant' && charts.length" class="message-charts">
+          <PropertyTrendChart v-for="item in charts" :key="item.key" :chart="item.chart" />
+        </div>
+        <ToolCallCard v-for="tool in message.tools" :key="tool.id || tool.toolCallId" :tool="tool" :show-chart="false" />
         <div v-if="message.ruleDraft" class="rule-draft-card">
           <div>
             <strong>{{ message.ruleDraft.name || '自动化规则草稿' }}</strong
@@ -176,6 +185,12 @@ const tokens = computed(() => {
 .chat-message p {
   margin: 0;
   white-space: pre-wrap;
+}
+.message-charts {
+  min-width: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 6px;
 }
 .typing {
   min-width: 150px;

@@ -736,4 +736,65 @@ func TestADKReviewFallbackAndSceneToggle(t *testing.T) {
 			t.Fatalf("hasChart=%v expertFailed=%v res=%+v err=%v", hasChart, expertFailed, res, err)
 		}
 	})
+
+	t.Run("trend-expert-resolves-wrapped-ref-uses-compact-history-and-non-streaming", func(t *testing.T) {
+		var expertPrompt string
+		var expertStreamed bool
+		cm := &stubChatModel{}
+		cm.generateFn = func(_ context.Context, call int, in []*schema.Message) (*schema.Message, error) {
+			if len(in) >= 2 {
+				expertPrompt = in[len(in)-1].Content
+			}
+			return schema.AssistantMessage("电量从 92 降至 81.5，呈持续下降趋势，建议核查电池健康状态。", nil), nil
+		}
+		cm.streamFn = func(_ context.Context, call int, _ []*schema.Message) (*schema.StreamReader[*schema.Message], error) {
+			switch call {
+			case 1:
+				return schema.StreamReaderFromArray([]*schema.Message{
+					schema.AssistantMessage("", []schema.ToolCall{{ID: "h1", Type: "function", Function: schema.FunctionCall{Name: "query_property_history", Arguments: `{"deviceId":"sim-1432","propertyCode":"battery"}`}}}),
+				}), nil
+			case 2:
+				return schema.StreamReaderFromArray([]*schema.Message{
+					schema.AssistantMessage("", []schema.ToolCall{{ID: "e1", Type: "function", Function: schema.FunctionCall{Name: "trend_expert", Arguments: `{"request":"证据编号 call_1（sim-1432 battery）"}`}}}),
+				}), nil
+			case 3:
+				// If trend_expert used streaming instead of Generate, this branch is hit.
+				expertStreamed = true
+				return schema.StreamReaderFromArray([]*schema.Message{schema.AssistantMessage("streamed", nil)}), nil
+			default:
+				return schema.StreamReaderFromArray([]*schema.Message{schema.AssistantMessage("已结合设备趋势分析完成复核。", nil)}), nil
+			}
+		}
+		rt, _, repo, tokens := newTestSetup(t, cm, "ops-chat")
+		ctx := context.Background()
+		for i := 0; i < 6; i++ {
+			_ = repo.SaveStandardMessage(ctx, model.StandardMessage{
+				MessageID:  "bat-" + string(rune('a'+i)),
+				TenantID:   "t1",
+				DeviceID:   "sim-1432",
+				Timestamp:  1700000000000 + int64(i)*3600000,
+				Properties: map[string]any{"battery": 92.0 - float64(i)*2.1},
+			})
+		}
+		scopes := []string{auth.ScopeQueryPropertyHistory}
+		token, err := tokens.IssueChatRunToken("t1", ports.AIRunIdentity{Username: "admin", TenantID: "t1", Scopes: scopes}, "trend-ok", scopes, nil, time.Minute)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var expertSucceeded bool
+		res, err := rt.StreamChat(ctx, ports.AIWorkflowRequest{
+			TenantID: "t1", Actor: "admin", RunID: "trend-ok", WorkflowID: "ops-assistant", Question: "用 trend_expert 复核 sim-1432 的 battery 电量曲线", MCPToken: token,
+		}, func(e ports.AIWorkflowEvent) error {
+			if e.Type == "tool.completed" && e.Tool == "trend_expert" && e.Success != nil && *e.Success {
+				expertSucceeded = true
+			}
+			return nil
+		})
+		if err != nil || !expertSucceeded || expertStreamed {
+			t.Fatalf("expertSucceeded=%v expertStreamed=%v res=%+v err=%v", expertSucceeded, expertStreamed, res, err)
+		}
+		if !strings.Contains(expertPrompt, `"property":"battery"`) || !strings.Contains(expertPrompt, `"samples"`) || strings.Contains(expertPrompt, "证据编号") {
+			t.Fatalf("expected compact structured history evidence without model text, got: %s", expertPrompt)
+		}
+	})
 }

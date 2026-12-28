@@ -155,7 +155,10 @@ func (r *Runtime) runChatAgent(ctx context.Context, req ports.AIWorkflowRequest,
 			return "", err
 		}
 		tools = append(tools, delegates...)
-		manifest.Persona += "\n简单查询直接回答。复杂任务可将本轮查询返回的证据编号交给 history_expert 或 trend_expert。禁止传入设备 ID、历史对话或自由文本。不得将未经核实的重复告警称为误报。"
+		if o.maxCalls < 8 {
+			o.maxCalls = 8
+		}
+		manifest.Persona += "\n简单查询直接回答。需要调用 history_expert 或 trend_expert 复核时，必须先完成只读查询并获取返回的证据编号（如 call_1），再在下一轮仅将该编号作为 request 传入（切勿与只读查询同一轮并行调用，也禁止传入设备 ID、历史对话或自由文本）。不得将未经核实的重复告警称为误报。"
 	}
 	reserve := 0
 	emit := o.sendTextDelta
