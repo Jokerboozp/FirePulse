@@ -172,6 +172,7 @@ function onChartMove(event) {
 <style scoped>
 .trend-chart {
   min-width: 0;
+  white-space: normal;
   margin: 12px 0 4px;
   padding: 12px 14px;
   background: var(--surface-inset);

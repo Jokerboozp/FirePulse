@@ -4,15 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"iot-platform/internal/adapters/ai/endpoint"
-
 	"strings"
-
 	"time"
 
-	"github.com/cloudwego/eino-ext/components/model/openai"
 	einomodel "github.com/cloudwego/eino/components/model"
 
+	"iot-platform/internal/adapters/ai/endpoint"
 	"iot-platform/internal/ports"
 )
 
@@ -51,52 +48,36 @@ func ValidateProviderConfig(cfg ports.AIPluginConfig, localAIHosts string) (port
 
 // DefaultModelFactory builds an Eino ChatModel backed by eino-ext openai
 // (which natively supports both DeepSeek and OpenAI-compatible endpoints),
-// mounting the netguard HTTP client.
+// sharing the bounded netguard HTTP client with model management.
 func DefaultModelFactory(ctx context.Context, cfg ports.AIPluginConfig, maxTokens int, jsonObject bool) (einomodel.ToolCallingChatModel, error) {
 	provider := strings.ToLower(strings.TrimSpace(cfg.Provider))
 	if provider == "" {
 		provider = "deepseek"
 	}
+	if provider != "deepseek" && provider != "openai-compatible" {
+		return nil, fmt.Errorf("unsupported AI provider %q", provider)
+	}
 	baseURL := strings.TrimRight(strings.TrimSpace(cfg.BaseURL), "/")
 	if baseURL == "" && provider == "deepseek" {
 		baseURL = "https://api.deepseek.com"
 	}
-	u, err := endpoint.ProviderURL(baseURL, endpoint.LocalHosts())
-	if err != nil {
-		return nil, err
+	apiKey := strings.TrimSpace(cfg.APIKey)
+	if provider == "deepseek" && apiKey == "" {
+		return nil, errors.New("DeepSeek API Key 尚未配置，请先在模型管理中设置")
 	}
-	httpClient := endpoint.Client(u, 5*time.Minute)
 	if maxTokens <= 0 {
 		maxTokens = cfg.MaxTokens
 	}
 	if maxTokens <= 0 {
 		maxTokens = 4096
 	}
-	switch provider {
-	case "deepseek", "openai-compatible":
-		apiKey := strings.TrimSpace(cfg.APIKey)
-		if provider == "deepseek" && apiKey == "" {
-			return nil, errors.New("DeepSeek API Key 尚未配置，请先在模型管理中设置")
-		}
-		if apiKey == "" {
-			// Local OpenAI-compatible gateways (vLLM/Ollama) accept a placeholder key.
-			apiKey = "not-required"
-		}
-		mt := maxTokens
-		oaiCfg := &openai.ChatModelConfig{
-			APIKey:     apiKey,
-			BaseURL:    baseURL,
-			Model:      strings.TrimSpace(cfg.Model),
-			MaxTokens:  &mt,
-			HTTPClient: httpClient,
-		}
-		if jsonObject {
-			oaiCfg.ResponseFormat = &openai.ChatCompletionResponseFormat{
-				Type: openai.ChatCompletionResponseFormatTypeJSONObject,
-			}
-		}
-		return openai.NewChatModel(ctx, oaiCfg)
-	default:
-		return nil, fmt.Errorf("unsupported AI provider %q", provider)
-	}
+	cm, _, err := endpoint.NewOpenAIChatModel(ctx, endpoint.OpenAIChatOptions{
+		BaseURL:    baseURL,
+		Model:      cfg.Model,
+		APIKey:     apiKey,
+		MaxTokens:  maxTokens,
+		JSONObject: jsonObject,
+		Timeout:    5 * time.Minute,
+	})
+	return cm, err
 }

@@ -4,7 +4,7 @@
 
 ## 1. 架构决策
 
-保留 Eino、Go 单进程、PostgreSQL 和现有五个内置智能体 ID。将 [ReAct 执行入口](../internal/adapters/ai/eino/react_runner.go) 迁到 `adk.ChatModelAgent` 和 `adk.Runner`。一个用户请求或后台任务只有一个根运行，内部专家按需创建，不能被用户、开放 API 或动态智能体配置直接点名调用。
+保留 Eino、Go 单进程、PostgreSQL 和现有五个内置智能体 ID。将 [ADK 执行入口](../internal/adapters/ai/eino/agent_runner.go) 迁到 `adk.ChatModelAgent` 和 `adk.Runner`。一个用户请求或后台任务只有一个根运行，内部专家按需创建，不能被用户、开放 API 或动态智能体配置直接点名调用。
 
 | 任务 | 执行方式 | 选择依据 |
 |---|---|---|

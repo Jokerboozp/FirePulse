@@ -100,16 +100,7 @@ func (s *Server) conversationRuns(ctx context.Context, c auth.Claims, workflowID
 		}
 		return []model.AIRunRecord{}
 	}
-	out := make([]model.AIRunRecord, 0, len(items))
-	for _, item := range items {
-		if item.TenantID != c.TenantID || item.Actor != c.Username {
-			continue
-		}
-		if _, ok := seen[item.RunID]; ok {
-			out = append(out, item)
-		}
-	}
-	return out
+	return items
 }
 
 func (s *Server) deleteAIConversation(w http.ResponseWriter, r *http.Request) {
