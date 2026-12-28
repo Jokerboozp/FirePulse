@@ -256,7 +256,17 @@ type AIImageInput struct {
 	Base64Data   string `json:"-"`
 }
 
+// AIReview contains only evidence retained in the root prompt. The two
+// partitions are constructed by the business service, never by an API caller.
+type AIReview struct {
+	Evidence    [2]map[string]any
+	AllowedKeys map[string]bool
+}
+
 type AIWorkflowRequest struct {
+	Review      *AIReview                   `json:"-"`
+	CheckAccess func(context.Context) error `json:"-"`
+
 	TenantID       string         `json:"tenantId,omitempty"`
 	Actor          string         `json:"actor,omitempty"`
 	RunID          string         `json:"runId"`
@@ -301,6 +311,7 @@ type AIWorkflowEvent struct {
 }
 
 type AIWorkflowResult struct {
+	ReviewMode string `json:"-"`
 	RunID      string `json:"runId"`
 	WorkflowID string `json:"workflowId,omitempty"`
 	Model      string `json:"model,omitempty"`

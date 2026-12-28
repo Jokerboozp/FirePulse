@@ -79,6 +79,7 @@ type Config struct {
 	AIBaseURL            string
 	AIModel              string
 	AIAPIKey             string
+	AIMultiAgentScenes   string
 	AIChatTimeout        time.Duration
 	AIBusinessTimeout    time.Duration
 	// AIDailyTokenBudget caps input+output tokens per tenant per day (0: unlimited).
@@ -172,6 +173,7 @@ func load() Config {
 		AIBaseURL:                   strings.TrimRight(os.Getenv("IOT_AI_BASE_URL"), "/"),
 		AIModel:                     strings.TrimSpace(os.Getenv("IOT_AI_MODEL")),
 		AIAPIKey:                    aiAPIKey,
+		AIMultiAgentScenes:          strings.TrimSpace(os.Getenv("IOT_AI_MULTI_AGENT_SCENES")),
 		AIChatTimeout:               duration("IOT_AI_CHAT_TIMEOUT", 90*time.Second),
 		AIBusinessTimeout:           duration("IOT_AI_BUSINESS_TIMEOUT", 4*time.Minute),
 		AIDailyTokenBudget:          int64ValueOrZero("IOT_AI_DAILY_TOKEN_BUDGET", 0),
@@ -203,6 +205,13 @@ func load() Config {
 }
 
 func (c Config) Validate() error {
+	for _, scene := range strings.Split(c.AIMultiAgentScenes, ",") {
+		switch strings.TrimSpace(scene) {
+		case "", "alarm-manual", "inspection", "ops-chat":
+		default:
+			return fmt.Errorf("unknown IOT_AI_MULTI_AGENT_SCENES value %q", scene)
+		}
+	}
 	if c.loadErr != nil {
 		return c.loadErr
 	}

@@ -117,6 +117,9 @@ func (s *Server) runAIAnalysisJob(job model.AlarmAnalysisJob, identity ports.AIR
 		"正在准备告警上下文",
 		"正在调用 AI 模型",
 		func(ctx context.Context) (model.AIAnalysis, error) {
+			if key == "" {
+				ctx = aiworkflow.WithManualReview(ctx)
+			}
 			return s.ai.AnalyzeAlarm(ctx, job.TenantID, job.AlarmID, job.KnowledgeScope != model.AIAnalysisScopeNone)
 		},
 		func(stage, message string, progress int, remainingMs, updatedAt int64) bool {

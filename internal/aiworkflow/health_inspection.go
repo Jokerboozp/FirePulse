@@ -445,12 +445,12 @@ func (e *Service) markRepeatedFindings(ctx context.Context, tenantID string, sco
 func (e *Service) inspectHealthAdvice(ctx context.Context, tenantID string, report model.DeviceHealthReport) (model.DeviceHealthReport, error) {
 	now, counts, items := report.GeneratedAt, report.Counts, report.Items
 	if e.AIWorkflowsReady() {
-		prompt := buildInspectionPrompt(now, report)
+		prompt, review := buildInspectionPrompt(now, report)
 		tools := []string{"query_knowledge_base"}
 		if report.Scope.SiteID == "" && report.Scope.BuildingID == "" && report.Scope.DeviceCategory == "" && len(report.Scope.Checkers) == 0 {
 			tools = append(tools, "query_system_overview", "query_device_latest", "query_alarm_list", "query_property_history")
 		}
-		result, adviceErr := e.runBusinessWorkflow(ctx, tenantID, WorkflowHealthInspection, aiprompt.HealthInspectionVersion, prompt, inspectionRetrievalQuery(items), tools, 4096)
+		result, adviceErr := e.runBusinessWorkflow(ctx, tenantID, WorkflowHealthInspection, aiprompt.HealthInspectionVersion, prompt, inspectionRetrievalQuery(items), tools, 4096, review)
 		if adviceErr != nil {
 			slog.WarnContext(ctx, "health inspection AI advice failed", "tenantId", tenantID, "error", adviceErr)
 			report.Warnings = append(report.Warnings, "AI 巡检建议生成失败："+ports.PublicAIError(adviceErr))
@@ -646,7 +646,7 @@ func inspectionPromptSnapshotWithLimit(now int64, counts map[string]int, items [
 // buildInspectionPrompt fits the health snapshot within the AI input budget
 // (leaving room for retrieved knowledge evidence) by shrinking the detailed
 // device list while preserving full-fleet aggregate counts.
-func buildInspectionPrompt(now int64, report model.DeviceHealthReport) string {
+func buildInspectionPrompt(now int64, report model.DeviceHealthReport) (string, *ports.AIReview) {
 	const maxPromptBytes = 22 << 10
 	const maxPromptUnits = 15000
 	for limit := inspectionPromptLimit; ; {
@@ -655,7 +655,7 @@ func buildInspectionPrompt(now int64, report model.DeviceHealthReport) string {
 		payload, _ := json.Marshal(summary)
 		prompt := aiprompt.HealthInspection(payload)
 		if limit == 0 || core.WithinAIInputBudget(prompt, maxPromptBytes, maxPromptUnits) {
-			return prompt
+			return prompt, inspectionReview(summary)
 		}
 		next := limit / 2
 		limit = next

@@ -2,6 +2,7 @@ package einoruntime_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"strings"
 	"sync"
@@ -70,7 +71,7 @@ func (m *stubChatModel) WithTools(_ []*schema.ToolInfo) (einomodel.ToolCallingCh
 	return m, nil
 }
 
-func newTestSetup(t *testing.T, cm *stubChatModel) (*einoruntime.Runtime, *core.Engine, *memory.Repository, *auth.Manager) {
+func newTestSetup(t *testing.T, cm *stubChatModel, scenes ...string) (*einoruntime.Runtime, *core.Engine, *memory.Repository, *auth.Manager) {
 	t.Helper()
 	repo := memory.NewRepository()
 	archive, err := local.NewArchive(t.TempDir())
@@ -79,7 +80,7 @@ func newTestSetup(t *testing.T, cm *stubChatModel) (*einoruntime.Runtime, *core.
 	}
 	engine := core.New(devicescope.Wrap(repo), archive, local.NewBus(), local.NewDiscardRealtime(), parser.NewRegistry(), nil)
 	tokens := auth.New("test-secret-for-eino-runtime-unit-tests-123456")
-	rt, err := einoruntime.New(einoruntime.Options{
+	rt, err := einoruntime.New(einoruntime.Options{MultiAgentScenes: strings.Join(scenes, ","),
 		Engine:            engine,
 		ManifestStore:     repo,
 		ConversationStore: repo,
@@ -190,7 +191,7 @@ func TestStructuredGraphRetriesValidationOnce(t *testing.T) {
 	}
 }
 
-func TestReActConversationHistoryAndStopRun(t *testing.T) {
+func TestADKConversationHistoryAndStopRun(t *testing.T) {
 	started := make(chan struct{}, 1)
 	cm := &stubChatModel{
 		streamFn: func(ctx context.Context, _ int, _ []*schema.Message) (*schema.StreamReader[*schema.Message], error) {
@@ -394,4 +395,244 @@ func TestAlarmHandlerRetriesStructuredJSONValidation(t *testing.T) {
 	if cm.calls != 2 {
 		t.Fatalf("expected 2 model calls (1 stream + 1 JSON repair), got %d", cm.calls)
 	}
+}
+
+func TestADKReviewIsolationAndReferenceRepair(t *testing.T) {
+	for _, workflow := range []string{model.AlarmAnalysisWorkflowID, "device-health-inspector"} {
+		t.Run(workflow, func(t *testing.T) {
+			started := make(chan struct{}, 2)
+			ready := make(chan struct{})
+			ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+			defer cancel()
+			go func() {
+				for range 2 {
+					select {
+					case <-started:
+					case <-ctx.Done():
+						return
+					}
+				}
+				close(ready)
+			}()
+			valid := `{"summary":"复核","riskLevel":"HIGH","causes":[{"reason":"变化","evidenceKeys":["signal"]}]}`
+			response := func(text string) *schema.Message {
+				return &schema.Message{Role: schema.Assistant, Content: text, ResponseMeta: &schema.ResponseMeta{Usage: &schema.TokenUsage{PromptTokens: 5, CompletionTokens: 2}}}
+			}
+			cm := &stubChatModel{
+				generateFn: func(ctx context.Context, call int, in []*schema.Message) (*schema.Message, error) {
+					if call == 4 {
+						return response(valid), nil
+					}
+					started <- struct{}{}
+					select {
+					case <-ready:
+					case <-ctx.Done():
+						return nil, ctx.Err()
+					}
+					if len(in) != 2 || strings.Contains(in[1].Content, "root-only") {
+						t.Errorf("unfiltered expert input: %v", in)
+					}
+					if strings.Contains(in[1].Content, "signal") {
+						if strings.Contains(in[1].Content, "nearby") {
+							t.Error("sibling data leaked")
+						}
+						return response(`{"reason":"observed","support":["signal"]}`), nil
+					}
+					return response(`{"reason":"forged","support":["not-visible"]}`), nil
+				},
+				streamFn: func(_ context.Context, call int, in []*schema.Message) (*schema.StreamReader[*schema.Message], error) {
+					prompt := in[len(in)-1].Content
+					if call != 3 || !strings.Contains(prompt, "observed") || strings.Contains(prompt, "forged") {
+						t.Errorf("invalid aggregation %d %s", call, prompt)
+					}
+					m := response(strings.Replace(valid, "signal", "unknown", 1))
+					return schema.StreamReaderFromArray([]*schema.Message{m, response("")}), nil
+				},
+			}
+			rt, _, _, _ := newTestSetup(t, cm, "alarm-manual,inspection")
+			req := ports.AIWorkflowRequest{RunID: "review", WorkflowID: workflow, TenantID: "t1", Question: "root-only", OneShot: true, Review: &ports.AIReview{Evidence: [2]map[string]any{{"signal": 1}, {"nearby": 2}}, AllowedKeys: map[string]bool{"signal": true}}}
+			var text strings.Builder
+			res, err := rt.StreamChat(ctx, req, func(e ports.AIWorkflowEvent) error { text.WriteString(e.Delta); return nil })
+			want := 3
+			if workflow == model.AlarmAnalysisWorkflowID {
+				want = 4
+				if text.String() != valid {
+					t.Errorf("unvalidated answer emitted %q", text.String())
+				}
+			}
+			if err != nil || res.ReviewMode != "partial" || cm.calls != want || !res.UsageReported || res.Usage.InputTokens != int64(5*want) {
+				t.Fatalf("review calls %d result %+v err %v", cm.calls, res, err)
+			}
+		})
+	}
+}
+
+func TestADKDelegationFiltersHistoryAndToolEvents(t *testing.T) {
+	cm := &stubChatModel{}
+	reply := func(call int, in []*schema.Message) *schema.Message {
+		switch call {
+		case 1, 2:
+			name, args := "query_system_overview", "{}"
+			if call == 2 {
+				name, args = "trend_expert", `{"request":"call_1"}`
+			}
+			return schema.AssistantMessage("", []schema.ToolCall{{ID: name, Type: "function", Function: schema.FunctionCall{Name: name, Arguments: args}}})
+		case 3:
+			if len(in) != 2 || strings.Contains(in[1].Content, "root-only") || !strings.Contains(in[1].Content, "device") {
+				t.Errorf("expert scope %v", in)
+			}
+			return schema.AssistantMessage("private-hypothesis", nil)
+		case 4:
+			if !strings.Contains(in[len(in)-1].Content, "private-hypothesis") {
+				t.Errorf("missing expert result %v", in)
+			}
+		}
+		return schema.AssistantMessage("final", nil)
+	}
+	cm.generateFn = func(_ context.Context, n int, in []*schema.Message) (*schema.Message, error) {
+		return reply(n, in), nil
+	}
+	cm.streamFn = func(_ context.Context, n int, in []*schema.Message) (*schema.StreamReader[*schema.Message], error) {
+		return schema.StreamReaderFromArray([]*schema.Message{reply(n, in)}), nil
+	}
+	rt, _, _, tokens := newTestSetup(t, cm, "ops-chat")
+	scopes := []string{auth.ScopeQuerySystemOverview}
+	token, err := tokens.IssueChatRunToken("t1", ports.AIRunIdentity{Username: "admin", TenantID: "t1", Scopes: scopes}, "ops", scopes, nil, time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := ports.AIWorkflowRequest{TenantID: "t1", Actor: "admin", RunID: "ops", WorkflowID: "ops-assistant", Question: "root-only", MCPToken: token}
+	var events []ports.AIWorkflowEvent
+	res, err := rt.StreamChat(context.Background(), req, func(e ports.AIWorkflowEvent) error { events = append(events, e); return nil })
+	b, _ := json.Marshal(events)
+	if err != nil || cm.calls != 4 || res.Answer != "final" || res.ToolCalls != 2 || strings.Contains(string(b), "private-hypothesis") {
+		t.Fatalf("unexpected delegation %v %+v %s", err, res, b)
+	}
+}
+
+func TestADKStopsOnRevocationOrBrokenStream(t *testing.T) {
+	for _, broken := range []bool{false, true} {
+		cm := &stubChatModel{}
+		rt, _, _, _ := newTestSetup(t, cm)
+		denied := errors.New("revoked")
+		req := ports.AIWorkflowRequest{TenantID: "t1", RunID: "cancel", WorkflowID: "ops-assistant", Question: "test", CheckAccess: func(context.Context) error {
+			if broken {
+				return nil
+			}
+			return denied
+		}}
+		terminals := 0
+		_, err := rt.StreamChat(context.Background(), req, func(e ports.AIWorkflowEvent) error {
+			if e.Type == "run.completed" || e.Type == "run.failed" {
+				terminals++
+			}
+			if broken && e.Type == "text.delta" {
+				return denied
+			}
+			return nil
+		})
+		if !errors.Is(err, denied) || (!broken && (cm.calls != 0 || terminals != 1)) || (broken && (cm.calls != 1 || terminals != 0)) {
+			t.Fatalf("broken=%v calls=%d terminals=%d err=%v", broken, cm.calls, terminals, err)
+		}
+	}
+}
+
+func TestADKRepeatedDraftToolCannotSaveTwice(t *testing.T) {
+	args, _ := json.Marshal(map[string]string{"inputText": "高温告警", "ruleJson": `{"name":"高温","alarmType":"HIGH_TEMPERATURE","level":"HIGH","match":"all","conditions":[{"field":"temperature","operator":"gt","value":80}]}`})
+	cm := &stubChatModel{streamFn: func(ctx context.Context, n int, _ []*schema.Message) (*schema.StreamReader[*schema.Message], error) {
+		return schema.StreamReaderFromArray([]*schema.Message{schema.AssistantMessage("", []schema.ToolCall{{ID: "draft", Type: "function", Function: schema.FunctionCall{Name: "create_rule_draft", Arguments: string(args)}}})}), nil
+	}}
+	rt, _, repo, tokens := newTestSetup(t, cm, "ops-chat")
+	scopes := []string{auth.ScopeCreateRuleDraft}
+	token, err := tokens.IssueChatRunToken("t1", ports.AIRunIdentity{TenantID: "t1", Username: "admin", Scopes: scopes}, "draft", scopes, nil, time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	actions := 0
+	_, err = rt.StreamChat(ctx, ports.AIWorkflowRequest{TenantID: "t1", Actor: "admin", WorkflowID: "ops-assistant", RunID: "draft", MCPToken: token, Question: "高温告警"}, func(e ports.AIWorkflowEvent) error {
+		if a, ok := e.Data["clientAction"].(map[string]any); ok && a["type"] == "RULE_DRAFT_READY" && a["persisted"] == true {
+			actions++
+		}
+		return nil
+	})
+	rules, readErr := repo.ListRules(ctx, "t1")
+	if err == nil || actions != 1 || readErr != nil || len(rules) != 1 || rules[0].Enabled {
+		t.Fatalf("actions=%d rules=%v read=%v repeat=%v", actions, rules, readErr, err)
+	}
+}
+
+func TestADKReviewFallbackAndSceneToggle(t *testing.T) {
+	valid := `{"summary":"复核","riskLevel":"HIGH","causes":[{"reason":"变化","evidenceKeys":["signal"]}]}`
+	t.Run("both-experts-fail-fallback", func(t *testing.T) {
+		cm := &stubChatModel{
+			generateFn: func(_ context.Context, _ int, _ []*schema.Message) (*schema.Message, error) {
+				return nil, errors.New("expert upstream error")
+			},
+			streamFn: func(_ context.Context, _ int, in []*schema.Message) (*schema.StreamReader[*schema.Message], error) {
+				if strings.Contains(in[len(in)-1].Content, "专家意见") {
+					t.Error("fallback prompt should not include expert opinions")
+				}
+				return schema.StreamReaderFromArray([]*schema.Message{schema.AssistantMessage(valid, nil)}), nil
+			},
+		}
+		rt, _, _, _ := newTestSetup(t, cm, "alarm-manual")
+		res, err := rt.StreamChat(context.Background(), ports.AIWorkflowRequest{
+			RunID: "fb", WorkflowID: model.AlarmAnalysisWorkflowID, TenantID: "t1", Question: "root", OneShot: true,
+			Review: &ports.AIReview{Evidence: [2]map[string]any{{"signal": 1}, {"nearby": 2}}, AllowedKeys: map[string]bool{"signal": true}},
+		}, nil)
+		if err != nil || res.ReviewMode != "fallback" || cm.calls != 3 {
+			t.Fatalf("fallback calls=%d mode=%q err=%v", cm.calls, res.ReviewMode, err)
+		}
+	})
+
+	t.Run("scene-toggle-off-runs-single-agent", func(t *testing.T) {
+		cm := &stubChatModel{
+			streamFn: func(_ context.Context, _ int, _ []*schema.Message) (*schema.StreamReader[*schema.Message], error) {
+				return schema.StreamReaderFromArray([]*schema.Message{schema.AssistantMessage(valid, nil)}), nil
+			},
+		}
+		rt, _, _, _ := newTestSetup(t, cm) // empty scenes = rollback to single-agent ADK
+		res, err := rt.StreamChat(context.Background(), ports.AIWorkflowRequest{
+			RunID: "single", WorkflowID: model.AlarmAnalysisWorkflowID, TenantID: "t1", Question: "root", OneShot: true,
+			Review: &ports.AIReview{Evidence: [2]map[string]any{{"signal": 1}, {"nearby": 2}}, AllowedKeys: map[string]bool{"signal": true}},
+		}, nil)
+		if err != nil || res.ReviewMode != "single" || cm.calls != 1 {
+			t.Fatalf("single rollback calls=%d mode=%q err=%v", cm.calls, res.ReviewMode, err)
+		}
+	})
+
+	t.Run("ops-chat-expert-failure-degrades-without-raw-error", func(t *testing.T) {
+		cm := &stubChatModel{
+			streamFn: func(_ context.Context, call int, _ []*schema.Message) (*schema.StreamReader[*schema.Message], error) {
+				if call == 1 {
+					return schema.StreamReaderFromArray([]*schema.Message{
+						schema.AssistantMessage("", []schema.ToolCall{{ID: "exp", Type: "function", Function: schema.FunctionCall{Name: "history_expert", Arguments: `{"request":"forged_ref"}`}}}),
+					}), nil
+				}
+				return schema.StreamReaderFromArray([]*schema.Message{schema.AssistantMessage("仅基于已有数据说明局限", nil)}), nil
+			},
+		}
+		rt, _, _, tokens := newTestSetup(t, cm, "ops-chat")
+		scopes := []string{auth.ScopeQuerySystemOverview}
+		token, err := tokens.IssueChatRunToken("t1", ports.AIRunIdentity{Username: "admin", TenantID: "t1", Scopes: scopes}, "ops-fail", scopes, nil, time.Minute)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var failedExpert bool
+		res, err := rt.StreamChat(context.Background(), ports.AIWorkflowRequest{
+			TenantID: "t1", Actor: "admin", RunID: "ops-fail", WorkflowID: "ops-assistant", Question: "核查历史", MCPToken: token,
+		}, func(e ports.AIWorkflowEvent) error {
+			if e.Type == "tool.completed" && e.Tool == "history_expert" && e.Success != nil && !*e.Success && e.Data["agentName"] == "history_expert" {
+				if strings.Contains(e.Data["error"].(string), "forged") {
+					t.Errorf("raw error leaked: %v", e.Data)
+				}
+				failedExpert = true
+			}
+			return nil
+		})
+		if err != nil || !failedExpert || !strings.Contains(res.Answer, "局限") {
+			t.Fatalf("ops expert degrade failedExpert=%v res=%+v err=%v", failedExpert, res, err)
+		}
+	})
 }

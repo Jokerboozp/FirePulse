@@ -563,7 +563,7 @@ func (e *Service) deviceSignalsContext(ctx context.Context, tenant, device strin
 // fitPrompt renders the context with render and, while the result exceeds
 // the budget, drops whole blocks from the least important end
 // (alarmContextOrder reversed); the alarm itself is always kept.
-func (c alarmContext) fitPrompt(render func([]map[string]any) string, maxBytes, maxUnits int) string {
+func (c *alarmContext) fitPrompt(render func([]map[string]any) string, maxBytes, maxUnits int) string {
 	blocks := make(map[string]any, len(c.blocks))
 	for name, block := range c.blocks {
 		blocks[name] = block
@@ -581,5 +581,7 @@ func (c alarmContext) fitPrompt(render func([]map[string]any) string, maxBytes, 
 		}
 		prompt = render(fitted.payload())
 	}
+	c.blocks = fitted.blocks
+	c.omitted = fitted.omitted
 	return prompt
 }

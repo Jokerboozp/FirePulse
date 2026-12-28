@@ -431,3 +431,19 @@ func TestInspectionScheduleOff(t *testing.T) {
 		t.Fatal("negative schedule accepted")
 	}
 }
+
+func TestAIMultiAgentScenesValidation(t *testing.T) {
+	t.Setenv("IOT_DEV_MODE", "true")
+	t.Setenv("IOT_AI_MULTI_AGENT_SCENES", "")
+	if err := Load().Validate(); err != nil {
+		t.Fatalf("empty scenes rejected: %v", err)
+	}
+	t.Setenv("IOT_AI_MULTI_AGENT_SCENES", "alarm-manual, inspection, ops-chat")
+	if err := Load().Validate(); err != nil {
+		t.Fatalf("valid scenes rejected: %v", err)
+	}
+	t.Setenv("IOT_AI_MULTI_AGENT_SCENES", "alarm-manual,auto-alarm")
+	if Load().Validate() == nil {
+		t.Fatal("unknown scene accepted")
+	}
+}

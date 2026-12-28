@@ -142,6 +142,7 @@ func (e *Service) RunChat(ctx context.Context, req ChatRequest, emit func(ports.
 	result, err := e.engine.AIWorkflows.StreamChat(ctx, ports.AIWorkflowRequest{
 		TenantID: tenantID, Actor: identity.Username, RunID: runID, WorkflowID: workflowID,
 		ConversationID:    ChatConversationID(tenantID, identity.Username, conversationID),
+		CheckAccess:       e.accessCheck(tenantID, ""),
 		RawConversationID: strings.TrimSpace(req.ConversationID),
 		AccessVersion:     identity.AccessVersion,
 		Question:          prompt, Model: strings.TrimSpace(req.Model), MaxTokens: maxTokens, MCPToken: token,
@@ -198,12 +199,16 @@ func validConversationID(id string) bool {
 func (e *Service) prefetchChatKnowledge(ctx context.Context, tenantID, runID, workflowID, question, prompt string, binding model.WorkflowKnowledgeBinding, emit func(ports.AIWorkflowEvent) error) (string, error) {
 	callID := idgen.Prefixed("knowledge_prefetch")
 	if emit != nil {
-		_ = emit(ports.AIWorkflowEvent{Type: "tool.started", RunID: runID, WorkflowID: workflowID, Tool: "query_knowledge_base", CallID: callID, Data: map[string]any{"inputSummary": "按智能体知识策略预检知识库"}})
+		if err := emit(ports.AIWorkflowEvent{Type: "tool.started", RunID: runID, WorkflowID: workflowID, Tool: "query_knowledge_base", CallID: callID, Data: map[string]any{"inputSummary": "按智能体知识策略预检知识库"}}); err != nil {
+			return "", err
+		}
 	}
 	hits, err := SearchWorkflowKnowledge(ctx, e.engine.KB, tenantID, ports.BoundKnowledgeQuery(question), binding)
 	success := err == nil
 	if emit != nil {
-		_ = emit(ports.AIWorkflowEvent{Type: "tool.completed", RunID: runID, WorkflowID: workflowID, Tool: "query_knowledge_base", CallID: callID, Success: &success, Data: map[string]any{"outputSummary": fmt.Sprintf("召回 %d 条绑定知识", len(hits)), "sources": KnowledgeSources(hits)}})
+		if err := emit(ports.AIWorkflowEvent{Type: "tool.completed", RunID: runID, WorkflowID: workflowID, Tool: "query_knowledge_base", CallID: callID, Success: &success, Data: map[string]any{"outputSummary": fmt.Sprintf("召回 %d 条绑定知识", len(hits)), "sources": KnowledgeSources(hits)}}); err != nil {
+			return "", err
+		}
 	}
 	if err != nil {
 		return prompt, fmt.Errorf("检索智能体绑定知识失败：%w", err)

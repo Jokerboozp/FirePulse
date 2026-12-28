@@ -480,6 +480,7 @@ func (a *app) startAI() {
 		ProviderConfig:    providerConfig,
 		LocalAIHosts:      cfg.LocalAIHosts,
 		DefaultTimeout:    cfg.AIChatTimeout,
+		MultiAgentScenes:  cfg.AIMultiAgentScenes,
 	})
 	fatal(log, "initialize embedded Eino AI workflow runtime", err)
 	a.einoRuntime.StartStopListener(a.ctx)

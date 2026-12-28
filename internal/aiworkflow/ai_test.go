@@ -221,7 +221,7 @@ func TestBusinessFirstRuntimeRequestContainsScopedKnowledgeEvidence(t *testing.T
 					t.Error("knowledge must be retrieved before the first workflow request")
 				}
 			})
-			result, err := engine.runBusinessWorkflow(ctx, "t1", feature.workflow, "", "高温 核实", "高温 核实", feature.tools, 2048)
+			result, err := engine.runBusinessWorkflow(ctx, "t1", feature.workflow, "", "高温 核实", "高温 核实", feature.tools, 2048, nil)
 			if err != nil || result.Answer != "已接收知识证据" {
 				t.Fatalf("run result: %#v err=%v", result, err)
 			}
@@ -260,7 +260,7 @@ func TestAutoRetrievalLeavesSearchToTheKnowledgeTool(t *testing.T) {
 		t.Fatal(err)
 	}
 	received := installBusinessRuntime(t, engine, nil)
-	if _, err := engine.runBusinessWorkflow(ctx, "t1", WorkflowOpsReport, "", "高温 核实", "高温 核实", []string{"query_alarm_list", "query_knowledge_base"}, 2048); err != nil {
+	if _, err := engine.runBusinessWorkflow(ctx, "t1", WorkflowOpsReport, "", "高温 核实", "高温 核实", []string{"query_alarm_list", "query_knowledge_base"}, 2048, nil); err != nil {
 		t.Fatal(err)
 	}
 	request := <-received
@@ -281,7 +281,7 @@ func TestBusinessKnowledgePermissionAndRequiredEvidenceBeforeRuntime(t *testing.
 				t.Fatal(err)
 			}
 			received := installBusinessRuntime(t, engine, nil)
-			_, err := engine.runBusinessWorkflow(ctx, "t1", WorkflowOpsReport, "", "高温 核实", "高温 核实", []string{"query_alarm_list", "query_knowledge_base"}, 2048)
+			_, err := engine.runBusinessWorkflow(ctx, "t1", WorkflowOpsReport, "", "高温 核实", "高温 核实", []string{"query_alarm_list", "query_knowledge_base"}, 2048, nil)
 			if len(index.Requests()) != 0 {
 				t.Fatal("a caller without knowledge permission must not prefetch")
 			}
@@ -308,7 +308,7 @@ func TestBusinessKnowledgeEvidenceStaysInsideRuntimeInputBudget(t *testing.T) {
 	index := &businessKnowledgeIndex{Local: knowledge.NewLocal(), hits: []ports.KnowledgeHit{{DocumentID: "manual", ChunkID: "manual-1", WorkflowID: WorkflowHealthInspection, Content: strings.Repeat("知识", 6000)}}}
 	engine.KB = index
 	received := installBusinessRuntime(t, engine, nil)
-	if _, err := engine.runBusinessWorkflow(localAIContext(context.Background()), "t1", WorkflowHealthInspection, "", strings.Repeat("上", 7000), "上", []string{"query_knowledge_base"}, 2048); err != nil {
+	if _, err := engine.runBusinessWorkflow(localAIContext(context.Background()), "t1", WorkflowHealthInspection, "", strings.Repeat("上", 7000), "上", []string{"query_knowledge_base"}, 2048, nil); err != nil {
 		t.Fatal(err)
 	}
 	request := <-received
@@ -343,7 +343,7 @@ func TestBusinessKnowledgeFailuresNeverReachRuntime(t *testing.T) {
 				question = strings.Repeat("文", 11000)
 			}
 			received := installBusinessRuntime(t, engine, nil)
-			if _, err := engine.runBusinessWorkflow(ctx, "t1", WorkflowHealthInspection, "", question, question, []string{"query_knowledge_base"}, 2048); err == nil || len(received) != 0 {
+			if _, err := engine.runBusinessWorkflow(ctx, "t1", WorkflowHealthInspection, "", question, question, []string{"query_knowledge_base"}, 2048, nil); err == nil || len(received) != 0 {
 				t.Fatalf("%s must fail before the first runtime request: %v", failure, err)
 			}
 			if strings.Contains(failure, "mismatched") || failure == "managed-missing-tenant" {
@@ -358,7 +358,7 @@ func TestBusinessKnowledgeFailuresNeverReachRuntime(t *testing.T) {
 func TestBusinessMissingKnowledgeAllowModelAndAlarmPrefetchGuards(t *testing.T) {
 	engine, _, workflows := newBusinessEngine(t, func(ports.AIWorkflowRequest) (string, error) { return "结论", nil })
 	engine.KB = nil
-	if _, err := engine.runBusinessWorkflow(localAIContext(context.Background()), "t1", WorkflowOpsReport, "", "高温", "高温", []string{"query_knowledge_base"}, 2048); err != nil {
+	if _, err := engine.runBusinessWorkflow(localAIContext(context.Background()), "t1", WorkflowOpsReport, "", "高温", "高温", []string{"query_knowledge_base"}, 2048, nil); err != nil {
 		t.Fatal(err)
 	}
 	claims, _ := localAIClaims(workflows.Last())
@@ -776,7 +776,7 @@ func TestKnowledgeEvidenceFitsCharacterAndEscapedJSONBudgets(t *testing.T) {
 func TestBusinessRunsAreOneShotWithTheirOwnTimeout(t *testing.T) {
 	e, _, workflows := newBusinessEngine(t, nil)
 	e.BusinessRunTimeout = 7 * time.Minute
-	if _, err := e.runBusinessWorkflow(localAIContext(context.Background()), "t1", WorkflowOpsReport, "", "高温", "高温", []string{"query_alarm_list"}, 2048); err != nil {
+	if _, err := e.runBusinessWorkflow(localAIContext(context.Background()), "t1", WorkflowOpsReport, "", "高温", "高温", []string{"query_alarm_list"}, 2048, nil); err != nil {
 		t.Fatal(err)
 	}
 	request := workflows.Last()
@@ -840,11 +840,11 @@ func TestBusinessRunsAreRecorded(t *testing.T) {
 	workflows.Usage = &model.AIUsage{InputTokens: 120, OutputTokens: 30, CacheReadTokens: 7}
 	workflows.WorkflowVersion = "1.0.0"
 	ctx := localAIContext(context.Background())
-	if _, err := engine.runBusinessWorkflow(ctx, "t1", WorkflowOpsReport, aiprompt.OpsReportVersion, "高温", "高温", []string{"query_alarm_list"}, 2048); err != nil {
+	if _, err := engine.runBusinessWorkflow(ctx, "t1", WorkflowOpsReport, aiprompt.OpsReportVersion, "高温", "高温", []string{"query_alarm_list"}, 2048, nil); err != nil {
 		t.Fatal(err)
 	}
 	failing = true
-	if _, err := engine.runBusinessWorkflow(ctx, "t1", WorkflowOpsReport, aiprompt.OpsReportVersion, "高温", "高温", []string{"query_alarm_list"}, 2048); err == nil {
+	if _, err := engine.runBusinessWorkflow(ctx, "t1", WorkflowOpsReport, aiprompt.OpsReportVersion, "高温", "高温", []string{"query_alarm_list"}, 2048, nil); err == nil {
 		t.Fatal("stopped run succeeded")
 	}
 	runs, total, err := store.ListAIRuns(context.Background(), ports.AIRunFilter{TenantID: "t1"})
@@ -965,6 +965,7 @@ type localWorkflows struct {
 	Plugins         []ports.AIWorkflowPlugin
 	Model           string
 	WorkflowVersion string
+	ReviewMode      string
 	Usage           *model.AIUsage
 }
 
@@ -999,7 +1000,7 @@ func (w *localWorkflows) StreamChat(ctx context.Context, req ports.AIWorkflowReq
 		usage = *w.Usage
 		toolCalls = 1
 	}
-	res := ports.AIWorkflowResult{RunID: req.RunID, WorkflowID: req.WorkflowID, Model: modelName, WorkflowVersion: ver, Usage: usage, UsageReported: usageReported, ToolCalls: toolCalls}
+	res := ports.AIWorkflowResult{ReviewMode: w.ReviewMode, RunID: req.RunID, WorkflowID: req.WorkflowID, Model: modelName, WorkflowVersion: ver, Usage: usage, UsageReported: usageReported, ToolCalls: toolCalls}
 	ans := "{}"
 	if w.Answer != nil {
 		var err error
@@ -1041,4 +1042,64 @@ func localAIContext(ctx context.Context) context.Context {
 
 func localAIClaims(req ports.AIWorkflowRequest) (auth.Claims, error) {
 	return localAITokens().Parse(req.MCPToken)
+}
+
+func TestManualVsAutoAlarmReviewAndPromptVersionSync(t *testing.T) {
+	e, alarm := alarmContextFixture(t)
+	repo := e.Engine.Repo.(*memory.Repository)
+	e.Engine.DeviceSignals, e.Engine.AIRuns, e.Engine.KB = repo, repo, nil
+	valid := `{"summary":"核实","riskLevel":"HIGH","causes":[{"reason":"变化","evidenceKeys":["alarm"]}]}`
+	workflows := e.Engine.AIWorkflows.(*localWorkflows)
+	workflows.Answer = func(ports.AIWorkflowRequest) (string, error) { return valid, nil }
+	ctx := localAIContext(context.Background())
+	if err := repo.ReplaceDeviceSignals(ctx, "t1", []model.DeviceSignal{{TenantID: "t1", DeviceID: "d1", SignalType: model.SignalOutOfRange, Property: "temperature", Strength: 0.5}}); err != nil {
+		t.Fatal(err)
+	}
+
+	workflows.ReviewMode = "single"
+	if _, err := e.AnalyzeAlarm(ctx, "t1", alarm.ID, false); err != nil {
+		t.Fatal(err)
+	}
+	if workflows.Last().Review != nil {
+		t.Fatal("automatic alarm analysis must not attach multi-agent review")
+	}
+
+	workflows.ReviewMode = "team"
+	analysis, err := e.AnalyzeAlarm(WithManualReview(ctx), "t1", alarm.ID, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := workflows.Last()
+	if req.Review == nil || req.Review.Evidence[0]["deviceSignals"] == nil || req.Review.Evidence[1]["siteAlarms"] == nil {
+		t.Fatalf("manual alarm analysis missing partitioned review: %+v", req.Review)
+	}
+	wantVer := aiprompt.AlarmAnalysisVersion + "-adk-team"
+	if analysis.PromptVersion != wantVer {
+		t.Fatalf("analysis.PromptVersion=%q want %q", analysis.PromptVersion, wantVer)
+	}
+	runs, _, err := repo.ListAIRuns(ctx, ports.AIRunFilter{TenantID: "t1"})
+	seen := map[string]bool{}
+	for _, r := range runs {
+		seen[r.PromptVersion] = true
+	}
+	if err != nil || len(runs) != 2 || !seen[aiprompt.AlarmAnalysisVersion+"-adk-single@1.0.0"] || !seen[wantVer+"@1.0.0"] {
+		t.Fatalf("run prompt versions out of sync: %+v err=%v", runs, err)
+	}
+
+	// Inspection review requires >=2 items and >=2 distinct finding groups.
+	if r := inspectionReview(map[string]any{"devicesNeedingAttention": []model.DeviceHealthItem{{DeviceID: "d1", Findings: []string{"offline"}}}}); r != nil {
+		t.Fatalf("single item should not trigger inspection review: %+v", r)
+	}
+	r := inspectionReview(map[string]any{
+		"scope":                   map[string]any{"buildingId": "b1"},
+		"counts":                  map[string]int{"total": 5},
+		"omittedAttentionDevices": 3,
+		"devicesNeedingAttention": []model.DeviceHealthItem{
+			{DeviceID: "d1", Findings: []string{"offline"}},
+			{DeviceID: "d2", Findings: []string{"battery_low"}},
+		},
+	})
+	if r == nil || r.Evidence[0]["counts"] == nil || r.Evidence[1]["omittedAttentionDevices"] != 3 {
+		t.Fatalf("unexpected inspection review partitions: %+v", r)
+	}
 }

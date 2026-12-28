@@ -28,9 +28,9 @@ function safeSummary(value) {
 <template>
   <article class="tool-card" :class="`is-${tool.status || 'pending'}`">
     <header>
-      <span class="tool-icon">工具</span>
+      <span class="tool-icon">{{ tool.expert ? '专家' : '工具' }}</span>
       <div class="tool-title">
-        <small>工具调用</small>
+        <small>{{ tool.expert ? '协作分析' : '工具调用' }}</small>
         <strong>{{ toolName(tool.name) }}</strong>
       </div>
       <ui-tag :type="statusMeta.type" size="small" effect="light">{{ statusMeta.label }}</ui-tag>

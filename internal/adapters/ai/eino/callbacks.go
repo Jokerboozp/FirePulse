@@ -3,14 +3,16 @@ package einoruntime
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 
-	"github.com/cloudwego/eino/callbacks"
 	einomodel "github.com/cloudwego/eino/components/model"
-	einotool "github.com/cloudwego/eino/components/tool"
+	"github.com/cloudwego/eino/components/tool"
 	"github.com/cloudwego/eino/schema"
 
 	"iot-platform/internal/aitools"
@@ -18,180 +20,225 @@ import (
 	"iot-platform/internal/ports"
 )
 
-type toolCallContextKey struct{}
-
-// runObserver attaches to Eino callbacks to accumulate token usage, count tool
-// invocations, and emit SSE-compatible tool.started / tool.completed events.
+// One observer owns the entire tree. Never attach a second usage callback
+// to Runner: ADK can copy the same stream to its event and history readers.
 type runObserver struct {
-	runID      string
-	workflowID string
-	emit       func(ports.AIWorkflowEvent) error
+	runID, workflowID string
+	emit              func(ports.AIWorkflowEvent) error
+	cancel            context.CancelCauseFunc
+	check             func(context.Context) error
+	reviewMode        string
 
-	mu            sync.Mutex
-	wg            sync.WaitGroup
-	usage         model.AIUsage
-	usageReported bool
-	toolCalls     atomic.Int64
-	callSeq       atomic.Int64
+	sendMu  sync.Mutex
+	sendErr error
+
+	mu                        sync.Mutex
+	usage                     model.AIUsage
+	calls, reported, maxCalls int
+	toolCalls, delegations    int
+	draftBusy, draftSaved     bool
+	evidence                  map[string]string
 }
 
-func newRunObserver(runID, workflowID string, emit func(ports.AIWorkflowEvent) error) *runObserver {
-	return &runObserver{
-		runID:      runID,
-		workflowID: workflowID,
-		emit:       emit,
+func (o *runObserver) stage(ctx context.Context, role, status string, d time.Duration) {
+	slog.InfoContext(ctx, "AI expert finished", "runId", o.runID, "role", role, "status", status, "durationMs", d.Milliseconds())
+}
+
+func (o *runObserver) authorize(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
 	}
-}
-
-func (o *runObserver) handler() callbacks.Handler {
-	return callbacks.NewHandlerBuilder().
-		OnStartFn(func(ctx context.Context, info *callbacks.RunInfo, input callbacks.CallbackInput) context.Context {
-			if info == nil || info.Component != "Tool" {
-				return ctx
+	if o.check != nil {
+		if err := o.check(ctx); err != nil {
+			if ctx.Err() != nil {
+				return ctx.Err()
 			}
-			callID := fmt.Sprintf("call_%d", o.callSeq.Add(1))
-			toolName := aitools.CanonicalName(info.Name)
-			in := einotool.ConvCallbackInput(input)
-			summary := ""
-			if in != nil {
-				summary = summarizeText(in.ArgumentsInJSON, 160)
-			}
-			o.send(ports.AIWorkflowEvent{
-				Type:   "tool.started",
-				Tool:   toolName,
-				CallID: callID,
-				Data:   map[string]any{"inputSummary": summary},
-			})
-			return context.WithValue(ctx, toolCallContextKey{}, callID)
-		}).
-		OnEndFn(func(ctx context.Context, info *callbacks.RunInfo, output callbacks.CallbackOutput) context.Context {
-			if info == nil {
-				return ctx
-			}
-			switch info.Component {
-			case "ChatModel":
-				if out := einomodel.ConvCallbackOutput(output); out != nil {
-					o.recordModelUsage(out.TokenUsage, out.Message)
-				}
-			case "Tool":
-				o.toolCalls.Add(1)
-				o.emitToolEnd(ctx, aitools.CanonicalName(info.Name), einotool.ConvCallbackOutput(output), nil)
-			}
-			return ctx
-		}).
-		OnEndWithStreamOutputFn(func(ctx context.Context, info *callbacks.RunInfo, output *schema.StreamReader[callbacks.CallbackOutput]) context.Context {
-			if info == nil || output == nil {
-				return ctx
-			}
-			if info.Component == "ChatModel" {
-				o.wg.Add(1)
-				go func() {
-					defer o.wg.Done()
-					defer output.Close()
-					for {
-						chunk, err := output.Recv()
-						if err != nil {
-							return
-						}
-						if out := einomodel.ConvCallbackOutput(chunk); out != nil {
-							o.recordModelUsage(out.TokenUsage, out.Message)
-						}
-					}
-				}()
-				return ctx
-			}
-			output.Close()
-			return ctx
-		}).
-		OnErrorFn(func(ctx context.Context, info *callbacks.RunInfo, err error) context.Context {
-			if info != nil && info.Component == "Tool" {
-				o.toolCalls.Add(1)
-				o.emitToolEnd(ctx, aitools.CanonicalName(info.Name), nil, err)
-			}
-			return ctx
-		}).
-		Build()
-}
-
-func (o *runObserver) recordModelUsage(tu *einomodel.TokenUsage, msg *schema.Message) {
-	var u model.AIUsage
-	reported := false
-	if tu != nil && (tu.PromptTokens > 0 || tu.CompletionTokens > 0 || tu.TotalTokens > 0) {
-		u.InputTokens = int64(tu.PromptTokens)
-		u.OutputTokens = int64(tu.CompletionTokens)
-		u.CacheReadTokens = int64(tu.PromptTokenDetails.CachedTokens)
-		u.ReasoningTokens = int64(tu.CompletionTokensDetails.ReasoningTokens)
-		reported = true
-	} else if msg != nil && msg.ResponseMeta != nil && msg.ResponseMeta.Usage != nil {
-		su := msg.ResponseMeta.Usage
-		if su.PromptTokens > 0 || su.CompletionTokens > 0 || su.TotalTokens > 0 {
-			u.InputTokens = int64(su.PromptTokens)
-			u.OutputTokens = int64(su.CompletionTokens)
-			u.CacheReadTokens = int64(su.PromptTokenDetails.CachedTokens)
-			u.ReasoningTokens = int64(su.CompletionTokensDetails.ReasoningTokens)
-			reported = true
+			o.cancel(err)
+			return err
 		}
 	}
-	if !reported {
-		return
-	}
-	o.mu.Lock()
-	o.usage.Add(u)
-	o.usageReported = true
-	o.mu.Unlock()
+	return nil
 }
 
-func (o *runObserver) emitToolEnd(ctx context.Context, toolName string, out *einotool.CallbackOutput, err error) {
-	callID, _ := ctx.Value(toolCallContextKey{}).(string)
-	success := err == nil
-	data := map[string]any{}
-	if err != nil {
-		data["error"] = err.Error()
-	} else if out != nil {
-		data["outputSummary"] = summarizeText(out.Response, 200)
-		if toolName == aitools.ToolCreateRuleDraft {
-			var parsed map[string]any
-			if json.Unmarshal([]byte(out.Response), &parsed) == nil {
-				if persisted, _ := parsed["persisted"].(bool); persisted {
-					data["clientAction"] = "RULE_DRAFT_READY"
-					if draft, ok := parsed["draft"]; ok {
-						data["draft"] = draft
-					}
-				}
-			}
-		}
-	}
-	o.send(ports.AIWorkflowEvent{
-		Type:    "tool.completed",
-		Tool:    toolName,
-		CallID:  callID,
-		Success: &success,
-		Data:    data,
-	})
+type meteredModel struct {
+	einomodel.BaseChatModel
+	observer *runObserver
+	reserve  int
 }
 
-func (o *runObserver) sendTextDelta(text string) {
-	o.send(ports.AIWorkflowEvent{
-		Type:  "text.delta",
-		Delta: text,
-	})
-}
-
-func (o *runObserver) send(event ports.AIWorkflowEvent) {
-	if o.emit == nil {
-		return
+func (m meteredModel) start(ctx context.Context) error {
+	o := m.observer
+	if err := o.authorize(ctx); err != nil {
+		return err
 	}
 	o.mu.Lock()
 	defer o.mu.Unlock()
-	event.RunID, event.WorkflowID = o.runID, o.workflowID
-	_ = o.emit(event)
+	if o.calls >= o.maxCalls-m.reserve {
+		return errors.New("模型调用次数已达本次任务上限")
+	}
+	o.calls++
+	return nil
+}
+
+func (m meteredModel) Generate(ctx context.Context, in []*schema.Message, opts ...einomodel.Option) (*schema.Message, error) {
+	if err := m.start(ctx); err != nil {
+		return nil, err
+	}
+	msg, err := m.BaseChatModel.Generate(ctx, in, opts...)
+	m.observer.record(msg)
+	return msg, err
+}
+
+func (m meteredModel) Stream(ctx context.Context, in []*schema.Message, opts ...einomodel.Option) (*schema.StreamReader[*schema.Message], error) {
+	if err := m.start(ctx); err != nil {
+		return nil, err
+	}
+	sr, err := m.BaseChatModel.Stream(ctx, in, opts...)
+	if err != nil {
+		return nil, err
+	}
+	var recorded atomic.Bool
+	return schema.StreamReaderWithConvert(sr, func(msg *schema.Message) (*schema.Message, error) {
+		if hasUsage(msg) && recorded.CompareAndSwap(false, true) {
+			m.observer.record(msg)
+		}
+		return msg, nil
+	}), nil
+}
+
+func hasUsage(msg *schema.Message) bool {
+	if msg == nil || msg.ResponseMeta == nil || msg.ResponseMeta.Usage == nil {
+		return false
+	}
+	u := msg.ResponseMeta.Usage
+	return u.TotalTokens > 0 || u.PromptTokens > 0 || u.CompletionTokens > 0
+}
+
+func (o *runObserver) record(msg *schema.Message) {
+	if !hasUsage(msg) {
+		return
+	}
+	u := msg.ResponseMeta.Usage
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.reported++
+	o.usage.Add(model.AIUsage{InputTokens: int64(u.PromptTokens), OutputTokens: int64(u.CompletionTokens), CacheReadTokens: int64(u.PromptTokenDetails.CachedTokens), ReasoningTokens: int64(u.CompletionTokensDetails.ReasoningTokens)})
 }
 
 func (o *runObserver) snapshot() (model.AIUsage, bool, int) {
-	o.wg.Wait()
 	o.mu.Lock()
 	defer o.mu.Unlock()
-	return o.usage, o.usageReported, int(o.toolCalls.Load())
+	return o.usage, o.reported > 0 && o.reported == o.calls, o.toolCalls
+}
+
+type observedTool struct {
+	tool.InvokableTool
+	name   string
+	expert bool
+	o      *runObserver
+}
+
+func (t observedTool) InvokableRun(ctx context.Context, args string, opts ...tool.Option) (string, error) {
+	o := t.o
+	if err := o.authorize(ctx); err != nil {
+		return "", err
+	}
+	draft := t.name == aitools.ToolCreateRuleDraft
+	o.mu.Lock()
+	if o.toolCalls >= 8 || t.expert && o.delegations >= 2 {
+		o.mu.Unlock()
+		return "", errors.New("本次工具调用已达上限")
+	}
+	if draft && (o.draftBusy || o.draftSaved) {
+		o.mu.Unlock()
+		return "", errors.New("本次已提交规则草稿")
+	}
+	if draft {
+		o.draftBusy = true
+	}
+	if t.expert {
+		o.delegations++
+	}
+	o.toolCalls++
+	id := fmt.Sprintf("call_%d", o.toolCalls)
+	o.mu.Unlock()
+
+	start := time.Now()
+	data := map[string]any{}
+	if !draft && !t.expert {
+		data["inputSummary"] = summarizeText(args, 160)
+	} else if t.expert {
+		data["agentName"] = t.name
+	}
+	o.send(ports.AIWorkflowEvent{Type: "tool.started", Tool: t.name, CallID: id, Data: data})
+	if ctx.Err() != nil {
+		return "", ctx.Err()
+	}
+	result, err := t.InvokableTool.InvokableRun(ctx, args, opts...)
+	success := err == nil
+	// Optional experts may fail without turning a read-only investigation into
+	// a failed root run. Preserve the failed tool event and never send raw errors.
+	if t.expert && err != nil && ctx.Err() == nil {
+		result = "该专家未能完成分析，请仅依据已有证据回答并说明局限。"
+		err = nil
+	}
+	data = map[string]any{"durationMs": time.Since(start).Milliseconds()}
+	if t.expert {
+		data["agentName"] = t.name
+		status := "完成"
+		if !success {
+			status = "失败"
+		}
+		o.stage(ctx, t.name, status, time.Since(start))
+	}
+	if draft {
+		o.mu.Lock()
+		o.draftBusy = false
+		o.draftSaved = success
+		o.mu.Unlock()
+		if success {
+			var parsed struct {
+				Persisted bool           `json:"persisted"`
+				Draft     map[string]any `json:"draft"`
+			}
+			if json.Unmarshal([]byte(result), &parsed) == nil && parsed.Persisted {
+				data["clientAction"] = map[string]any{"type": "RULE_DRAFT_READY", "persisted": true, "draft": parsed.Draft}
+			}
+		}
+	}
+	if !success {
+		data["error"] = "工具执行失败"
+	} else if !t.expert && !draft {
+		data["outputSummary"] = summarizeText(result, 200)
+		if o.evidence != nil && len(result) > 2 && len(result) <= 12<<10 {
+			o.mu.Lock()
+			o.evidence[id] = result
+			o.mu.Unlock()
+			result = "本次可委派的证据编号 " + id + "\n" + result
+		}
+	}
+	o.send(ports.AIWorkflowEvent{Type: "tool.completed", Tool: t.name, CallID: id, Success: &success, Data: data})
+	return result, err
+}
+
+func (o *runObserver) sendTextDelta(text string) {
+	o.send(ports.AIWorkflowEvent{Type: "text.delta", Delta: text})
+}
+
+func (o *runObserver) send(e ports.AIWorkflowEvent) {
+	if o.emit == nil {
+		return
+	}
+	o.sendMu.Lock()
+	defer o.sendMu.Unlock()
+	if o.sendErr != nil {
+		return
+	}
+	e.RunID, e.WorkflowID = o.runID, o.workflowID
+	if err := o.emit(e); err != nil {
+		o.sendErr = err
+		o.cancel(err)
+	}
 }
 
 func summarizeText(s string, maxRunes int) string {

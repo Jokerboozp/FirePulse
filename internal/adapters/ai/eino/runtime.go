@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"sort"
 	"strings"
 	"sync"
@@ -22,13 +23,13 @@ import (
 var builtinManifestFS embed.FS
 
 const (
-	defaultMaxStep       = 8
 	conversationHistoryN = 20
 	defaultStreamTimeout = 90 * time.Second
 )
 
 // Options configures the embedded Eino AI workflow runtime.
 type Options struct {
+	MultiAgentScenes  string
 	Engine            *core.Engine
 	ManifestStore     ports.AIWorkflowManifestStore
 	ConversationStore ports.AIConversationStore
@@ -44,6 +45,7 @@ type Options struct {
 // ports.AIWorkflowAdminManager, ports.AIWorkflowProviderRuntime, and
 // ports.AIWorkflowRunManager directly inside the Go process using CloudWeGo Eino.
 type Runtime struct {
+	scenes        map[string]bool
 	engine        *core.Engine
 	manifestStore ports.AIWorkflowManifestStore
 	conversations ports.AIConversationStore
@@ -89,6 +91,7 @@ func New(opts Options) (*Runtime, error) {
 		opts.LocalAIHosts = ports.DefaultLocalAIHosts
 	}
 	r := &Runtime{
+		scenes:        map[string]bool{},
 		engine:        opts.Engine,
 		manifestStore: opts.ManifestStore,
 		conversations: opts.ConversationStore,
@@ -100,6 +103,9 @@ func New(opts Options) (*Runtime, error) {
 		builtins:      builtins,
 		memDynamic:    map[string]ports.AIWorkflowManifest{},
 		localRuns:     newLocalRunRegistry(),
+	}
+	for _, s := range strings.Split(opts.MultiAgentScenes, ",") {
+		r.scenes[strings.TrimSpace(s)] = true
 	}
 	cfgCopy := opts.ProviderConfig
 	r.providerConfig.Store(&cfgCopy)
@@ -289,8 +295,7 @@ func (r *Runtime) StopWorkflowRun(ctx context.Context, tenant, runID string) err
 	return nil
 }
 
-// StreamChat executes one AI workflow turn via Eino (either compose.Graph for
-// structured JSON workflows or react.Agent for interactive/exploratory runs).
+// StreamChat owns one ADK run, including all expert calls and any JSON correction.
 func (r *Runtime) StreamChat(ctx context.Context, req ports.AIWorkflowRequest, emit func(ports.AIWorkflowEvent) error) (ports.AIWorkflowResult, error) {
 	all, err := r.catalog(ctx)
 	if err != nil {
@@ -319,6 +324,12 @@ func (r *Runtime) StreamChat(ctx context.Context, req ports.AIWorkflowRequest, e
 		maxTokens = 4096
 	}
 
+	if cfg.MaxTokens > 0 {
+		maxTokens = min(maxTokens, cfg.MaxTokens)
+	}
+	if manifest.MaxTokens > 0 {
+		maxTokens = min(maxTokens, manifest.MaxTokens)
+	}
 	timeout := req.Timeout
 	if timeout <= 0 {
 		timeout = r.defaultTO
@@ -361,13 +372,26 @@ func (r *Runtime) StreamChat(ctx context.Context, req ports.AIWorkflowRequest, e
 		}()
 	}
 
-	observer := newRunObserver(req.RunID, manifest.ID, emit)
+	observer := &runObserver{runID: req.RunID, workflowID: manifest.ID, emit: emit, cancel: cancelRun, check: req.CheckAccess, maxCalls: 6}
+	if manifest.ID == "rule-drafter" {
+		observer.maxCalls = 2
+	}
+	req.MaxTokens = maxTokens
 	observer.send(ports.AIWorkflowEvent{
 		Type:            "run.started",
 		Model:           cfg.Model,
 		WorkflowVersion: manifest.Version,
 	})
 
+	r.review(runCtx, &req, cfg, observer)
+	if observer.reviewMode != "" {
+		defer func() {
+			slog.InfoContext(runCtx, "AI review finished", "runId", req.RunID, "mode", observer.reviewMode, "workflow", manifest.ID)
+		}()
+	}
+	if cause := context.Cause(runCtx); cause != nil {
+		return r.finishFailure(runCtx, req, manifest, cfg.Model, observer, cause)
+	}
 	structured := isStructuredWorkflow(manifest.ID)
 	cm, err := r.modelFactory(runCtx, cfg, maxTokens, structured)
 	if err != nil {
@@ -381,27 +405,40 @@ func (r *Runtime) StreamChat(ctx context.Context, req ports.AIWorkflowRequest, e
 			observer.sendTextDelta(answer)
 		}
 	} else {
-		answer, err = r.runReAct(runCtx, req, manifest, cm, observer)
+		answer, err = r.runChatAgent(runCtx, req, manifest, cm, observer, cfg)
 		if err == nil && manifest.ID == model.AlarmAnalysisWorkflowID {
-			if valErr := validateStructuredOutput(runCtx, r.engine, req.TenantID, manifest.ID, answer); valErr != nil {
+			valErr := validateStructuredOutput(runCtx, r.engine, req.TenantID, manifest.ID, answer)
+			if valErr == nil && observer.reviewMode != "" {
+				valErr = checkReferences(answer, req.Review.AllowedKeys)
+			}
+			if valErr != nil {
 				repairCM := cm
 				if jsonCM, mErr := r.modelFactory(runCtx, cfg, maxTokens, true); mErr == nil {
 					repairCM = jsonCM
 				}
 				answer, err = repairStructuredAnswer(runCtx, r.engine, req.TenantID, manifest.ID, manifest.Persona, req.Question, answer, valErr, repairCM, observer)
-				if err == nil && answer != "" {
-					observer.sendTextDelta(answer)
+				if err == nil && observer.reviewMode != "" {
+					err = checkReferences(answer, req.Review.AllowedKeys)
 				}
+			}
+			if err == nil {
+				observer.sendTextDelta(answer)
 			}
 		}
 	}
 
+	if observer.reviewMode == "" && manifest.ID == model.AlarmAnalysisWorkflowID {
+		observer.reviewMode = "single"
+	}
+	if cause := context.Cause(runCtx); cause != nil {
+		err = cause
+	}
 	if err != nil {
 		return r.finishFailure(runCtx, req, manifest, cfg.Model, observer, err)
 	}
-
 	usage, usageReported, toolCalls := observer.snapshot()
 	res := ports.AIWorkflowResult{
+		ReviewMode:      observer.reviewMode,
 		RunID:           req.RunID,
 		WorkflowID:      manifest.ID,
 		Model:           cfg.Model,
@@ -424,7 +461,7 @@ func (r *Runtime) StreamChat(ctx context.Context, req ports.AIWorkflowRequest, e
 		ToolCalls:       toolCalls,
 		WorkflowVersion: manifest.Version,
 	})
-	return res, nil
+	return res, observer.sendErr
 }
 
 func (r *Runtime) finishFailure(
@@ -459,6 +496,7 @@ func (r *Runtime) finishFailure(
 		ToolCalls: toolCalls,
 	})
 	return ports.AIWorkflowResult{
+		ReviewMode:      observer.reviewMode,
 		RunID:           req.RunID,
 		WorkflowID:      manifest.ID,
 		Model:           modelName,

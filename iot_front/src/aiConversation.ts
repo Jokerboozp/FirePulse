@@ -1,4 +1,5 @@
 import { effectScope, ref, watch } from 'vue'
+import { toolName as displayTool } from './presentation.js'
 import { pinia } from './stores/index.ts'
 import { useAIConversationStore } from './stores/aiConversation.ts'
 import type { Ref } from 'vue'
@@ -20,6 +21,7 @@ export interface KnowledgeSource {
 export interface ToolCall {
   id: string
   toolCallId: string
+  expert?: boolean
   name: string
   status: string
   inputSummary: string
@@ -167,6 +169,7 @@ function findOrCreateTool(run: RunRecord, assistant: ChatMessage, event: StreamE
       id: makeId('tool'),
       toolCallId: callId || makeId('call'),
       name: toolName,
+      expert: event.agentName === toolName,
       status: 'running',
       inputSummary: event.inputSummary || event.input?.summary || '',
       outputSummary: '',
@@ -367,7 +370,7 @@ function createAIConversation({ identity, storage, stream }: ConversationOptions
         const tool = findOrCreateTool(run, assistant, event)
         tool.status = 'running'
         tool.inputSummary = event.inputSummary || event.input?.summary || tool.inputSummary
-        addRunEvent(run, event, `调用工具 · ${tool.name}`, 'running', tool.inputSummary)
+        addRunEvent(run, event, `${tool.expert ? '专家分析' : '调用工具'} · ${displayTool(tool.name)}`, 'running', tool.inputSummary)
         break
       }
       case 'tool.completed': {
@@ -381,7 +384,7 @@ function createAIConversation({ identity, storage, stream }: ConversationOptions
         addRunEvent(
           run,
           event,
-          `工具${tool.status === 'failed' ? '失败' : '完成'} · ${tool.name}`,
+          `${tool.expert ? '专家分析' : '工具'}${tool.status === 'failed' ? '失败' : '完成'} · ${displayTool(tool.name)}`,
           tool.status === 'failed' ? 'danger' : 'success',
           tool.error || tool.outputSummary
         )

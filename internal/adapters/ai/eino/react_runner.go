@@ -6,87 +6,146 @@ import (
 	"io"
 	"strings"
 
+	"github.com/cloudwego/eino/adk"
 	einomodel "github.com/cloudwego/eino/components/model"
 	"github.com/cloudwego/eino/components/tool"
 	"github.com/cloudwego/eino/compose"
-	"github.com/cloudwego/eino/flow/agent"
-	"github.com/cloudwego/eino/flow/agent/react"
 	"github.com/cloudwego/eino/schema"
 
 	"iot-platform/internal/aitools"
 	"iot-platform/internal/auth"
+	"iot-platform/internal/model"
 	"iot-platform/internal/ports"
 )
 
-// runReAct executes multi-step interactive or exploratory workflows via Eino's
-// react.Agent, streaming text deltas and tool callbacks in real time.
-func (r *Runtime) runReAct(
-	ctx context.Context,
-	req ports.AIWorkflowRequest,
-	manifest ports.AIWorkflowManifest,
-	cm einomodel.ToolCallingChatModel,
-	observer *runObserver,
-) (string, error) {
-	var tools []tool.BaseTool
-	if r.engine != nil && len(manifest.AllowedTools) > 0 {
-		allowed := filterAllowedTools(ctx, manifest.AllowedTools)
-		if len(allowed) > 0 {
-			var err error
-			tools, err = aitools.BuildEinoTools(r.engine, allowed)
+// System messages are already assembled by the platform. Keep JSON examples
+// literal even when AgentTool uses the parent session.
+func newAgent(ctx context.Context, name, desc string, cm meteredModel, tools []tool.BaseTool, iterations int) (*adk.ChatModelAgent, error) {
+	return adk.NewChatModelAgent(ctx, &adk.ChatModelAgentConfig{
+		Name: name, Description: desc, Model: cm, MaxIterations: iterations,
+		ToolsConfig: adk.ToolsConfig{ToolsNodeConfig: compose.ToolsNodeConfig{Tools: tools, ExecuteSequentially: true}},
+	})
+}
+
+func runAgent(ctx context.Context, ag adk.Agent, messages []*schema.Message, stream bool, emit func(string)) (string, error) {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	runner := adk.NewRunner(ctx, adk.RunnerConfig{Agent: ag, EnableStreaming: stream})
+	it := runner.Run(ctx, messages)
+	var answer strings.Builder
+	var firstErr error
+	for {
+		ev, ok := it.Next()
+		if !ok {
+			break
+		}
+		if ev.Err != nil && firstErr == nil {
+			firstErr = ev.Err
+			cancel()
+		}
+		if ev.Output == nil || ev.Output.MessageOutput == nil {
+			continue
+		}
+		out := ev.Output.MessageOutput
+		if firstErr != nil || out.Role == schema.Tool || ev.AgentName != ag.Name(ctx) {
+			if out.MessageStream != nil {
+				out.MessageStream.Close()
+			}
+			continue
+		}
+		if !out.IsStreaming {
+			if out.Message != nil && out.Message.Role == schema.Assistant {
+				answer.WriteString(out.Message.Content)
+			}
+			continue
+		}
+		for {
+			msg, err := out.MessageStream.Recv()
+			if errors.Is(err, io.EOF) {
+				break
+			}
 			if err != nil {
-				return "", err
+				firstErr = err
+				cancel()
+				break
+			}
+			if msg == nil || msg.Role == schema.Tool || msg.Content == "" {
+				continue
+			}
+			answer.WriteString(msg.Content)
+			if emit != nil {
+				emit(msg.Content)
+			}
+			if ctx.Err() != nil {
+				firstErr = context.Cause(ctx)
+				break
 			}
 		}
+		out.MessageStream.Close()
 	}
+	if firstErr != nil {
+		return answer.String(), firstErr
+	}
+	if ctx.Err() != nil {
+		return answer.String(), context.Cause(ctx)
+	}
+	if strings.TrimSpace(answer.String()) == "" {
+		return "", errors.New("模型未返回有效内容")
+	}
+	return answer.String(), nil
+}
 
-	messages := r.buildMessages(ctx, req, manifest)
-
-	// When no tools are bound, stream directly from ChatModel to avoid ReAct
-	// graph overhead. Since observer callbacks are not attached here, consumeStream
-	// records token usage directly.
-	if len(tools) == 0 {
-		stream, err := cm.Stream(ctx, messages)
+func (r *Runtime) runChatAgent(ctx context.Context, req ports.AIWorkflowRequest, manifest ports.AIWorkflowManifest, cm einomodel.ToolCallingChatModel, o *runObserver, cfg ports.AIPluginConfig) (string, error) {
+	var tools []tool.BaseTool
+	if r.engine != nil && o.reviewMode == "" {
+		raw, err := aitools.BuildEinoTools(r.engine, filterAllowedTools(ctx, manifest.AllowedTools))
 		if err != nil {
 			return "", err
 		}
-		return observer.consumeStream(ctx, stream, true)
-	}
-
-	ag, err := react.NewAgent(ctx, &react.AgentConfig{
-		ToolCallingModel: cm,
-		ToolsConfig:      compose.ToolsNodeConfig{Tools: tools},
-		MaxStep:          defaultMaxStep,
-		StreamToolCallChecker: func(_ context.Context, sr *schema.StreamReader[*schema.Message]) (bool, error) {
-			defer sr.Close()
-			for {
-				msg, recvErr := sr.Recv()
-				if errors.Is(recvErr, io.EOF) {
-					return false, nil
-				}
-				if recvErr != nil {
-					return false, recvErr
-				}
-				if msg != nil && len(msg.ToolCalls) > 0 {
-					return true, nil
-				}
+		for _, base := range raw {
+			info, err := base.Info(ctx)
+			if err != nil {
+				return "", err
 			}
-		},
-	})
+			name := aitools.CanonicalName(info.Name)
+			if name == aitools.ToolCreateRuleDraft && (req.OneShot || manifest.ID != "ops-assistant") {
+				continue
+			}
+			inv, ok := base.(tool.InvokableTool)
+			if !ok {
+				return "", errors.New("不支持的智能体工具类型")
+			}
+			tools = append(tools, observedTool{InvokableTool: inv, name: name, o: o})
+		}
+	}
+	if r.scenes["ops-chat"] && manifest.ID == "ops-assistant" && !req.OneShot && len(tools) > 0 {
+		delegates, err := r.opsExperts(ctx, cfg, req.MaxTokens, o)
+		if err != nil {
+			return "", err
+		}
+		tools = append(tools, delegates...)
+		manifest.Persona += "\n简单查询直接回答。复杂任务可将本轮查询返回的证据编号交给 history_expert 或 trend_expert。禁止传入设备 ID、历史对话或自由文本。不得将未经核实的重复告警称为误报。"
+	}
+	reserve := 0
+	emit := o.sendTextDelta
+	if manifest.ID == model.AlarmAnalysisWorkflowID {
+		reserve = 1
+		emit = nil
+	}
+	iters := o.maxCalls - reserve
+	if len(tools) == 0 {
+		iters = 1
+	}
+	ag, err := newAgent(ctx, manifest.ID, manifest.Name, meteredModel{cm, o, reserve}, tools, iters)
 	if err != nil {
 		return "", err
 	}
-
-	stream, err := ag.Stream(ctx, messages, agent.WithComposeOptions(compose.WithCallbacks(observer.handler())))
-	if err != nil {
-		return "", err
-	}
-	// Usage for every ChatModel turn is already recorded by observer.handler().
-	return observer.consumeStream(ctx, stream, false)
+	return runAgent(ctx, ag, r.buildMessages(ctx, req, manifest, cfg.SupportsVision), true, emit)
 }
 
 // filterAllowedTools hides manifest tools that are not granted by the current
 // MCP run token so the model does not invoke unauthorized tools and abort the
-// ReAct loop (for example during scoped health inspections).
+// agent loop (for example during scoped health inspections).
 func filterAllowedTools(ctx context.Context, allowed []string) []string {
 	claims, ok := auth.ClaimsFromContext(ctx)
 	if !ok || claims.TokenUse != auth.TokenWorkflowMCP {
@@ -103,38 +162,9 @@ func filterAllowedTools(ctx context.Context, allowed []string) []string {
 	return out
 }
 
-func (o *runObserver) consumeStream(ctx context.Context, stream *schema.StreamReader[*schema.Message], recordUsage bool) (string, error) {
-	defer stream.Close()
-	var answer strings.Builder
-	for {
-		if ctx.Err() != nil {
-			return answer.String(), ctx.Err()
-		}
-		chunk, err := stream.Recv()
-		if errors.Is(err, io.EOF) {
-			break
-		}
-		if err != nil {
-			return answer.String(), err
-		}
-		if chunk == nil {
-			continue
-		}
-		if recordUsage && chunk.ResponseMeta != nil && chunk.ResponseMeta.Usage != nil {
-			o.recordModelUsage(nil, chunk)
-		}
-		if chunk.Role == schema.Tool || chunk.Content == "" {
-			continue
-		}
-		answer.WriteString(chunk.Content)
-		o.sendTextDelta(chunk.Content)
-	}
-	return answer.String(), nil
-}
-
 // buildMessages assembles the system persona, optional sliding-window
 // conversation history from AIConversationStore, and the current user turn.
-func (r *Runtime) buildMessages(ctx context.Context, req ports.AIWorkflowRequest, manifest ports.AIWorkflowManifest) []*schema.Message {
+func (r *Runtime) buildMessages(ctx context.Context, req ports.AIWorkflowRequest, manifest ports.AIWorkflowManifest, supportsVision bool) []*schema.Message {
 	msgs := make([]*schema.Message, 0, conversationHistoryN+2)
 	if strings.TrimSpace(manifest.Persona) != "" {
 		msgs = append(msgs, schema.SystemMessage(manifest.Persona))
@@ -156,7 +186,7 @@ func (r *Runtime) buildMessages(ctx context.Context, req ports.AIWorkflowRequest
 			}
 		}
 	}
-	if r.CurrentConfig().SupportsVision && len(req.Images) > 0 {
+	if supportsVision && len(req.Images) > 0 {
 		parts := make([]schema.MessageInputPart, 0, 1+len(req.Images))
 		parts = append(parts, schema.MessageInputPart{
 			Type: schema.ChatMessagePartTypeText,

@@ -52,7 +52,7 @@ func (e *Service) AIWorkflowsReady() bool {
 // knowledge tool follows the Agent's knowledge binding like chat. query is the
 // short retrieval question for prefetched evidence; the prompt itself carries
 // data (snapshots, statistics, samples) and is never used as one.
-func (e *Service) runBusinessWorkflow(ctx context.Context, tenantID, workflowID, promptVersion, prompt, query string, tools []string, maxTokens int, images ...ports.AIImageInput) (ports.AIWorkflowResult, error) {
+func (e *Service) runBusinessWorkflow(ctx context.Context, tenantID, workflowID, promptVersion, prompt, query string, tools []string, maxTokens int, review *ports.AIReview, images ...ports.AIImageInput) (ports.AIWorkflowResult, error) {
 	if !e.AIWorkflowsReady() {
 		return ports.AIWorkflowResult{}, ErrAIWorkflowsUnavailable
 	}
@@ -175,7 +175,10 @@ func (e *Service) runBusinessWorkflow(ctx context.Context, tenantID, workflowID,
 			prompt += aiprompt.KnowledgeNotAuthorized
 		}
 	}
-	request := ports.AIWorkflowRequest{TenantID: tenantID, Actor: identity.Username, RunID: runID, ConversationID: runID, WorkflowID: workflowID, Question: prompt, Images: images, MaxTokens: maxTokens, MCPToken: token, OneShot: true, Timeout: timeout}
+	request := ports.AIWorkflowRequest{
+		Review: review, CheckAccess: e.accessCheck(tenantID, workflowID),
+		TenantID: tenantID, Actor: identity.Username, RunID: runID, ConversationID: runID, WorkflowID: workflowID, Question: prompt, Images: images, MaxTokens: maxTokens, MCPToken: token, OneShot: true, Timeout: timeout,
+	}
 	if err := core.ValidateAIInput(prompt, 30<<10); err != nil {
 		return ports.AIWorkflowResult{RunID: runID}, err
 	}
@@ -188,7 +191,7 @@ func (e *Service) runBusinessWorkflow(ctx context.Context, tenantID, workflowID,
 	} else if strings.TrimSpace(result.Answer) == "" {
 		err = fmt.Errorf("AI 工作流 %s 未返回内容", workflowID)
 	}
-	e.RecordAIRun(AIRunMeta{TenantID: tenantID, Actor: identity.Username, WorkflowID: workflowID, PromptVersion: promptVersion, InputBytes: len(prompt), StartedAt: started}, result, err)
+	e.RecordAIRun(AIRunMeta{TenantID: tenantID, Actor: identity.Username, WorkflowID: workflowID, PromptVersion: reviewVersion(promptVersion, result.ReviewMode), InputBytes: len(prompt), StartedAt: started}, result, err)
 	return result, err
 }
 
@@ -278,7 +281,14 @@ func (e *Service) runAlarmAnalysisWorkflow(ctx context.Context, alarm model.Alar
 		}
 	}
 	// Alarm analysis retrieves its own evidence (alarmAnalysisKnowledge).
-	result, err := e.runBusinessWorkflow(ctx, alarm.TenantID, WorkflowAlarmAnalysis, aiprompt.AlarmAnalysisVersion, prompt, "", tools, 4096, visionImages...)
+	var review *ports.AIReview
+	if manual, _ := ctx.Value(manualReviewKey{}).(bool); manual {
+		review = analysisContext.review()
+		if review != nil && len(visionImages) > 0 {
+			review.AllowedKeys["visualAttachments"] = true
+		}
+	}
+	result, err := e.runBusinessWorkflow(ctx, alarm.TenantID, WorkflowAlarmAnalysis, aiprompt.AlarmAnalysisVersion, prompt, "", tools, 4096, review, visionImages...)
 	if err != nil {
 		return model.AIAnalysis{}, err
 	}
@@ -286,7 +296,7 @@ func (e *Service) runAlarmAnalysisWorkflow(ctx context.Context, alarm model.Alar
 	if err != nil {
 		return analysis, fmt.Errorf("AI 告警研判结果格式无效：%w", err)
 	}
-	analysis.PromptVersion = aiprompt.AlarmAnalysisVersion
+	analysis.PromptVersion = reviewVersion(aiprompt.AlarmAnalysisVersion, result.ReviewMode)
 	analysis.Providers = analysisContext.providers
 	if rawBlocks, ok := analysisContext.blocks["domainEvidence"].([]plugin.EvidenceBlock); ok && len(rawBlocks) > 0 {
 		ev := make([]map[string]any, 0, len(rawBlocks))
@@ -324,7 +334,7 @@ func (e *Service) DraftRule(ctx context.Context, tenantID, text string) (model.A
 		return model.AlarmRule{}, errors.New("规则描述不能为空")
 	}
 	prompt := aiprompt.RuleDraft(text)
-	result, err := e.runBusinessWorkflow(ctx, tenantID, WorkflowRuleDraft, aiprompt.RuleDraftVersion, prompt, retrievalQuery("告警规则", []string{text}), []string{"query_system_overview"}, 4096)
+	result, err := e.runBusinessWorkflow(ctx, tenantID, WorkflowRuleDraft, aiprompt.RuleDraftVersion, prompt, retrievalQuery("告警规则", []string{text}), []string{"query_system_overview"}, 4096, nil)
 	if err != nil {
 		return model.AlarmRule{}, err
 	}

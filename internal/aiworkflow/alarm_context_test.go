@@ -96,6 +96,12 @@ func TestAlarmContextCoversSiteRuleAndHistory(t *testing.T) {
 	if similar := c.blocks["similarAlarms"].([]map[string]any); len(similar) != 8 {
 		t.Fatalf("similar alarms %d", len(similar))
 	}
+	c.blocks["deviceSignals"] = []map[string]any{{"signalType": "smoke"}}
+	review := c.review()
+	if review == nil || review.Evidence[0]["siteAlarms"] != nil || review.Evidence[1]["deviceSignals"] != nil {
+		t.Fatal("review evidence partitions crossed")
+	}
+	delete(c.blocks, "deviceSignals")
 	payload, _ := json.Marshal(c.payload())
 	text := string(payload)
 	if !strings.Contains(text, `"temperature":85`) {

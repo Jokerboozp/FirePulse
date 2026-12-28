@@ -111,6 +111,8 @@ const capabilityNames = {
 }
 export const capabilityName = value => displayName(capabilityNames, value, '扩展能力')
 const toolNames = {
+  history_expert: '历史案例分析',
+  trend_expert: '设备趋势分析',
   query_system_overview: '查询系统概况',
   query_device_latest: '查询设备最新状态',
   query_alarm_list: '查询告警',

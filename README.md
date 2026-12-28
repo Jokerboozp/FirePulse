@@ -140,6 +140,7 @@ go test -count=1 ./pkg/... ./internal/plugin ./internal/core ./internal/cameras/
 
 - [协议包 SDK 开发指南](docs/PROTOCOL_SDK.md) — `pkg/protocolsdk` 接口、`cmd/proto-pack` 打包、3 步接入闭环与样例
 - [插件扩展与能力裁剪指南](docs/PLUGINS.md) — `IOT_ENABLED_PLUGINS`、`ModulePlugin`、`DiagnosisProvider`、`InspectionChecker`
+- [Eino ADK 多智能体升级方案](docs/EINO_ADK_PLAN.md) — Eino ADK 多智能体架构与验收说明（告警研判、智能巡检、运维助手协作及 `IOT_AI_MULTI_AGENT_SCENES` 开关）
 - [平台业务说明](docs/PLATFORM.md) — 空间点位、模板与主子设备、告警状态机、智能巡检、通知与权限边界
 - [接口契约清单](docs/API.md) — 已注册 HTTP 路由快照
 - [部署总览](docs/DEPLOYMENT.md) / [本地运行](docs/DEPLOY_LOCAL.md) / [离线部署](docs/DEPLOY_OFFLINE.md) / [运维手册](docs/OPERATIONS.md)

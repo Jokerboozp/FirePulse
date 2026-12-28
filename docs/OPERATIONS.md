@@ -49,5 +49,6 @@ WHERE r.parser_type IS NULL OR r.parser_type NOT IN ('go_protocol_parser', 'iot_
 
 ## 5. 内嵌 AI 工作流与数据保留
 
-- 平台直接内嵌运行 Eino，模型和工作流接口的 `mode` 统一为 `eino`；DeepSeek 和 OpenAI 兼容模型均在「模型管理」中配置，浏览器 MCP 地址为 `/mcp`。
+- 平台直接内嵌运行 Eino ADK，模型和工作流接口的 `mode` 统一为 `eino`；DeepSeek 和 OpenAI 兼容模型均在「模型管理」中配置，浏览器 MCP 地址为 `/mcp`。
+- 多智能体协作通过环境变量 `IOT_AI_MULTI_AGENT_SCENES` 按场景开启（可选 `alarm-manual,inspection,ops-chat`，默认留空即单智能体 ADK）。清空或移除对应场景并重启后，新任务立即回退单智能体 ADK，不影响表结构与知识索引。
 - 原始报文与审计日志由内置清理任务定期回收，保留周期默认且上限为 `7` 天。

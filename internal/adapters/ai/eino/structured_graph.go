@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/cloudwego/eino/callbacks"
 	einomodel "github.com/cloudwego/eino/components/model"
 	"github.com/cloudwego/eino/schema"
 
@@ -39,19 +38,18 @@ func generateValidatedJSON(
 	cm einomodel.ToolCallingChatModel,
 	observer *runObserver,
 ) (string, error) {
-	if observer != nil {
-		ctx = callbacks.InitCallbacks(ctx, nil, observer.handler())
-	}
+
 	history := append([]*schema.Message(nil), msgs...)
 	for attempt := 0; ; attempt++ {
-		resp, err := cm.Generate(ctx, history)
+		agent, err := newAgent(ctx, workflowID, "结构化生成", meteredModel{cm, observer, 0}, nil, 1)
 		if err != nil {
 			return "", err
 		}
-		if resp == nil {
-			return "", errors.New("model returned nil response")
+		answer, err := runAgent(ctx, agent, history, false, nil)
+		if err != nil {
+			return "", err
 		}
-		content := strings.TrimSpace(resp.Content)
+		content := strings.TrimSpace(answer)
 		valErr := validateStructuredOutput(ctx, engine, tenantID, workflowID, content)
 		if valErr == nil {
 			return content, nil
@@ -86,7 +84,7 @@ func runStructuredWorkflow(
 
 // repairStructuredAnswer asks the model once in JSON mode to fix a structured
 // workflow output that failed platform validation (such as alarm-handler after
-// a ReAct run) and returns the validation error if the repaired answer is still invalid.
+// an ADK run) and returns the validation error if the repaired answer is still invalid.
 func repairStructuredAnswer(
 	ctx context.Context,
 	engine *core.Engine,
