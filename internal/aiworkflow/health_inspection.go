@@ -450,7 +450,7 @@ func (e *Service) inspectHealthAdvice(ctx context.Context, tenantID string, repo
 		if report.Scope.SiteID == "" && report.Scope.BuildingID == "" && report.Scope.DeviceCategory == "" && len(report.Scope.Checkers) == 0 {
 			tools = append(tools, "query_system_overview", "query_device_latest", "query_alarm_list", "query_property_history")
 		}
-		result, adviceErr := e.runBusinessWorkflow(ctx, tenantID, WorkflowHealthInspection, aiprompt.HealthInspectionVersion, prompt, inspectionRetrievalQuery(items), tools, 4096, review)
+		result, adviceErr := e.runBusinessWorkflow(ctx, tenantID, WorkflowHealthInspection, aiprompt.HealthInspectionVersion, prompt, inspectionRetrievalQuery(items), tools, 8192, review)
 		if adviceErr != nil {
 			slog.WarnContext(ctx, "health inspection AI advice failed", "tenantId", tenantID, "error", adviceErr)
 			report.Warnings = append(report.Warnings, "AI 巡检建议生成失败："+ports.PublicAIError(adviceErr))
@@ -576,8 +576,9 @@ func withSignals(item model.DeviceHealthItem, signals []model.DeviceSignal) mode
 const inspectionPageSize = 500
 
 // inspectionPromptLimit caps how many devices are written into the model
-// prompt: a large tenant would otherwise exceed the model's context window.
-const inspectionPromptLimit = 40
+// prompt: a large tenant would otherwise bloat input tokens and exhaust
+// reasoning-model output budgets before emitting final advice.
+const inspectionPromptLimit = 20
 
 // inspectionRetrievalQuery asks for maintenance guidance on the products and
 // findings that need attention, not for the snapshot itself.
@@ -625,7 +626,12 @@ func inspectionPromptSnapshotWithLimit(now int64, counts map[string]int, items [
 			omitted++
 			continue
 		}
-		selected = append(selected, item)
+		// Prompt copies omit verbose raw checker evidence maps; item.Findings
+		// already carries the human-readable defect summaries while full
+		// report.Items retains raw evidence for UI/PDF export.
+		compact := item
+		compact.Evidence = nil
+		selected = append(selected, compact)
 	}
 	snapshot := map[string]any{
 		"generatedAt":         now,

@@ -288,7 +288,7 @@ func (e *Service) runAlarmAnalysisWorkflow(ctx context.Context, alarm model.Alar
 			review.AllowedKeys["visualAttachments"] = true
 		}
 	}
-	result, err := e.runBusinessWorkflow(ctx, alarm.TenantID, WorkflowAlarmAnalysis, aiprompt.AlarmAnalysisVersion, prompt, "", tools, 4096, review, visionImages...)
+	result, err := e.runBusinessWorkflow(ctx, alarm.TenantID, WorkflowAlarmAnalysis, aiprompt.AlarmAnalysisVersion, prompt, "", tools, 8192, review, visionImages...)
 	if err != nil {
 		return model.AIAnalysis{}, err
 	}

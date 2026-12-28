@@ -18,6 +18,8 @@ import (
 	"iot-platform/internal/ports"
 )
 
+var errEmptyModelOutput = errors.New("模型未返回有效内容")
+
 // System messages are already assembled by the platform. Keep JSON examples
 // literal even when AgentTool uses the parent session.
 func newAgent(ctx context.Context, name, desc string, cm meteredModel, tools []tool.BaseTool, iterations int) (*adk.ChatModelAgent, error) {
@@ -121,7 +123,7 @@ func runAgent(ctx context.Context, ag adk.Agent, messages []*schema.Message, str
 		return answer.String(), context.Cause(ctx)
 	}
 	if strings.TrimSpace(answer.String()) == "" {
-		return "", errors.New("模型未返回有效内容")
+		return "", errEmptyModelOutput
 	}
 	return answer.String(), nil
 }
@@ -174,7 +176,16 @@ func (r *Runtime) runChatAgent(ctx context.Context, req ports.AIWorkflowRequest,
 	if err != nil {
 		return "", err
 	}
-	return runAgent(ctx, ag, r.buildMessages(ctx, req, manifest, cfg.SupportsVision), true, emit)
+	out, err := runAgent(ctx, ag, r.buildMessages(ctx, req, manifest, cfg.SupportsVision), true, emit)
+	if errors.Is(err, errEmptyModelOutput) {
+		o.mu.Lock()
+		reasoning := o.usage.ReasoningTokens
+		o.mu.Unlock()
+		if reasoning > 0 {
+			return "", &ports.AIRequestError{Message: "模型思考耗尽最大输出上限（maxTokens），未生成最终正文；请在模型管理中适当调大最大输出后重试"}
+		}
+	}
+	return out, err
 }
 
 // filterAllowedTools hides manifest tools that are not granted by the current
