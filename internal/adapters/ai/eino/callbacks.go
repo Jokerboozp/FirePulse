@@ -210,9 +210,13 @@ func (t observedTool) InvokableRun(ctx context.Context, args string, opts ...too
 		data["error"] = "工具执行失败"
 	} else if !t.expert && !draft {
 		data["outputSummary"] = summarizeText(result, 200)
-		if o.evidence != nil && len(result) > 2 && len(result) <= 12<<10 {
+		if o.evidence != nil && len(result) > 2 {
+			stored := result
+			if len(stored) > 12<<10 {
+				stored = model.TruncateRunes(stored, 4000) + "\n...(已截断，仅保留前段样本)"
+			}
 			o.mu.Lock()
-			o.evidence[id] = result
+			o.evidence[id] = stored
 			o.mu.Unlock()
 			result = "本次可委派的证据编号 " + id + "\n" + result
 		}
