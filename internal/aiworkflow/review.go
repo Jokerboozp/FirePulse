@@ -69,8 +69,14 @@ func (c alarmContext) review() *ports.AIReview {
 			if count, _ := data["concurrentPeerAlarms"].(int); count > 0 {
 				related[b.Key] = b.Data
 			}
-		case "spatialStormCorrelation", "verifiedRootCauseMemory":
+		case "spatialStormCorrelation", "verifiedRootCauseMemory", "smokeFalseAlarmPattern":
 			related[b.Key] = b.Data
+		case "visualAttachments":
+			// Multimodal snapshots are inspected by the main agent only.
+		default:
+			if b.Data != nil {
+				device[b.Key] = b.Data
+			}
 		}
 	}
 	if len(device) < 2 || len(related) < 2 {

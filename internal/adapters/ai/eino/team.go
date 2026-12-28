@@ -54,7 +54,7 @@ func (r *Runtime) opsExperts(ctx context.Context, cfg ports.AIPluginConfig, limi
 		{"history_expert", "归纳已核实的历史案例。缺少核实信息时仅描述重复告警。"},
 		{"trend_expert", "解释属性趋势和异常变化，区分观测与推断。"},
 	} {
-		cm, err := r.modelFactory(ctx, cfg, min(1536, limit), false)
+		cm, err := r.modelFactory(ctx, cfg, min(2048, limit), false)
 		if err != nil {
 			return nil, err
 		}
@@ -96,7 +96,7 @@ func (r *Runtime) expert(ctx context.Context, cfg ports.AIPluginConfig, limit in
 	if err = core.ValidateAIInput(string(body), 30<<10); err != nil {
 		return h, err
 	}
-	cm, err := r.modelFactory(ctx, cfg, min(1536, limit), true)
+	cm, err := r.modelFactory(ctx, cfg, min(2048, limit), true)
 	if err != nil {
 		return h, err
 	}
@@ -129,9 +129,6 @@ func (r *Runtime) expert(ctx context.Context, cfg ports.AIPluginConfig, limit in
 	}
 	if h.Against, err = dedupeEvidenceKeys(h.Against, evidence); err != nil {
 		return h, err
-	}
-	if len(h.Support) == 0 {
-		return h, errors.New("缺少依据")
 	}
 	h.Reason = model.TruncateRunes(h.Reason, 180)
 	h.Check = model.TruncateRunes(h.Check, 100)

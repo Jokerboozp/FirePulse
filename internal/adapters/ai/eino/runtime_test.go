@@ -635,4 +635,57 @@ func TestADKReviewFallbackAndSceneToggle(t *testing.T) {
 			t.Fatalf("ops expert degrade failedExpert=%v res=%+v err=%v", failedExpert, res, err)
 		}
 	})
+
+	t.Run("multi-chunk-stream-usage-and-partial-expert-usage", func(t *testing.T) {
+		cm := &stubChatModel{
+			generateFn: func(_ context.Context, _ int, _ []*schema.Message) (*schema.Message, error) {
+				return nil, errors.New("expert timeout without usage")
+			},
+			streamFn: func(_ context.Context, _ int, _ []*schema.Message) (*schema.StreamReader[*schema.Message], error) {
+				return schema.StreamReaderFromArray([]*schema.Message{
+					{Role: schema.Assistant, Content: valid[:10], ResponseMeta: &schema.ResponseMeta{Usage: &schema.TokenUsage{PromptTokens: 120, CompletionTokens: 0}}},
+					{Role: schema.Assistant, Content: valid[10:], ResponseMeta: &schema.ResponseMeta{Usage: &schema.TokenUsage{PromptTokens: 120, CompletionTokens: 45}}},
+				}), nil
+			},
+		}
+		rt, _, _, _ := newTestSetup(t, cm, "alarm-manual")
+		var completedUsage *model.AIUsage
+		res, err := rt.StreamChat(context.Background(), ports.AIWorkflowRequest{
+			RunID: "partial-usage", WorkflowID: model.AlarmAnalysisWorkflowID, TenantID: "t1", Question: "root", OneShot: true,
+			Review: &ports.AIReview{Evidence: [2]map[string]any{{"signal": 1}, {"nearby": 2}}, AllowedKeys: map[string]bool{"signal": true}},
+		}, func(e ports.AIWorkflowEvent) error {
+			if e.Type == "run.completed" {
+				completedUsage = e.Usage
+			}
+			return nil
+		})
+		if err != nil || res.UsageReported || res.Usage.InputTokens != 120 || res.Usage.OutputTokens != 45 || completedUsage == nil || completedUsage.OutputTokens != 45 {
+			t.Fatalf("partial/multi-chunk usage res=%+v eventUsage=%+v err=%v", res, completedUsage, err)
+		}
+	})
+
+	t.Run("multi-turn-preamble-separation-and-structured-isolation", func(t *testing.T) {
+		cm := &stubChatModel{
+			streamFn: func(_ context.Context, call int, _ []*schema.Message) (*schema.StreamReader[*schema.Message], error) {
+				if call == 1 {
+					return schema.StreamReaderFromArray([]*schema.Message{
+						schema.AssistantMessage("我先查询系统概况。", []schema.ToolCall{{ID: "t1", Type: "function", Function: schema.FunctionCall{Name: "query_system_overview", Arguments: "{}"}}}),
+					}), nil
+				}
+				return schema.StreamReaderFromArray([]*schema.Message{schema.AssistantMessage("设备运行正常。", nil)}), nil
+			},
+		}
+		rt, _, _, tokens := newTestSetup(t, cm)
+		scopes := []string{auth.ScopeQuerySystemOverview}
+		token, err := tokens.IssueChatRunToken("t1", ports.AIRunIdentity{Username: "admin", TenantID: "t1", Scopes: scopes}, "sep", scopes, nil, time.Minute)
+		if err != nil {
+			t.Fatal(err)
+		}
+		res, err := rt.StreamChat(context.Background(), ports.AIWorkflowRequest{
+			TenantID: "t1", Actor: "admin", RunID: "sep", WorkflowID: "ops-assistant", Question: "系统概况", MCPToken: token,
+		}, nil)
+		if err != nil || res.Answer != "我先查询系统概况。\n\n设备运行正常。" {
+			t.Fatalf("expected newline-separated multi-turn answer, got %q err=%v", res.Answer, err)
+		}
+	})
 }

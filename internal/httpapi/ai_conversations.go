@@ -73,42 +73,39 @@ func (s *Server) conversationRuns(ctx context.Context, c auth.Claims, workflowID
 	if s.engine.AIRuns == nil || len(messages) == 0 {
 		return []model.AIRunRecord{}
 	}
-	want := make(map[string]struct{})
-	var earliest, latest int64
+	seen := make(map[string]struct{})
+	runIDs := make([]string, 0, len(messages)/2+1)
 	for _, m := range messages {
 		if m.RunID == "" {
 			continue
 		}
-		want[m.RunID] = struct{}{}
-		if m.CreatedAt > 0 {
-			if earliest == 0 || m.CreatedAt < earliest {
-				earliest = m.CreatedAt
-			}
-			if m.CreatedAt > latest {
-				latest = m.CreatedAt
-			}
+		if _, ok := seen[m.RunID]; !ok {
+			seen[m.RunID] = struct{}{}
+			runIDs = append(runIDs, m.RunID)
 		}
 	}
-	if len(want) == 0 {
+	if len(runIDs) == 0 {
 		return []model.AIRunRecord{}
 	}
-	filter := ports.AIRunFilter{TenantID: c.TenantID, WorkflowID: workflowID, Limit: 200}
-	if earliest > 0 {
-		filter.Start = max(0, earliest-10*60*1000)
-	}
-	if latest > 0 {
-		filter.End = latest + 60*1000
-	}
-	items, _, err := s.engine.AIRuns.ListAIRuns(ctx, filter)
+	items, _, err := s.engine.AIRuns.ListAIRuns(ctx, ports.AIRunFilter{
+		TenantID:   c.TenantID,
+		Actor:      c.Username,
+		WorkflowID: workflowID,
+		RunIDs:     runIDs,
+		Limit:      min(len(runIDs), 200),
+	})
 	if err != nil {
+		if s.log != nil {
+			s.log.Warn("load conversation runs failed", "tenantId", c.TenantID, "workflowId", workflowID, "error", err)
+		}
 		return []model.AIRunRecord{}
 	}
-	out := make([]model.AIRunRecord, 0, len(want))
+	out := make([]model.AIRunRecord, 0, len(items))
 	for _, item := range items {
 		if item.TenantID != c.TenantID || item.Actor != c.Username {
 			continue
 		}
-		if _, ok := want[item.RunID]; ok {
+		if _, ok := seen[item.RunID]; ok {
 			out = append(out, item)
 		}
 	}

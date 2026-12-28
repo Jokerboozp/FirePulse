@@ -436,7 +436,7 @@ func (r *Runtime) StreamChat(ctx context.Context, req ports.AIWorkflowRequest, e
 	if err != nil {
 		return r.finishFailure(runCtx, req, manifest, cfg.Model, observer, err)
 	}
-	usage, usageReported, toolCalls := observer.snapshot()
+	usage, usageReported, hasAnyUsage, toolCalls := observer.snapshot()
 	res := ports.AIWorkflowResult{
 		ReviewMode:      observer.reviewMode,
 		RunID:           req.RunID,
@@ -449,7 +449,7 @@ func (r *Runtime) StreamChat(ctx context.Context, req ports.AIWorkflowRequest, e
 		WorkflowVersion: manifest.Version,
 	}
 	var usagePtr *model.AIUsage
-	if usageReported {
+	if hasAnyUsage {
 		u := usage
 		usagePtr = &u
 	}
@@ -461,7 +461,7 @@ func (r *Runtime) StreamChat(ctx context.Context, req ports.AIWorkflowRequest, e
 		ToolCalls:       toolCalls,
 		WorkflowVersion: manifest.Version,
 	})
-	return res, observer.sendErr
+	return res, observer.writeErr()
 }
 
 func (r *Runtime) finishFailure(
@@ -475,9 +475,9 @@ func (r *Runtime) finishFailure(
 	if errors.Is(context.Cause(runCtx), ports.ErrAIWorkflowStopped) {
 		err = ports.ErrAIWorkflowStopped
 	}
-	usage, usageReported, toolCalls := observer.snapshot()
+	usage, usageReported, hasAnyUsage, toolCalls := observer.snapshot()
 	var usagePtr *model.AIUsage
-	if usageReported {
+	if hasAnyUsage {
 		u := usage
 		usagePtr = &u
 	}

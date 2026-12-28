@@ -7,6 +7,7 @@ import (
 	"iot-platform/internal/adapters/memory"
 	"iot-platform/internal/aiprompt"
 	"iot-platform/internal/core"
+	"iot-platform/internal/plugin"
 	"iot-platform/internal/ports"
 	"strings"
 	"testing"
@@ -97,11 +98,20 @@ func TestAlarmContextCoversSiteRuleAndHistory(t *testing.T) {
 		t.Fatalf("similar alarms %d", len(similar))
 	}
 	c.blocks["deviceSignals"] = []map[string]any{{"signalType": "smoke"}}
+	c.blocks["domainEvidence"] = []plugin.EvidenceBlock{
+		{Key: "smokeFalseAlarmPattern", Data: map[string]any{"last30dFalseAlarms": 3}},
+		{Key: "customPluginEvidence", Data: map[string]any{"note": "ext"}},
+		{Key: "visualAttachments", Data: map[string]any{"imageCount": 1}},
+	}
 	review := c.review()
 	if review == nil || review.Evidence[0]["siteAlarms"] != nil || review.Evidence[1]["deviceSignals"] != nil {
 		t.Fatal("review evidence partitions crossed")
 	}
+	if review.Evidence[1]["smokeFalseAlarmPattern"] == nil || review.Evidence[0]["customPluginEvidence"] == nil || review.Evidence[0]["visualAttachments"] != nil || review.Evidence[1]["visualAttachments"] != nil {
+		t.Fatalf("unexpected domain evidence partition: dev=%v rel=%v", review.Evidence[0], review.Evidence[1])
+	}
 	delete(c.blocks, "deviceSignals")
+	delete(c.blocks, "domainEvidence")
 	payload, _ := json.Marshal(c.payload())
 	text := string(payload)
 	if !strings.Contains(text, `"temperature":85`) {

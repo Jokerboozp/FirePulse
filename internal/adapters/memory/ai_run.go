@@ -22,10 +22,23 @@ func (r *Repository) SaveAIRun(_ context.Context, v model.AIRunRecord) error {
 }
 
 func (r *Repository) filteredAIRuns(f ports.AIRunFilter) []model.AIRunRecord {
+	var runIDs map[string]struct{}
+	if len(f.RunIDs) > 0 {
+		runIDs = make(map[string]struct{}, len(f.RunIDs))
+		for _, id := range f.RunIDs {
+			runIDs[id] = struct{}{}
+		}
+	}
 	out := []model.AIRunRecord{}
 	for _, v := range r.aiRuns {
-		if v.TenantID == f.TenantID && (f.WorkflowID == "" || v.WorkflowID == f.WorkflowID) && (f.Status == "" || v.Status == f.Status) &&
+		if v.TenantID == f.TenantID && (f.Actor == "" || v.Actor == f.Actor) &&
+			(f.WorkflowID == "" || v.WorkflowID == f.WorkflowID) && (f.Status == "" || v.Status == f.Status) &&
 			(f.Start <= 0 || v.StartedAt >= f.Start) && (f.End <= 0 || v.StartedAt <= f.End) {
+			if runIDs != nil {
+				if _, ok := runIDs[v.RunID]; !ok {
+					continue
+				}
+			}
 			out = append(out, v)
 		}
 	}

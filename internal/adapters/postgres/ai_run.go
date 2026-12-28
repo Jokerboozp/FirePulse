@@ -23,8 +23,14 @@ func aiRunFilterSQL(f ports.AIRunFilter) (string, []any) {
 		args = append(args, value)
 		where = append(where, fmt.Sprintf(clause, len(args)))
 	}
+	if f.Actor != "" {
+		add("actor=$%d", f.Actor)
+	}
 	if f.WorkflowID != "" {
 		add("workflow_id=$%d", f.WorkflowID)
+	}
+	if len(f.RunIDs) > 0 {
+		add("run_id = ANY($%d)", f.RunIDs)
 	}
 	if f.Status != "" {
 		add("status=$%d", f.Status)

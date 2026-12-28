@@ -54,11 +54,23 @@ func runAgent(ctx context.Context, ag adk.Agent, messages []*schema.Message, str
 			continue
 		}
 		if !out.IsStreaming {
-			if out.Message != nil && out.Message.Role == schema.Assistant {
+			if out.Message != nil && out.Message.Role == schema.Assistant && out.Message.Content != "" {
+				if emit == nil && len(out.Message.ToolCalls) == 0 {
+					answer.Reset()
+				} else if emit != nil && answer.Len() > 0 {
+					answer.WriteString("\n\n")
+					emit("\n\n")
+				}
 				answer.WriteString(out.Message.Content)
+				if emit != nil {
+					emit(out.Message.Content)
+				}
 			}
 			continue
 		}
+		var turn strings.Builder
+		hasToolCalls := false
+		turnSeparated := false
 		for {
 			msg, err := out.MessageStream.Recv()
 			if errors.Is(err, io.EOF) {
@@ -69,12 +81,25 @@ func runAgent(ctx context.Context, ag adk.Agent, messages []*schema.Message, str
 				cancel()
 				break
 			}
-			if msg == nil || msg.Role == schema.Tool || msg.Content == "" {
+			if msg == nil || msg.Role == schema.Tool {
 				continue
 			}
-			answer.WriteString(msg.Content)
+			if len(msg.ToolCalls) > 0 {
+				hasToolCalls = true
+			}
+			if msg.Content == "" {
+				continue
+			}
 			if emit != nil {
+				if !turnSeparated && answer.Len() > 0 {
+					answer.WriteString("\n\n")
+					emit("\n\n")
+				}
+				turnSeparated = true
+				answer.WriteString(msg.Content)
 				emit(msg.Content)
+			} else {
+				turn.WriteString(msg.Content)
 			}
 			if ctx.Err() != nil {
 				firstErr = context.Cause(ctx)
@@ -82,6 +107,12 @@ func runAgent(ctx context.Context, ag adk.Agent, messages []*schema.Message, str
 			}
 		}
 		out.MessageStream.Close()
+		if emit == nil && turn.Len() > 0 {
+			if !hasToolCalls || answer.Len() == 0 {
+				answer.Reset()
+				answer.WriteString(turn.String())
+			}
+		}
 	}
 	if firstErr != nil {
 		return answer.String(), firstErr

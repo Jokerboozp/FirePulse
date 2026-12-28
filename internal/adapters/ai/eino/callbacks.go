@@ -8,7 +8,6 @@ import (
 	"log/slog"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	einomodel "github.com/cloudwego/eino/components/model"
@@ -97,10 +96,11 @@ func (m meteredModel) Stream(ctx context.Context, in []*schema.Message, opts ...
 	if err != nil {
 		return nil, err
 	}
-	var recorded atomic.Bool
+	var prev model.AIUsage
+	var counted bool
 	return schema.StreamReaderWithConvert(sr, func(msg *schema.Message) (*schema.Message, error) {
-		if hasUsage(msg) && recorded.CompareAndSwap(false, true) {
-			m.observer.record(msg)
+		if hasUsage(msg) {
+			m.observer.recordStreamUsage(&prev, usageFromMeta(msg), &counted)
 		}
 		return msg, nil
 	}), nil
@@ -114,21 +114,59 @@ func hasUsage(msg *schema.Message) bool {
 	return u.TotalTokens > 0 || u.PromptTokens > 0 || u.CompletionTokens > 0
 }
 
+func usageFromMeta(msg *schema.Message) model.AIUsage {
+	u := msg.ResponseMeta.Usage
+	return model.AIUsage{
+		InputTokens:     int64(u.PromptTokens),
+		OutputTokens:    int64(u.CompletionTokens),
+		CacheReadTokens: int64(u.PromptTokenDetails.CachedTokens),
+		ReasoningTokens: int64(u.CompletionTokensDetails.ReasoningTokens),
+	}
+}
+
 func (o *runObserver) record(msg *schema.Message) {
 	if !hasUsage(msg) {
 		return
 	}
-	u := msg.ResponseMeta.Usage
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	o.reported++
-	o.usage.Add(model.AIUsage{InputTokens: int64(u.PromptTokens), OutputTokens: int64(u.CompletionTokens), CacheReadTokens: int64(u.PromptTokenDetails.CachedTokens), ReasoningTokens: int64(u.CompletionTokensDetails.ReasoningTokens)})
+	o.usage.Add(usageFromMeta(msg))
 }
 
-func (o *runObserver) snapshot() (model.AIUsage, bool, int) {
+// recordStreamUsage applies monotonic per-call usage updates so providers that
+// emit prompt usage early and completion usage on the final chunk never lose
+// output tokens or double-count identical chunks.
+func (o *runObserver) recordStreamUsage(prev *model.AIUsage, cur model.AIUsage, counted *bool) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
-	return o.usage, o.reported > 0 && o.reported == o.calls, o.toolCalls
+	if !*counted {
+		*counted = true
+		o.reported++
+	}
+	delta := model.AIUsage{
+		InputTokens:     max(0, cur.InputTokens-prev.InputTokens),
+		OutputTokens:    max(0, cur.OutputTokens-prev.OutputTokens),
+		CacheReadTokens: max(0, cur.CacheReadTokens-prev.CacheReadTokens),
+		ReasoningTokens: max(0, cur.ReasoningTokens-prev.ReasoningTokens),
+	}
+	o.usage.Add(delta)
+	prev.InputTokens = max(prev.InputTokens, cur.InputTokens)
+	prev.OutputTokens = max(prev.OutputTokens, cur.OutputTokens)
+	prev.CacheReadTokens = max(prev.CacheReadTokens, cur.CacheReadTokens)
+	prev.ReasoningTokens = max(prev.ReasoningTokens, cur.ReasoningTokens)
+}
+
+func (o *runObserver) snapshot() (usage model.AIUsage, reportedComplete bool, hasAnyUsage bool, toolCalls int) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return o.usage, o.reported > 0 && o.reported == o.calls, o.reported > 0, o.toolCalls
+}
+
+func (o *runObserver) writeErr() error {
+	o.sendMu.Lock()
+	defer o.sendMu.Unlock()
+	return o.sendErr
 }
 
 type observedTool struct {

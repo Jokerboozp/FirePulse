@@ -108,9 +108,10 @@ type AIKnowledgeRunScope struct {
 // AIRunFilter selects finished AI runs; Start and End bound StartedAt in
 // milliseconds and are ignored when zero.
 type AIRunFilter struct {
-	TenantID, WorkflowID, Status string
-	Start, End                   int64
-	Limit, Offset                int
+	TenantID, Actor, WorkflowID, Status string
+	RunIDs                              []string
+	Start, End                          int64
+	Limit, Offset                       int
 }
 
 // AIRunStore keeps the finished record of each AI run for cost and quality
