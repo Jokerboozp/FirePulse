@@ -6,6 +6,7 @@ import { api, formatTime, isAbort, notifyError } from '../api'
 import { alarmLevels, alarmStatuses, alarmType, businessStatuses, businessStatusTones, cameraAccessLabel, isCritical, label, tagType, tone } from '../labels'
 import { can, permissionState } from '../permissions'
 import FloorMarker from '../components/sites/FloorMarker.vue'
+import FloorPointPanel from '../components/sites/FloorPointPanel.vue'
 import { useBlobUrl } from '../composables/useBlobUrl'
 import { useListLoader } from '../composables/useListLoader'
 import { useMediaQuery } from '../composables/useMediaQuery'
@@ -495,87 +496,87 @@ onMounted(loadTree)
       </div>
     </section>
 
-    <aside v-if="drawerVisible && selectedPoint" class="floor-detail-panel surface-card" aria-label="点位详情">
-      <div class="detail-panel-head">
-        <h3>{{ selectedPoint.name || selectedPoint.deviceName || selectedPoint.deviceId }}</h3>
-        <button type="button" class="ui-dialog__close" aria-label="关闭点位详情" @click="drawerVisible = false">×</button>
+    <FloorPointPanel
+      v-if="drawerVisible && selectedPoint"
+      :key="selectedPoint.id"
+      :title="selectedPoint.name || selectedPoint.deviceName || selectedPoint.deviceId"
+      @close="drawerVisible = false"
+    >
+      <div class="detail-hero">
+        <div class="detail-hero__head">
+          <strong>{{ selectedPoint.deviceName || selectedPoint.name || selectedPoint.deviceId }}</strong>
+          <StatusDot :tone="statusTone(selectedPoint.businessStatus)" :label="statusText(selectedPoint.businessStatus)" />
+          <small>{{ selectedPoint.deviceId }}</small>
+        </div>
+        <dl class="detail-kv">
+          <div>
+            <dt>所在位置</dt>
+            <dd>{{ [currentFloorPath, selectedPoint.name].filter(Boolean).join(' · ') || '—' }}</dd>
+          </div>
+          <div>
+            <dt>最后上报</dt>
+            <dd>{{ selectedPoint.lastSeenAt ? formatTime(selectedPoint.lastSeenAt) : '—' }}</dd>
+          </div>
+        </dl>
       </div>
-      <div class="detail-panel-body">
-        <div class="detail-hero">
-          <div class="detail-hero__head">
-            <strong>{{ selectedPoint.deviceName || selectedPoint.name || selectedPoint.deviceId }}</strong>
-            <StatusDot :tone="statusTone(selectedPoint.businessStatus)" :label="statusText(selectedPoint.businessStatus)" />
-            <small>{{ selectedPoint.deviceId }}</small>
-          </div>
-          <dl class="detail-kv">
-            <div>
-              <dt>所在位置</dt>
-              <dd>{{ [currentFloorPath, selectedPoint.name].filter(Boolean).join(' · ') || '—' }}</dd>
-            </div>
-            <div>
-              <dt>最后上报</dt>
-              <dd>{{ selectedPoint.lastSeenAt ? formatTime(selectedPoint.lastSeenAt) : '—' }}</dd>
-            </div>
-          </dl>
-        </div>
 
-        <div v-if="selectedPoint.topAlarm" class="detail-block detail-block--alarm top-gap">
-          <div class="detail-block-head">
-            <strong>当前最高等级活动告警（共 {{ selectedPoint.activeAlarmCount }} 条）</strong>
-            <ui-tag
-              :type="tagType(selectedPoint.topAlarm.alarmLevel)"
-              :class="{ 'tag-critical': isCritical(selectedPoint.topAlarm.alarmLevel) }"
-              size="small"
-              round
-              >{{ label(alarmLevels, selectedPoint.topAlarm.alarmLevel) }}</ui-tag
-            >
-          </div>
-          <p class="alarm-content">{{ alarmType(selectedPoint.topAlarm.alarmType) }}：{{ selectedPoint.topAlarm.content || '—' }}</p>
-          <small class="muted-note">
-            状态：{{ label(alarmStatuses, selectedPoint.topAlarm.status) }} · 触发时间：{{
-              formatTime(selectedPoint.topAlarm.lastTriggeredAt)
-            }}
-          </small>
-          <div class="detail-actions top-gap">
-            <ui-button
-              v-if="selectedPoint.topAlarm.status === 'ACTIVE'"
-              v-permission="'POST /api/v1/alarms/:id/actions'"
-              size="small"
-              type="primary"
-              :loading="acking"
-              @click="ackTopAlarm"
-              >确认告警</ui-button
-            >
-            <ui-button size="small" @click="emit('navigate', 'alarms', { alarmId: selectedPoint.topAlarm.alarmId })">{{
-              can('menu:ai') ? '进入告警详情与 AI 研判' : '进入告警详情'
-            }}</ui-button>
-          </div>
-        </div>
-
-        <div v-if="aiSummary?.summary" class="detail-block top-gap">
-          <strong>云端 AI 归因摘要</strong>
-          <p class="alarm-content">{{ aiSummary.summary }}</p>
-        </div>
-
-        <div class="detail-block top-gap" v-loading="latestLoading">
-          <strong>最新遥测属性</strong>
-          <div
-            v-if="deviceLatest?.properties && Object.keys(deviceLatest.properties).length"
-            class="telemetry-grid top-gap"
+      <div v-if="selectedPoint.topAlarm" class="detail-block detail-block--alarm top-gap">
+        <div class="detail-block-head">
+          <strong>当前最高等级活动告警（共 {{ selectedPoint.activeAlarmCount }} 条）</strong>
+          <ui-tag
+            :type="tagType(selectedPoint.topAlarm.alarmLevel)"
+            :class="{ 'tag-critical': isCritical(selectedPoint.topAlarm.alarmLevel) }"
+            size="small"
+            round
+            >{{ label(alarmLevels, selectedPoint.topAlarm.alarmLevel) }}</ui-tag
           >
-            <div v-for="(val, key) in deviceLatest.properties" :key="key" class="telemetry-item">
-              <span class="telemetry-item__key" :title="String(key)">{{ key }}</span>
-              <strong class="telemetry-item__val">{{ val }}</strong>
-            </div>
-          </div>
-          <p v-else class="muted-note">暂无最新遥测属性</p>
+        </div>
+        <p class="alarm-content">{{ alarmType(selectedPoint.topAlarm.alarmType) }}：{{ selectedPoint.topAlarm.content || '—' }}</p>
+        <small class="muted-note">
+          状态：{{ label(alarmStatuses, selectedPoint.topAlarm.status) }} · 触发时间：{{
+            formatTime(selectedPoint.topAlarm.lastTriggeredAt)
+          }}
+        </small>
+        <div class="detail-actions top-gap">
+          <ui-button
+            v-if="selectedPoint.topAlarm.status === 'ACTIVE'"
+            v-permission="'POST /api/v1/alarms/:id/actions'"
+            size="small"
+            type="primary"
+            :loading="acking"
+            @click="ackTopAlarm"
+            >确认告警</ui-button
+          >
+          <ui-button size="small" @click="emit('navigate', 'alarms', { alarmId: selectedPoint.topAlarm.alarmId })">{{
+            can('menu:ai') ? '进入告警详情与 AI 研判' : '进入告警详情'
+          }}</ui-button>
         </div>
       </div>
-      <div class="drawer-footer-actions">
+
+      <div v-if="aiSummary?.summary" class="detail-block top-gap">
+        <strong>云端 AI 归因摘要</strong>
+        <p class="alarm-content">{{ aiSummary.summary }}</p>
+      </div>
+
+      <div class="detail-block top-gap" v-loading="latestLoading">
+        <strong>最新遥测属性</strong>
+        <div
+          v-if="deviceLatest?.properties && Object.keys(deviceLatest.properties).length"
+          class="telemetry-grid top-gap"
+        >
+          <div v-for="(val, key) in deviceLatest.properties" :key="key" class="telemetry-item">
+            <span class="telemetry-item__key" :title="String(key)">{{ key }}</span>
+            <strong class="telemetry-item__val">{{ val }}</strong>
+          </div>
+        </div>
+        <p v-else class="muted-note">暂无最新遥测属性</p>
+      </div>
+
+      <template #footer>
         <ui-button @click="drawerVisible = false">关闭</ui-button>
         <ui-button type="primary" @click="emit('navigate', 'devices', { deviceId: selectedPoint.deviceId })">查看设备详情</ui-button>
-      </div>
-    </aside>
+      </template>
+    </FloorPointPanel>
 
     <ui-dialog
       :model-value="Boolean(activeCamera)"
@@ -731,39 +732,6 @@ onMounted(loadTree)
   min-height: 520px;
   min-width: 0;
 }
-.floor-detail-panel {
-  display: flex;
-  flex-direction: column;
-  max-height: max(320px, calc(100dvh - 180px));
-  overflow: hidden;
-  border-color: var(--border-strong);
-  box-shadow: var(--shadow-sm);
-}
-.detail-panel-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  padding: 12px 16px;
-  border-bottom: 1px solid var(--border);
-  background: var(--surface-muted);
-}
-.detail-panel-head h3 {
-  margin: 0;
-  color: var(--text-strong);
-  font-size: var(--font-size-md);
-  font-weight: var(--font-weight-semibold);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.detail-panel-body {
-  flex: 1 1 auto;
-  min-height: 0;
-  padding: 14px 16px;
-  overflow-y: auto;
-  overflow-wrap: anywhere;
-}
 .stage-toolbar {
   display: flex;
   flex-wrap: wrap;
@@ -848,14 +816,6 @@ onMounted(loadTree)
   vertical-align: -2px;
   margin-right: 4px;
   color: #2563eb;
-}
-.drawer-footer-actions {
-  display: flex;
-  justify-content: flex-end;
-  gap: var(--space-2);
-  padding: 12px 16px;
-  border-top: 1px solid var(--border);
-  background: var(--surface-muted);
 }
 .stage-controls {
   display: flex;
@@ -1137,18 +1097,12 @@ onMounted(loadTree)
   overflow-wrap: anywhere;
 }
 @media (max-width: 1180px) {
-  .floor-monitor-page,
-  .floor-monitor-page:has(.floor-detail-panel) {
+  .floor-monitor-page {
     grid-template-columns: 220px minmax(0, 1fr);
-  }
-  .floor-detail-panel {
-    grid-column: 1 / -1;
-    max-height: none;
   }
 }
 @media (max-width: 820px) {
-  .floor-monitor-page,
-  .floor-monitor-page:has(.floor-detail-panel) {
+  .floor-monitor-page {
     grid-template-columns: 1fr;
   }
 }

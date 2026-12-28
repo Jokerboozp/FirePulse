@@ -59,6 +59,7 @@ const legend = { ALARM: '告警', ONLINE: '在线', OFFLINE: '离线', UNKNOWN: 
 const pointName = p => p.name || p.deviceName || p.deviceId
 const position = p => ({ left: `${p.x * 100}%`, top: `${p.y * 100}%` })
 const focusedPoint = computed(() => {
+  if (selected.value) return selected.value
   const a = props.focus
   if (!a || a.location?.floorId !== floorId.value) return null
   if (a.location.pointId) return points.value.find(p => p.id === a.location.pointId)
@@ -233,6 +234,14 @@ function toggleCamera(id) {
         </select>
       </label>
       <h2 v-else><Video />现场视频</h2>
+      <span
+        v-if="!video && showPlan && focusedPoint && hasPosition(focusedPoint)"
+        class="tag"
+        :class="focusedPoint.businessStatus"
+        :title="pointName(focusedPoint)"
+      >
+        <span>定位 · </span>{{ pointName(focusedPoint) }}
+      </span>
       <div v-if="allowVideo" class="wb-switch">
         <button :class="{ active: !video }" @click="video = false"><MapPinned />{{ floors.length ? '楼层监控' : '返回概览' }}</button>
         <button :class="{ active: video }" @click="video = true"><Video />视频监控</button>
@@ -277,9 +286,6 @@ function toggleCamera(id) {
               @click="inspectPoint(p)"
             >
               <TriangleAlert v-if="p.businessStatus === 'ALARM'" />
-              <span v-if="p.id === focusedPoint?.id" class="tag" :class="{ below: p.y < 0.18, left: p.x < 0.18, right: p.x > 0.82 }">{{
-                pointName(p)
-              }}</span>
             </button>
             <button
               v-for="c in floorCameras"
@@ -593,9 +599,7 @@ footer,
   z-index: 4;
 }
 .tag {
-  position: absolute;
-  width: max-content;
-  bottom: calc(100% + 1em);
+  min-width: 0;
   padding: 0.32em 0.78em;
   max-width: 14em;
   border-radius: 7px;
@@ -608,16 +612,6 @@ footer,
   box-shadow: 0 4px 12px #02081466;
   font-size: 0.9em;
   font-weight: 600;
-}
-.tag.below {
-  bottom: auto;
-  top: calc(100% + 1em);
-}
-.tag.left {
-  left: -0.4em;
-}
-.tag.right {
-  right: -0.4em;
 }
 footer {
   flex: none;
@@ -862,7 +856,12 @@ dialog::backdrop {
     padding: 0.8em 1em;
   }
   .floor {
+    flex: 1 0 100%;
     font-size: 1.05em;
+  }
+  .tag {
+    flex: 1 1 0;
+    max-width: max-content;
   }
   .viewport {
     padding: 0.85em;
@@ -885,6 +884,12 @@ dialog::backdrop {
   }
   .marker {
     font-size: 0.8em;
+  }
+}
+@container (max-width: 400px) {
+  .tag span,
+  .wb-switch .lucide {
+    display: none;
   }
 }
 </style>
