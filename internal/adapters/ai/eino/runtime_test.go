@@ -688,4 +688,52 @@ func TestADKReviewFallbackAndSceneToggle(t *testing.T) {
 			t.Fatalf("expected newline-separated multi-turn answer, got %q err=%v", res.Answer, err)
 		}
 	})
+
+	t.Run("property-history-emits-chart-and-empty-expert-fails-cleanly", func(t *testing.T) {
+		cm := &stubChatModel{}
+		reply := func(call int, _ []*schema.Message) *schema.Message {
+			switch call {
+			case 1:
+				return schema.AssistantMessage("", []schema.ToolCall{{ID: "h1", Type: "function", Function: schema.FunctionCall{Name: "query_property_history", Arguments: `{"deviceId":"sim-1432","propertyCode":"battery"}`}}})
+			case 2:
+				return schema.AssistantMessage("", []schema.ToolCall{{ID: "e1", Type: "function", Function: schema.FunctionCall{Name: "trend_expert", Arguments: `{"request":"call_1"}`}}})
+			case 3:
+				return schema.AssistantMessage("", nil) // empty expert content must fail cleanly
+			default:
+				return schema.AssistantMessage("已展示趋势并说明局限", nil)
+			}
+		}
+		cm.generateFn = func(_ context.Context, n int, in []*schema.Message) (*schema.Message, error) {
+			return reply(n, in), nil
+		}
+		cm.streamFn = func(_ context.Context, n int, in []*schema.Message) (*schema.StreamReader[*schema.Message], error) {
+			return schema.StreamReaderFromArray([]*schema.Message{reply(n, in)}), nil
+		}
+		rt, _, repo, tokens := newTestSetup(t, cm, "ops-chat")
+		ctx := context.Background()
+		_ = repo.SaveStandardMessage(ctx, model.StandardMessage{MessageID: "m1", TenantID: "t1", DeviceID: "sim-1432", Timestamp: 1700000000000, Properties: map[string]any{"battery": 81.5}})
+		_ = repo.SaveStandardMessage(ctx, model.StandardMessage{MessageID: "m2", TenantID: "t1", DeviceID: "sim-1432", Timestamp: 1700003600000, Properties: map[string]any{"battery": 92.0}})
+		scopes := []string{auth.ScopeQueryPropertyHistory}
+		token, err := tokens.IssueChatRunToken("t1", ports.AIRunIdentity{Username: "admin", TenantID: "t1", Scopes: scopes}, "chart-run", scopes, nil, time.Minute)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var hasChart, expertFailed bool
+		res, err := rt.StreamChat(ctx, ports.AIWorkflowRequest{
+			TenantID: "t1", Actor: "admin", RunID: "chart-run", WorkflowID: "ops-assistant", Question: "查电量曲线", MCPToken: token,
+		}, func(e ports.AIWorkflowEvent) error {
+			if e.Type == "tool.completed" && e.Tool == "query_property_history" {
+				if chart, ok := e.Data["chart"].(map[string]any); ok && chart["property"] == "battery" && chart["min"] == 81.5 && chart["max"] == 92.0 {
+					hasChart = true
+				}
+			}
+			if e.Type == "tool.completed" && e.Tool == "trend_expert" && e.Success != nil && !*e.Success {
+				expertFailed = true
+			}
+			return nil
+		})
+		if err != nil || !hasChart || !expertFailed || res.Answer == "" {
+			t.Fatalf("hasChart=%v expertFailed=%v res=%+v err=%v", hasChart, expertFailed, res, err)
+		}
+	})
 }

@@ -83,6 +83,7 @@ const nonChatWorkflowIds = new Set(['alarm-handler', 'device-health-inspector', 
 const workflowItems = computed(() => (workflows.value.items || []).filter(item => item.enabled !== false && isChatWorkflow(item)))
 const workflowOptions = computed(() => workflowItems.value.map(item => ({ value: agentKey(item), label: agentName(item) })))
 const selectedWorkflow = computed(() => workflowItems.value.find(item => agentKey(item) === selectedWorkflowId.value))
+const activeRun = computed(() => runs.value.find(run => run.status === 'running') || null)
 const selectedRun = computed(() => runs.value.find(run => run.id === selectedRunKey.value) || null)
 const activeHealthy = computed(() => Boolean(workflows.value.healthy))
 const activeTone = computed(() => (!workflowItems.value.length ? 'info' : activeHealthy.value ? 'success' : 'danger'))
@@ -160,10 +161,12 @@ function send(textValue) {
   const text = String(textValue || '').trim()
   if (!text || sending.value) return
   chatPanel.value?.follow()
-  return conversation.send(text, {
+  const result = conversation.send(text, {
     workflowName: agentName(selectedWorkflow.value),
     model: runConfig.model || selectedWorkflow.value?.defaultModel || ''
   })
+  if (runs.value[0]?.id) selectedRunKey.value = runs.value[0].id
+  return result
 }
 
 function stop() {
@@ -205,6 +208,10 @@ const copyMessage = message => copyWithFeedback(message.text, '回答已复制',
 function openTrace(value) {
   selectedRunKey.value = value?.runKey || value?.id || ''
   traceVisible.value = true
+}
+function openLatestTrace() {
+  const target = activeRun.value || runs.value[0]
+  if (target) openTrace(target)
 }
 function editRuleDraft(message) {
   if (ruleDraftView(message).disabled) return
@@ -357,13 +364,13 @@ onBeforeUnmount(() => {
       @retry="retry"
       @copy="copyMessage"
       @trace="openTrace"
-      @trace-latest="openTrace(runs[0])"
+      @trace-latest="openLatestTrace"
       @edit-rule-draft="editRuleDraft"
       @reload="loadRuntime"
     />
   </div>
 
-  <AITraceDrawer v-model="traceVisible" :run="selectedRun" />
+  <AITraceDrawer v-model="traceVisible" :run="selectedRun" :active-run="activeRun" @select-run="openTrace" />
 </template>
 
 <style scoped>

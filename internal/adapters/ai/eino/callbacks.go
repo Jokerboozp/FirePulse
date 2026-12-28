@@ -6,6 +6,9 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
+	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -248,6 +251,11 @@ func (t observedTool) InvokableRun(ctx context.Context, args string, opts ...too
 		data["error"] = "工具执行失败"
 	} else if !t.expert && !draft {
 		data["outputSummary"] = summarizeText(result, 200)
+		if t.name == aitools.ToolQueryPropertyHistory {
+			if chart := buildPropertyHistoryChart(args, result); chart != nil {
+				data["chart"] = chart
+			}
+		}
 		if o.evidence != nil && len(result) > 2 {
 			stored := result
 			if len(stored) > 12<<10 {
@@ -290,4 +298,106 @@ func summarizeText(s string, maxRunes int) string {
 		return s
 	}
 	return string(r[:maxRunes]) + "…"
+}
+
+type chartPoint struct {
+	ts  int64
+	val float64
+}
+
+func buildPropertyHistoryChart(args, result string) map[string]any {
+	var in struct {
+		DeviceID     string `json:"deviceId"`
+		PropertyCode string `json:"propertyCode"`
+	}
+	_ = json.Unmarshal([]byte(args), &in)
+	var rows []struct {
+		Timestamp int64 `json:"timestamp"`
+		Value     any   `json:"value"`
+	}
+	if err := json.Unmarshal([]byte(result), &rows); err != nil || len(rows) < 2 {
+		return nil
+	}
+	pts := make([]chartPoint, 0, len(rows))
+	for _, row := range rows {
+		if row.Timestamp <= 0 {
+			continue
+		}
+		v, ok := toNumericValue(row.Value)
+		if !ok {
+			continue
+		}
+		pts = append(pts, chartPoint{ts: row.Timestamp, val: v})
+	}
+	if len(pts) < 2 {
+		return nil
+	}
+	sort.Slice(pts, func(i, j int) bool { return pts[i].ts < pts[j].ts })
+	minIdx, maxIdx := 0, 0
+	for i := 1; i < len(pts); i++ {
+		if pts[i].val < pts[minIdx].val {
+			minIdx = i
+		}
+		if pts[i].val > pts[maxIdx].val {
+			maxIdx = i
+		}
+	}
+	sampled := downsampleChartPoints(pts, 80, minIdx, maxIdx)
+	wire := make([][2]any, len(sampled))
+	for i, p := range sampled {
+		wire[i] = [2]any{p.ts, math.Round(p.val*1000) / 1000}
+	}
+	return map[string]any{
+		"deviceId": in.DeviceID,
+		"property": in.PropertyCode,
+		"count":    len(pts),
+		"min":      math.Round(pts[minIdx].val*1000) / 1000,
+		"max":      math.Round(pts[maxIdx].val*1000) / 1000,
+		"first":    math.Round(pts[0].val*1000) / 1000,
+		"latest":   math.Round(pts[len(pts)-1].val*1000) / 1000,
+		"points":   wire,
+	}
+}
+
+func downsampleChartPoints(pts []chartPoint, maxPoints, minIdx, maxIdx int) []chartPoint {
+	if len(pts) <= maxPoints {
+		return pts
+	}
+	keep := map[int]bool{0: true, len(pts) - 1: true, minIdx: true, maxIdx: true}
+	step := float64(len(pts)-1) / float64(maxPoints-1)
+	for i := 1; i < maxPoints-1; i++ {
+		idx := int(math.Round(float64(i) * step))
+		if idx >= 0 && idx < len(pts) {
+			keep[idx] = true
+		}
+	}
+	indices := make([]int, 0, len(keep))
+	for idx := range keep {
+		indices = append(indices, idx)
+	}
+	sort.Ints(indices)
+	out := make([]chartPoint, 0, len(indices))
+	for _, idx := range indices {
+		out = append(out, pts[idx])
+	}
+	return out
+}
+
+func toNumericValue(v any) (float64, bool) {
+	switch n := v.(type) {
+	case float64:
+		return n, !math.IsNaN(n) && !math.IsInf(n, 0)
+	case int64:
+		return float64(n), true
+	case int:
+		return float64(n), true
+	case json.Number:
+		f, err := n.Float64()
+		return f, err == nil && !math.IsNaN(f) && !math.IsInf(f, 0)
+	case string:
+		f, err := strconv.ParseFloat(strings.TrimSpace(n), 64)
+		return f, err == nil && !math.IsNaN(f) && !math.IsInf(f, 0)
+	default:
+		return 0, false
+	}
 }

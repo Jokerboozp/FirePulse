@@ -18,6 +18,16 @@ export interface KnowledgeSource {
   chunkIndex: number | null
   score: number | null
 }
+export interface ToolChart {
+  deviceId: string
+  property: string
+  count: number
+  min: number
+  max: number
+  first: number
+  latest: number
+  points: [number, number][]
+}
 export interface ToolCall {
   id: string
   toolCallId: string
@@ -30,6 +40,7 @@ export interface ToolCall {
   startedAt: number
   durationMs: number | null
   sources?: KnowledgeSource[]
+  chart?: ToolChart | null
 }
 export interface RunEvent {
   id: string
@@ -43,6 +54,7 @@ export interface RunRecord {
   id: string
   runId: string
   traceId: string
+  prompt?: string
   status: string
   workflowId: string
   workflowName: string
@@ -158,6 +170,30 @@ function knowledgeSources(value: unknown): KnowledgeSource[] {
     chunkIndex: Number.isInteger(item?.chunkIndex) ? item.chunkIndex : null,
     score: Number.isFinite(item?.score) ? item.score : null
   }))
+}
+
+function toolChart(value: unknown): ToolChart | null {
+  if (!value || typeof value !== 'object') return null
+  const raw = value as Record<string, any>
+  if (!Array.isArray(raw.points) || raw.points.length < 2) return null
+  const points: [number, number][] = []
+  for (const item of raw.points.slice(0, 120)) {
+    if (Array.isArray(item) && Number.isFinite(Number(item[0])) && Number.isFinite(Number(item[1]))) {
+      points.push([Number(item[0]), Number(item[1])])
+    }
+  }
+  if (points.length < 2) return null
+  const vals = points.map(p => p[1])
+  return {
+    deviceId: safeText(raw.deviceId || ''),
+    property: safeText(raw.property || ''),
+    count: Number.isFinite(Number(raw.count)) ? Number(raw.count) : points.length,
+    min: Number.isFinite(Number(raw.min)) ? Number(raw.min) : Math.min(...vals),
+    max: Number.isFinite(Number(raw.max)) ? Number(raw.max) : Math.max(...vals),
+    first: Number.isFinite(Number(raw.first)) ? Number(raw.first) : vals[0],
+    latest: Number.isFinite(Number(raw.latest)) ? Number(raw.latest) : vals[vals.length - 1],
+    points
+  }
 }
 
 function addRunEvent(run: RunRecord, event: StreamEvent, label: string, status = 'info', detail: unknown = '') {
@@ -394,6 +430,8 @@ function createAIConversation({ identity, storage, stream }: ConversationOptions
         tool.status = event.success === false || ['failed', 'error'].includes(event.status) || toolError ? 'failed' : 'succeeded'
         tool.outputSummary = event.outputSummary || event.output?.summary || ''
         tool.sources = knowledgeSources(event.sources)
+        const parsedChart = toolChart(event.chart)
+        if (parsedChart) tool.chart = parsedChart
         tool.error = toolError?.message || ''
         tool.durationMs = event.durationMs ?? (event.completedAt ? Math.max(0, timestamp(event.completedAt) - tool.startedAt) : null)
         addRunEvent(
@@ -466,6 +504,7 @@ function createAIConversation({ identity, storage, stream }: ConversationOptions
       id: makeId('run'),
       runId: '',
       traceId: '',
+      prompt: text,
       status: 'running',
       workflowId: selectedWorkflowId.value,
       workflowName,
@@ -475,7 +514,16 @@ function createAIConversation({ identity, storage, stream }: ConversationOptions
       finishedAt: null,
       durationMs: null,
       usage: null,
-      events: [],
+      events: [
+        {
+          id: makeId('event'),
+          type: 'run.queued',
+          label: '已提交问题，等待智能体响应',
+          status: 'running',
+          detail: safeText(text),
+          createdAt
+        }
+      ],
       tools: [],
       error: null
     })
@@ -644,6 +692,7 @@ function createAIConversation({ identity, storage, stream }: ConversationOptions
                 id: makeId('run'),
                 runId: storedRun?.runId || item.runId || '',
                 traceId: '',
+                prompt,
                 status,
                 workflowId: storedRun?.workflowId || meta.workflowId || selectedWorkflowId.value,
                 workflowName: meta.workflowName || '',

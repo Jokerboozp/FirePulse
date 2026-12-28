@@ -44,7 +44,11 @@ func (t evidenceTool) InvokableRun(ctx context.Context, args string, opts ...too
 	ctx, cancel := branchContext(ctx)
 	defer cancel()
 	payload, _ := json.Marshal(map[string]string{"request": data})
-	return t.InvokableTool.InvokableRun(ctx, string(payload), opts...)
+	out, err := t.InvokableTool.InvokableRun(ctx, string(payload), opts...)
+	if err == nil && strings.TrimSpace(out) == "" {
+		return "", errors.New("专家未返回有效分析内容")
+	}
+	return out, err
 }
 
 func (r *Runtime) opsExperts(ctx context.Context, cfg ports.AIPluginConfig, limit int, o *runObserver) ([]tool.BaseTool, error) {

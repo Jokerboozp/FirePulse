@@ -4,9 +4,10 @@ import ToolCallCard from './ToolCallCard.vue'
 
 const props = defineProps({
   modelValue: { type: Boolean, default: false },
-  run: { type: Object, default: null }
+  run: { type: Object, default: null },
+  activeRun: { type: Object, default: null }
 })
-const emit = defineEmits(['update:modelValue'])
+const emit = defineEmits(['update:modelValue', 'select-run'])
 
 const statusMeta = computed(
   () =>
@@ -36,6 +37,13 @@ function formatClock(value) {
     </template>
 
     <div v-if="run" class="trace-body">
+      <div v-if="activeRun && activeRun.id !== run.id" class="trace-live-banner">
+        <span>当前有正在运行的对话，可切换到实时轨迹</span>
+        <ui-button size="small" type="primary" plain @click="emit('select-run', activeRun)">查看当前运行</ui-button>
+      </div>
+
+      <p v-if="run.prompt" class="trace-prompt"><strong>提问：</strong>{{ run.prompt }}</p>
+
       <section class="run-summary">
         <div>
           <small>状态</small><ui-tag :type="statusMeta.type" effect="light">{{ statusMeta.label }}</ui-tag>
@@ -122,6 +130,35 @@ function formatClock(value) {
   min-width: 0;
   max-width: 100%;
   gap: 18px;
+}
+.trace-live-banner {
+  min-width: 0;
+  padding: 9px 12px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  background: var(--primary-soft);
+  border: 1px solid var(--primary-border);
+  border-radius: var(--radius-md);
+  color: var(--primary-text);
+  font-size: 12px;
+}
+.trace-prompt {
+  min-width: 0;
+  margin: 0;
+  padding: 9px 12px;
+  background: var(--surface-muted);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  color: var(--text);
+  font-size: 12px;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+.trace-prompt strong {
+  color: var(--text-strong);
 }
 .run-summary {
   padding: 13px;

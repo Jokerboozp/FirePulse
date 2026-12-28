@@ -2,6 +2,7 @@
 // 智能助手对话面板：智能体选择、快捷提问、消息列表（自动跟随与回到底部）和输入框。
 // 对话状态由页面持有，面板只负责展示与交互，通过事件把操作交给页面。
 import { nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { ArrowDown } from '@lucide/vue'
 import MessageItem from './MessageItem.vue'
 
 const props = defineProps({
@@ -87,12 +88,13 @@ defineExpose({ follow, scheduleScroll })
         </div>
         <div class="chat-header-actions">
           <ui-button
+            :type="sending ? 'primary' : 'default'"
             plain
             size="small"
             :disabled="!hasRuns"
-            :title="hasRuns ? '查看最近一次运行轨迹' : '发送提问或打开历史对话后可查看运行轨迹'"
+            :title="hasRuns ? (sending ? '查看当前运行中的实时轨迹' : '查看最近一次运行轨迹') : '发送提问或打开历史对话后可查看运行轨迹'"
             @click="emit('trace-latest')"
-            >运行轨迹</ui-button
+            >{{ sending ? '运行轨迹（运行中）' : '运行轨迹' }}</ui-button
           >
         </div>
       </div>
@@ -115,20 +117,25 @@ defineExpose({ follow, scheduleScroll })
         </button>
       </div>
     </div>
-    <div ref="log" class="chat-log" aria-live="polite" @scroll.passive="trackScroll">
-      <MessageItem
-        v-for="(message, index) in messages"
-        :key="message.id"
-        :message="message"
-        :last="index === messages.length - 1"
-        :sending="sending"
-        @retry="message => emit('retry', message)"
-        @copy="message => emit('copy', message)"
-        @trace="value => emit('trace', value)"
-        @edit-rule-draft="message => emit('edit-rule-draft', message)"
-      />
+    <div class="chat-log-wrap">
+      <div ref="log" class="chat-log" aria-live="polite" @scroll.passive="trackScroll">
+        <MessageItem
+          v-for="(message, index) in messages"
+          :key="message.id"
+          :message="message"
+          :last="index === messages.length - 1"
+          :sending="sending"
+          @retry="message => emit('retry', message)"
+          @copy="message => emit('copy', message)"
+          @trace="value => emit('trace', value)"
+          @edit-rule-draft="message => emit('edit-rule-draft', message)"
+        />
+      </div>
+      <button v-if="!followOutput" type="button" class="chat-back-bottom" @click="follow">
+        <ArrowDown class="chat-back-bottom__icon" />
+        <span>回到底部</span>
+      </button>
     </div>
-    <ui-button v-if="!followOutput" class="chat-back-bottom" size="small" @click="follow">回到底部</ui-button>
     <div class="chat-compose">
       <ui-input
         v-model="question"
@@ -262,6 +269,13 @@ defineExpose({ follow, scheduleScroll })
   opacity: 0.5;
   cursor: not-allowed;
 }
+.chat-log-wrap {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
 .chat-log {
   flex: 1;
   min-height: 0;
@@ -271,10 +285,38 @@ defineExpose({ follow, scheduleScroll })
 }
 .chat-back-bottom {
   position: absolute;
-  right: 24px;
-  bottom: 96px;
-  z-index: 1;
-  box-shadow: var(--shadow-sm);
+  left: 50%;
+  bottom: 14px;
+  transform: translateX(-50%);
+  z-index: 2;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 6px 14px;
+  color: var(--text-strong);
+  background: var(--surface-elevated);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-full);
+  box-shadow: var(--shadow-md);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1;
+  cursor: pointer;
+  transition:
+    background-color 0.15s ease,
+    border-color 0.15s ease,
+    box-shadow 0.15s ease;
+}
+.chat-back-bottom:hover {
+  color: var(--primary-text);
+  background: var(--surface);
+  border-color: var(--primary-border);
+  box-shadow: var(--shadow-lg);
+}
+.chat-back-bottom__icon {
+  width: 13px;
+  height: 13px;
+  flex: none;
 }
 .chat-compose {
   flex: none;
