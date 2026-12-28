@@ -64,18 +64,28 @@ function safeSummary(value) {
 
 <style scoped>
 .tool-sources {
+  min-width: 0;
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 2px;
   margin: 8px 0 0;
   padding-left: 20px;
   color: var(--text-secondary);
   font-size: var(--font-size-sm);
 }
+.tool-sources li {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
 .tool-sources small {
   margin-left: var(--space-2);
   color: var(--text-muted);
 }
 .tool-card {
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
   margin-top: 10px;
   padding: 10px 11px;
   background: var(--surface);
@@ -142,12 +152,16 @@ function safeSummary(value) {
   font-size: 12px;
 }
 .tool-details {
+  min-width: 0;
   margin: 7px 0 0 34px;
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 8px;
 }
 .tool-details section {
+  min-width: 0;
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 4px;
 }
 .tool-details strong {
@@ -155,6 +169,7 @@ function safeSummary(value) {
   font-size: 12px;
 }
 .tool-details pre {
+  min-width: 0;
   max-height: 180px;
   margin: 0;
   padding: 8px;
@@ -169,6 +184,7 @@ function safeSummary(value) {
     Menlo,
     monospace;
   white-space: pre-wrap;
+  overflow-wrap: anywhere;
   word-break: break-word;
 }
 .tool-meta .ui-button {

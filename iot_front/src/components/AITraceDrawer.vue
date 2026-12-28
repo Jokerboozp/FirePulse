@@ -118,10 +118,14 @@ function formatClock(value) {
 }
 .trace-body {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
+  max-width: 100%;
   gap: 18px;
 }
 .run-summary {
   padding: 13px;
+  min-width: 0;
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 13px;
@@ -139,13 +143,15 @@ function formatClock(value) {
   font-size: 12px;
 }
 .run-summary strong {
-  overflow: hidden;
+  min-width: 0;
   color: var(--text);
   font-size: 13px;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 .trace-identifiers {
+  min-width: 0;
   display: grid;
   gap: 4px;
   color: var(--text-muted);
@@ -154,19 +160,24 @@ function formatClock(value) {
     SFMono-Regular,
     Menlo,
     monospace;
+  overflow-wrap: anywhere;
   word-break: break-all;
 }
 .run-error {
   margin-top: -4px;
 }
 .trace-section {
+  min-width: 0;
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 9px;
 }
 .section-title {
+  min-width: 0;
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 8px;
   padding-bottom: 8px;
   border-bottom: 1px solid var(--border);
 }
@@ -174,16 +185,19 @@ function formatClock(value) {
   font-size: 13px;
 }
 .section-title span {
+  flex: none;
   color: var(--text-muted);
   font-size: 12px;
 }
 .trace-list {
+  min-width: 0;
   margin: 0;
   padding: 0;
   list-style: none;
 }
 .trace-list li {
   position: relative;
+  min-width: 0;
   min-height: 52px;
   padding: 0 0 14px 23px;
 }
@@ -216,22 +230,30 @@ function formatClock(value) {
   border-color: var(--danger);
 }
 .trace-list li > div {
+  min-width: 0;
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 3px;
 }
 .trace-list strong {
+  min-width: 0;
   color: var(--text);
   font-size: 13px;
+  overflow-wrap: anywhere;
 }
 .trace-list small {
   color: var(--text-muted);
   font-size: 12px;
 }
 .trace-list p {
+  min-width: 0;
   margin: 2px 0 0;
   color: var(--text);
   font-size: 12px;
   line-height: 1.55;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 @media (max-width: 480px) {
   .run-summary {
