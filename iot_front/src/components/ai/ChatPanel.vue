@@ -86,7 +86,14 @@ defineExpose({ follow, scheduleScroll })
           /></ui-select>
         </div>
         <div class="chat-header-actions">
-          <ui-button plain size="small" :disabled="!hasRuns" @click="emit('trace-latest')">运行轨迹</ui-button>
+          <ui-button
+            plain
+            size="small"
+            :disabled="!hasRuns"
+            :title="hasRuns ? '查看最近一次运行轨迹' : '发送提问或打开历史对话后可查看运行轨迹'"
+            @click="emit('trace-latest')"
+            >运行轨迹</ui-button
+          >
         </div>
       </div>
     </template>

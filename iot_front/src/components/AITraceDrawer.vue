@@ -49,6 +49,10 @@ function formatClock(value) {
         <div>
           <small>耗时</small><strong>{{ run.durationMs != null ? `${run.durationMs} 毫秒` : '—' }}</strong>
         </div>
+        <div v-if="run.usage">
+          <small>词元消耗</small
+          ><strong>{{ Number(run.usage.inputTokens || 0) + Number(run.usage.outputTokens || 0) }}（入 {{ run.usage.inputTokens || 0 }} / 出 {{ run.usage.outputTokens || 0 }}）</strong>
+        </div>
       </section>
 
       <div class="trace-identifiers">

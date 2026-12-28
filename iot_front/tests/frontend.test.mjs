@@ -223,12 +223,30 @@ test('opening a saved AI conversation restores its turns and keeps failed answer
     { tenant: 'tenant-a', user: 'alice' },
     { storage: memoryStorage(), stream: manualAIStream().stream }
   )
-  conversation.openConversation('saved-1', [
-    { seq: 1, role: 'user', text: '一号楼告警', status: 'SUCCEEDED' },
-    { seq: 2, role: 'assistant', text: '共 2 条', status: 'SUCCEEDED' },
-    { seq: 3, role: 'user', text: '继续分析', status: 'TIMEOUT' },
-    { seq: 4, role: 'assistant', text: '', status: 'TIMEOUT' }
-  ])
+  conversation.openConversation(
+    'saved-1',
+    [
+      { seq: 1, role: 'user', text: '一号楼告警', status: 'SUCCEEDED', createdAt: 1000 },
+      { seq: 2, role: 'assistant', text: '共 2 条', status: 'SUCCEEDED', runId: 'run-1', createdAt: 2000 },
+      { seq: 3, role: 'user', text: '继续分析', status: 'TIMEOUT', createdAt: 3000 },
+      { seq: 4, role: 'assistant', text: '', status: 'TIMEOUT', runId: 'run-2', createdAt: 4000 }
+    ],
+    [
+      {
+        runId: 'run-1',
+        workflowId: 'ops-assistant',
+        model: 'deepseek-flash',
+        promptVersion: 'chat-v1@1.0.0',
+        toolCalls: 2,
+        durationMs: 1250,
+        usageReported: true,
+        usage: { inputTokens: 100, outputTokens: 40 },
+        status: 'SUCCEEDED',
+        startedAt: 1100,
+        finishedAt: 2350
+      }
+    ]
+  )
   const messages = conversation.messages.value
   assert.equal(conversation.conversationId.value, 'saved-1')
   assert.deepEqual(
@@ -243,8 +261,14 @@ test('opening a saved AI conversation restores its turns and keeps failed answer
   assert.equal(messages[1].prompt, '一号楼告警')
   assert.equal(messages[3].prompt, '继续分析')
   assert.ok(messages[3].error)
+  assert.equal(conversation.runs.value.length, 2)
+  assert.equal(messages[1].runKey, conversation.runs.value[1].id)
+  assert.equal(conversation.runs.value[1].model, 'deepseek-flash')
+  assert.equal(conversation.runs.value[1].durationMs, 1250)
+  assert.equal(conversation.runs.value[0].runId, 'run-2')
   conversation.openConversation('saved-2', [])
   assert.equal(conversation.messages.value[0].id, 'welcome')
+  assert.equal(conversation.runs.value.length, 0)
 })
 
 function memoryStorage() {

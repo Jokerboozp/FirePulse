@@ -1481,6 +1481,7 @@ func TestChatConversationsBelongToTheUser(t *testing.T) {
 	engine := core.New(devicescope.Wrap(repo), archive, local.NewBus(), local.NewRealtime(), parser.NewRegistry(parser.JSONParser{}), slog.New(slog.NewTextHandler(io.Discard, nil)))
 	engine.AIWorkflows = &captureWorkflowRuntime{}
 	engine.AIConversations = repo
+	engine.AIRuns = repo
 	cfg := config.Load()
 	cfg.JWTSecret = "test-secret-at-least-32-characters"
 	engine.MCPTokens = mcpTokens(cfg)
@@ -1506,6 +1507,9 @@ func TestChatConversationsBelongToTheUser(t *testing.T) {
 	detail := requestJSON(t, server.Client(), http.MethodGet, server.URL+"/api/v1/ai/conversations/conversation_1", alice, nil, http.StatusOK)
 	if messages := detail["messages"].([]any); len(messages) != 4 || messages[2].(map[string]any)["text"] != "第二个问题" || messages[3].(map[string]any)["role"] != "assistant" {
 		t.Fatalf("conversation messages %#v", detail)
+	}
+	if runs, ok := detail["runs"].([]any); !ok || len(runs) != 2 {
+		t.Fatalf("conversation runs %#v", detail["runs"])
 	}
 	other := token("admin", "tenant-b")
 	if items := requestJSON(t, server.Client(), http.MethodGet, server.URL+"/api/v1/ai/conversations?workflowId=ops-assistant", other, nil, http.StatusOK)["items"].([]any); len(items) != 0 {

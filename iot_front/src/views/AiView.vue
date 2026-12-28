@@ -179,9 +179,18 @@ function newConversation() {
   traceVisible.value = false
 }
 async function openConversation(id) {
+  if (id === conversationId.value && runs.value.length > 0) {
+    chatPanel.value?.follow()
+    return
+  }
   try {
     const result = await api(`/api/v1/ai/conversations/${encodeURIComponent(id)}`)
-    conversation.openConversation(id, Array.isArray(result?.messages) ? result.messages : [])
+    conversation.openConversation(
+      id,
+      Array.isArray(result?.messages) ? result.messages : [],
+      Array.isArray(result?.runs) ? result.runs : [],
+      { workflowId: result?.conversation?.workflowId || selectedWorkflowId.value, workflowName: agentName(selectedWorkflow.value) }
+    )
     selectedRunKey.value = ''
     traceVisible.value = false
     chatPanel.value?.follow()

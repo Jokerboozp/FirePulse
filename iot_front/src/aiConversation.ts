@@ -89,7 +89,22 @@ interface StoredTurn {
   role: string
   status: string
   text?: string
+  runId?: string
   createdAt?: number
+}
+interface StoredRun {
+  runId: string
+  workflowId?: string
+  promptVersion?: string
+  model?: string
+  usage?: AIUsage
+  usageReported?: boolean
+  toolCalls?: number
+  durationMs?: number
+  status?: string
+  error?: string
+  startedAt?: number
+  finishedAt?: number
 }
 
 // 智能助手的对话与运行状态放在页面组件之外：切换到其他菜单页面时流式请求继续运行，
@@ -537,9 +552,23 @@ function createAIConversation({ identity, storage, stream }: ConversationOptions
     persist()
   }
 
-  // 打开服务端保存的历史对话：只有问答正文，没有工具卡片与运行轨迹。
-  function openConversation(id: string, items: StoredTurn[]) {
+  // 打开服务端保存的历史对话：同步还原每轮问答与服务端运行摘要，保证历史对话也可查看运行轨迹。
+  function openConversation(
+    id: string,
+    items: StoredTurn[],
+    serverRuns: StoredRun[] = [],
+    meta: { workflowId?: string; workflowName?: string } = {}
+  ) {
     if (sending.value || !id) return
+    const existingByRunId = new Map<string, RunRecord>()
+    for (const run of runs.value) {
+      if (run.runId) existingByRunId.set(run.runId, run)
+    }
+    const serverByRunId = new Map<string, StoredRun>()
+    for (const run of Array.isArray(serverRuns) ? serverRuns : []) {
+      if (run?.runId) serverByRunId.set(run.runId, run)
+    }
+    const rebuiltRuns: RunRecord[] = []
     let prompt = ''
     messages.value = items.length
       ? items.map(item => {
@@ -552,15 +581,93 @@ function createAIConversation({ identity, storage, stream }: ConversationOptions
             tools: [],
             createdAt: item.createdAt
           }
-          if (item.role === 'user') prompt = item.text || ''
-          else {
+          if (item.role === 'user') {
+            prompt = item.text || ''
+          } else {
             message.prompt = prompt
-            message.error = status === 'failed' ? { message: '该轮运行未能完成' } : null
+            const cached = item.runId ? existingByRunId.get(item.runId) : undefined
+            const storedRun = item.runId ? serverByRunId.get(item.runId) : undefined
+            const errorMessage = storedRun?.error || '该轮运行未能完成'
+            message.error = status === 'failed' ? { message: errorMessage } : null
+            if (cached) {
+              message.runKey = cached.id
+              message.runId = cached.runId
+              message.durationMs = cached.durationMs
+              message.usage = cached.usage
+              message.tools = cached.tools
+              rebuiltRuns.push(cached)
+            } else {
+              const startedAt = storedRun?.startedAt || item.createdAt || Date.now()
+              const finishedAt = storedRun?.finishedAt || item.createdAt || null
+              const durationMs = typeof storedRun?.durationMs === 'number' ? storedRun.durationMs : null
+              const usage = storedRun?.usageReported && storedRun.usage ? storedRun.usage : null
+              const events: RunEvent[] = [
+                {
+                  id: makeId('event'),
+                  type: 'run.started',
+                  label: '工作流服务开始运行',
+                  status: 'running',
+                  detail: [storedRun?.model, storedRun?.promptVersion].filter(Boolean).join(' · ') || '来自服务端历史记录',
+                  createdAt: startedAt
+                }
+              ]
+              if (storedRun && Number(storedRun.toolCalls) > 0) {
+                events.push({
+                  id: makeId('event'),
+                  type: 'tool.completed',
+                  label: `工具 / 专家调用汇总`,
+                  status: 'info',
+                  detail: `本轮共调用 ${storedRun.toolCalls} 次（历史对话仅保留服务端汇总记录）`,
+                  createdAt: finishedAt || startedAt
+                })
+              }
+              const terminalLabel =
+                status === 'succeeded' ? '工作流服务运行完成' : status === 'canceled' ? '工作流运行已停止' : '工作流服务运行失败'
+              const terminalDetail =
+                status === 'failed'
+                  ? errorMessage
+                  : [
+                      durationMs != null ? `${durationMs} 毫秒` : '',
+                      usage ? `输入 ${usage.inputTokens || 0} / 输出 ${usage.outputTokens || 0} 词元` : ''
+                    ]
+                      .filter(Boolean)
+                      .join(' · ')
+              events.push({
+                id: makeId('event'),
+                type: status === 'succeeded' ? 'run.completed' : 'run.failed',
+                label: terminalLabel,
+                status: status === 'succeeded' ? 'success' : status === 'canceled' ? 'warning' : 'danger',
+                detail: terminalDetail,
+                createdAt: finishedAt || startedAt
+              })
+              const run: RunRecord = {
+                id: makeId('run'),
+                runId: storedRun?.runId || item.runId || '',
+                traceId: '',
+                status,
+                workflowId: storedRun?.workflowId || meta.workflowId || selectedWorkflowId.value,
+                workflowName: meta.workflowName || '',
+                provider: '',
+                model: storedRun?.model || '',
+                startedAt,
+                finishedAt,
+                durationMs,
+                usage,
+                events,
+                tools: [],
+                error: status === 'failed' ? { message: errorMessage } : null
+              }
+              message.runKey = run.id
+              message.runId = run.runId
+              message.durationMs = run.durationMs
+              message.usage = run.usage
+              rebuiltRuns.push(run)
+            }
           }
           return message
         })
       : [welcomeMessage()]
-    runs.value = []
+    runs.value = rebuiltRuns.reverse()
     conversationId.value = id
     persist()
     notify()

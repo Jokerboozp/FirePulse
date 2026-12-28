@@ -1,12 +1,15 @@
 package httpapi
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"strconv"
 	"strings"
 
+	"iot-platform/internal/auth"
 	"iot-platform/internal/model"
+	"iot-platform/internal/ports"
 )
 
 // Assistant conversations belong to the signed-in user: every request is
@@ -60,7 +63,56 @@ func (s *Server) getAIConversation(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err, "")
 		return
 	}
-	write(w, http.StatusOK, map[string]any{"conversation": conversation, "messages": messages})
+	runs := s.conversationRuns(r.Context(), c, conversation.WorkflowID, messages)
+	write(w, http.StatusOK, map[string]any{"conversation": conversation, "messages": messages, "runs": runs})
+}
+
+// conversationRuns returns finished run metadata for assistant turns in this
+// conversation only, scoped to the signed-in tenant and user.
+func (s *Server) conversationRuns(ctx context.Context, c auth.Claims, workflowID string, messages []model.AIConversationMessage) []model.AIRunRecord {
+	if s.engine.AIRuns == nil || len(messages) == 0 {
+		return []model.AIRunRecord{}
+	}
+	want := make(map[string]struct{})
+	var earliest, latest int64
+	for _, m := range messages {
+		if m.RunID == "" {
+			continue
+		}
+		want[m.RunID] = struct{}{}
+		if m.CreatedAt > 0 {
+			if earliest == 0 || m.CreatedAt < earliest {
+				earliest = m.CreatedAt
+			}
+			if m.CreatedAt > latest {
+				latest = m.CreatedAt
+			}
+		}
+	}
+	if len(want) == 0 {
+		return []model.AIRunRecord{}
+	}
+	filter := ports.AIRunFilter{TenantID: c.TenantID, WorkflowID: workflowID, Limit: 200}
+	if earliest > 0 {
+		filter.Start = max(0, earliest-10*60*1000)
+	}
+	if latest > 0 {
+		filter.End = latest + 60*1000
+	}
+	items, _, err := s.engine.AIRuns.ListAIRuns(ctx, filter)
+	if err != nil {
+		return []model.AIRunRecord{}
+	}
+	out := make([]model.AIRunRecord, 0, len(want))
+	for _, item := range items {
+		if item.TenantID != c.TenantID || item.Actor != c.Username {
+			continue
+		}
+		if _, ok := want[item.RunID]; ok {
+			out = append(out, item)
+		}
+	}
+	return out
 }
 
 func (s *Server) deleteAIConversation(w http.ResponseWriter, r *http.Request) {
