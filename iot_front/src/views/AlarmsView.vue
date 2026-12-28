@@ -835,14 +835,14 @@ const alarmClusters = computed(() => {
               >
             </div></template
           >
-          <div v-if="analysisProgress" class="analysis-progress" aria-live="polite">
+          <div v-if="analysisProgress && analysisProgress.status !== 'succeeded'" class="analysis-progress" aria-live="polite">
             <div class="analysis-progress-heading">
               <strong>{{ analysisProgress.message || '智能正在处理' }}</strong
               ><span v-if="hasProgress">{{ progressPercent }}%</span>
             </div>
             <ui-progress v-if="hasProgress" :percentage="progressPercent" :status="progressStatus" :stroke-width="10" />
             <small v-if="analysisProgress.status === 'running'">{{ formatRemaining(analysisProgress.estimatedRemainingMs) }}</small>
-            <small v-else>{{ analysisProgress.status === 'succeeded' ? '处理完成' : analysisProgress.error || '处理失败' }}</small>
+            <small v-else>{{ analysisProgress.error || '处理失败' }}</small>
           </div>
           <ui-empty v-if="!analysis && !analysisLoading" description="该告警尚未研判，点击“开始研判”后执行" />
           <AlarmAnalysisResult

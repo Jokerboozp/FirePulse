@@ -26,9 +26,8 @@ const props = defineProps({
 
 const highlightedKey = ref('')
 const expandedLists = reactive({})
+const evidenceGroupEl = ref(null)
 let highlightTimer = 0
-
-const riskAlertType = value => ({ danger: 'error', warning: 'warning', success: 'success' })[tagType(value)] || 'info'
 
 const fieldLabels = {
   deviceCategory: '设备品类',
@@ -461,6 +460,13 @@ const falseAlarmTone = computed(() => {
   return 'neutral'
 })
 
+const providerSummary = computed(() => {
+  const list = props.analysis?.providers || []
+  if (!list.length) return ''
+  const ok = list.filter(p => !p.error && p.status === 'ok').length
+  return `${ok}/${list.length} 采集器命中`
+})
+
 function causePercent(cause) {
   const n = Number(cause?.confidence)
   if (!Number.isFinite(n)) return 0
@@ -473,6 +479,7 @@ function causeCategoryLabel(category) {
 }
 
 function showEvidence(key) {
+  if (evidenceGroupEl.value) evidenceGroupEl.value.open = true
   const el = document.getElementById('analysis-evidence-' + key)
   if (!el) return
   el.open = true
@@ -518,51 +525,56 @@ function analysisKnowledgeText(item) {
       </div>
     </div>
 
-    <!-- 结论摘要与关键指标 -->
-    <section class="analysis-summary">
-      <ui-alert :title="analysis.summary || '智能未返回摘要'" :type="riskAlertType(analysis.riskLevel)" :closable="false" />
-      <div class="analysis-meta-strip">
-        <span class="meta-item">
-          <span class="meta-item__label">风险等级</span>
+    <!-- 研判结论（统一收口：结论标签 + 摘要 + 待核实 + 折叠判据明细） -->
+    <section class="conclusion-card" :class="`conclusion-card--${falseAlarmTone}`">
+      <div class="conclusion-card__head">
+        <div class="conclusion-card__badges">
           <ui-tag :type="tagType(analysis.riskLevel)" :class="{ 'tag-critical': isCritical(analysis.riskLevel) }" size="small" round>
-            {{ alarmLevel(analysis.riskLevel) }}
+            风险：{{ alarmLevel(analysis.riskLevel) }}
           </ui-tag>
-        </span>
-        <span class="meta-item">
-          <span class="meta-item__label">综合置信度</span>
-          <strong class="meta-item__val">{{ confidencePercent == null ? '—' : `${confidencePercent}%` }}</strong>
+          <ui-tag
+            v-if="analysis.suspectedFalseAlarm != null"
+            :type="analysis.suspectedFalseAlarm ? 'warning' : 'info'"
+            size="small"
+            round
+          >
+            {{ falseAlarmTitle }}
+          </ui-tag>
+        </div>
+        <span v-if="confidencePercent != null" class="conclusion-card__confidence">
+          置信度 <strong>{{ confidencePercent }}%</strong>
         </span>
       </div>
-    </section>
 
-    <!-- 误报研判结论、待核实与采集器状态 -->
-    <section
-      v-if="analysis.suspectedFalseAlarm != null || analysis.uncertainty || analysis.falseAlarmBasis || analysis.providers?.length"
-      class="analysis-section callout-card"
-      :class="`callout-card--${falseAlarmTone}`"
-    >
-      <div v-if="analysis.suspectedFalseAlarm != null || analysis.falseAlarmBasis || analysis.uncertainty" class="callout-card__body">
-        <div class="callout-card__head">
-          <strong>{{ falseAlarmTitle }}</strong>
-        </div>
-        <p v-if="analysis.falseAlarmBasis" class="callout-card__text">{{ analysis.falseAlarmBasis }}</p>
-        <div v-if="analysis.uncertainty" class="uncertainty-box">
-          <span class="uncertainty-box__tag">待核实</span>
-          <span>{{ analysis.uncertainty }}</span>
-        </div>
+      <p class="conclusion-card__summary">{{ analysis.summary || '智能未返回摘要' }}</p>
+
+      <div v-if="analysis.uncertainty" class="uncertainty-box">
+        <span class="uncertainty-box__tag">待核实</span>
+        <span>{{ analysis.uncertainty }}</span>
       </div>
-      <div v-if="analysis.providers?.length" class="provider-strip">
-        <span
-          v-for="p in analysis.providers"
-          :key="p.id"
-          class="provider-pill"
-          :class="p.error ? 'is-error' : p.status === 'ok' ? 'is-ok' : 'is-empty'"
-        >
-          <span class="provider-pill__dot" aria-hidden="true" />
-          <span>{{ p.name }}</span>
-          <small>{{ p.error || (p.status === 'ok' ? '已采集' : '暂无证据') }}</small>
-        </span>
-      </div>
+
+      <details v-if="analysis.falseAlarmBasis || analysis.providers?.length" class="conclusion-extra">
+        <summary class="conclusion-extra__summary">
+          <ChevronRight class="evidence-card__chevron" :size="14" aria-hidden="true" />
+          <span>查看研判依据与采集状态</span>
+          <small v-if="providerSummary">{{ providerSummary }}</small>
+        </summary>
+        <div class="conclusion-extra__body">
+          <p v-if="analysis.falseAlarmBasis" class="callout-card__text">{{ analysis.falseAlarmBasis }}</p>
+          <div v-if="analysis.providers?.length" class="provider-strip">
+            <span
+              v-for="p in analysis.providers"
+              :key="p.id"
+              class="provider-pill"
+              :class="p.error ? 'is-error' : p.status === 'ok' ? 'is-ok' : 'is-empty'"
+            >
+              <span class="provider-pill__dot" aria-hidden="true" />
+              <span>{{ p.name }}</span>
+              <small>{{ p.error || (p.status === 'ok' ? '已采集' : '暂无证据') }}</small>
+            </span>
+          </div>
+        </div>
+      </details>
     </section>
 
     <!-- 可能原因 -->
@@ -632,12 +644,15 @@ function analysisKnowledgeText(item) {
       </ol>
     </section>
 
-    <!-- 归因证据 -->
-    <section v-if="evidenceView.length" class="analysis-section">
-      <div class="analysis-section__head">
-        <strong>归因证据</strong>
+    <!-- 归因证据（默认收起，点击原因中的“依据”标签可一键展开并定位） -->
+    <details v-if="evidenceView.length" ref="evidenceGroupEl" class="evidence-group">
+      <summary class="evidence-group__summary">
+        <span class="evidence-card__title">
+          <ChevronRight class="evidence-card__chevron" :size="15" aria-hidden="true" />
+          <span>归因证据明细</span>
+        </span>
         <span class="section-count">{{ evidenceView.length }} 项</span>
-      </div>
+      </summary>
       <div class="evidence-list">
         <details
           v-for="ev in evidenceView"
@@ -764,7 +779,7 @@ function analysisKnowledgeText(item) {
           </div>
         </details>
       </div>
-    </section>
+    </details>
 
     <!-- 底部元信息 -->
     <footer class="analysis-footer">
@@ -778,8 +793,8 @@ function analysisKnowledgeText(item) {
 <style scoped>
 .analysis-panel {
   display: grid;
-  gap: 16px;
-  line-height: 1.65;
+  gap: 14px;
+  line-height: 1.6;
   color: var(--text);
 }
 
@@ -824,38 +839,88 @@ function analysisKnowledgeText(item) {
   white-space: nowrap;
 }
 
-.analysis-summary {
+/* 研判结论卡 */
+.conclusion-card {
   display: grid;
   gap: 10px;
-}
-.analysis-meta-strip {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 10px 18px;
-  padding: 8px 12px;
-  background: var(--surface-inset);
-  border: 1px solid var(--border);
+  padding: 12px 14px;
   border-radius: var(--radius-md);
-  font-size: 13px;
+  border: 1px solid var(--border);
+  border-left-width: 3px;
+  background: var(--surface-inset);
 }
-.meta-item {
+.conclusion-card--warning {
+  border-left-color: var(--warning);
+}
+.conclusion-card--info {
+  border-left-color: var(--info);
+}
+.conclusion-card--neutral {
+  border-left-color: var(--neutral-dot);
+}
+.conclusion-card__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.conclusion-card__badges {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.conclusion-card__confidence {
+  font-size: 12.5px;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+.conclusion-card__confidence strong {
+  color: var(--text-strong);
+}
+.conclusion-card__summary {
+  margin: 0;
+  font-size: 13.5px;
+  line-height: 1.65;
+  color: var(--text-strong);
+}
+.conclusion-extra {
+  border-top: 1px dashed var(--border);
+  padding-top: 8px;
+}
+.conclusion-extra__summary {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-}
-.meta-item__label {
-  color: var(--text-muted);
   font-size: 12px;
+  color: var(--text-secondary);
+  cursor: pointer;
+  list-style: none;
+  user-select: none;
 }
-.meta-item__val {
-  color: var(--text-strong);
-  font-variant-numeric: tabular-nums;
+.conclusion-extra__summary::-webkit-details-marker {
+  display: none;
+}
+.conclusion-extra__summary:hover {
+  color: var(--primary-text);
+}
+.conclusion-extra__summary small {
+  color: var(--text-muted);
+}
+.conclusion-extra[open] .evidence-card__chevron {
+  transform: rotate(90deg);
+  color: var(--primary-text);
+}
+.conclusion-extra__body {
+  display: grid;
+  gap: 8px;
+  margin-top: 8px;
 }
 
 .analysis-section {
   display: grid;
-  gap: 10px;
+  gap: 8px;
   min-width: 0;
 }
 .analysis-section__head {
@@ -863,10 +928,8 @@ function analysisKnowledgeText(item) {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding-bottom: 6px;
-  border-bottom: 1px solid var(--border);
   color: var(--text-strong);
-  font-size: 14px;
+  font-size: 13.5px;
 }
 .section-count {
   padding: 1px 8px;
@@ -881,15 +944,15 @@ function analysisKnowledgeText(item) {
 /* 可能原因卡片 */
 .cause-list {
   display: grid;
-  gap: 10px;
+  gap: 8px;
   margin: 0;
   padding: 0;
   list-style: none;
 }
 .cause-card {
   display: grid;
-  gap: 8px;
-  padding: 12px 14px;
+  gap: 6px;
+  padding: 10px 12px;
   background: var(--surface-inset);
   border: 1px solid var(--border);
   border-radius: var(--radius-md);
@@ -910,13 +973,13 @@ function analysisKnowledgeText(item) {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 22px;
-  height: 22px;
+  width: 20px;
+  height: 20px;
   border-radius: 50%;
   background: var(--primary-soft);
   border: 1px solid var(--primary-border);
   color: var(--primary-text);
-  font-size: 12px;
+  font-size: 11.5px;
   font-weight: 700;
   font-variant-numeric: tabular-nums;
 }
@@ -929,8 +992,8 @@ function analysisKnowledgeText(item) {
   font-variant-numeric: tabular-nums;
 }
 .confidence-track {
-  width: 60px;
-  height: 6px;
+  width: 56px;
+  height: 5px;
   border-radius: 999px;
   background: var(--track-bg);
   overflow: hidden;
@@ -943,38 +1006,37 @@ function analysisKnowledgeText(item) {
 }
 .cause-card__reason {
   margin: 0;
-  font-size: 13.5px;
-  line-height: 1.65;
+  font-size: 13px;
+  line-height: 1.6;
   color: var(--text);
 }
 .cause-card__evidence {
   display: flex;
   align-items: flex-start;
-  gap: 8px;
-  padding-top: 8px;
-  border-top: 1px dashed var(--border);
+  gap: 6px;
+  margin-top: 2px;
 }
 .cause-card__evidence-label {
   flex: 0 0 auto;
-  padding-top: 3px;
-  font-size: 12px;
+  padding-top: 2px;
+  font-size: 11.5px;
   color: var(--text-muted);
 }
 .cause-evidence-chips {
   display: flex;
   flex-wrap: wrap;
-  gap: 6px;
+  gap: 5px;
   min-width: 0;
 }
 .evidence-chip {
   display: inline-flex;
   align-items: center;
-  padding: 3px 10px;
+  padding: 2px 8px;
   border-radius: 999px;
   border: 1px solid var(--primary-border);
   background: var(--primary-soft);
   color: var(--primary-text);
-  font-size: 12px;
+  font-size: 11.5px;
   line-height: 1.4;
   cursor: pointer;
   transition: background 0.15s ease, border-color 0.15s ease;
@@ -984,47 +1046,22 @@ function analysisKnowledgeText(item) {
   border-color: var(--primary);
 }
 
-/* 误报研判与待核实卡片 */
-.callout-card {
-  padding: 12px 14px;
-  border-radius: var(--radius-md);
-  border: 1px solid var(--border);
-  border-left-width: 3px;
-  background: var(--surface-inset);
-}
-.callout-card--warning {
-  border-left-color: var(--warning);
-}
-.callout-card--info {
-  border-left-color: var(--info);
-}
-.callout-card--neutral {
-  border-left-color: var(--neutral-dot);
-}
-.callout-card__body {
-  display: grid;
-  gap: 8px;
-}
-.callout-card__head strong {
-  color: var(--text-strong);
-  font-size: 13.5px;
-}
 .callout-card__text {
   margin: 0;
-  font-size: 13px;
-  line-height: 1.65;
-  color: var(--text);
+  font-size: 12.5px;
+  line-height: 1.6;
+  color: var(--text-secondary);
 }
 .uncertainty-box {
   display: flex;
   align-items: flex-start;
   gap: 8px;
-  padding: 8px 10px;
+  padding: 7px 10px;
   border-radius: var(--radius-sm);
   background: var(--warning-soft);
   border: 1px solid var(--warning-border);
   font-size: 12.5px;
-  line-height: 1.6;
+  line-height: 1.55;
   color: var(--text);
 }
 .uncertainty-box__tag {
@@ -1041,18 +1078,16 @@ function analysisKnowledgeText(item) {
   display: flex;
   flex-wrap: wrap;
   gap: 6px;
-  padding-top: 8px;
-  border-top: 1px dashed var(--border);
 }
 .provider-pill {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  padding: 3px 9px;
+  padding: 2px 8px;
   border-radius: 999px;
   border: 1px solid var(--border);
   background: var(--surface);
-  font-size: 12px;
+  font-size: 11.5px;
   color: var(--text-secondary);
 }
 .provider-pill small {
@@ -1081,29 +1116,29 @@ function analysisKnowledgeText(item) {
 /* 建议处置步骤列表 */
 .suggestion-list {
   display: grid;
-  gap: 8px;
+  gap: 6px;
   margin: 0;
   padding: 0;
   list-style: none;
 }
 .suggestion-item {
   display: grid;
-  grid-template-columns: 22px minmax(0, 1fr);
+  grid-template-columns: 20px minmax(0, 1fr);
   align-items: start;
-  gap: 10px;
-  padding: 9px 12px;
+  gap: 8px;
+  padding: 7px 10px;
   border-radius: var(--radius-md);
   background: var(--surface-inset);
   border: 1px solid var(--border);
   font-size: 13px;
-  line-height: 1.6;
+  line-height: 1.55;
 }
 .step-num {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 20px;
-  height: 20px;
+  width: 19px;
+  height: 19px;
   margin-top: 1px;
   border-radius: 50%;
   background: var(--surface);
@@ -1114,10 +1149,38 @@ function analysisKnowledgeText(item) {
   font-variant-numeric: tabular-nums;
 }
 
-/* 归因证据折叠卡片 */
+/* 归因证据分组与折叠卡片 */
+.evidence-group {
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--surface-inset);
+}
+.evidence-group__summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 9px 12px;
+  cursor: pointer;
+  list-style: none;
+  user-select: none;
+}
+.evidence-group__summary::-webkit-details-marker {
+  display: none;
+}
+.evidence-group__summary:hover {
+  background: var(--surface-hover);
+}
+.evidence-group[open] > .evidence-group__summary .evidence-card__chevron {
+  transform: rotate(90deg);
+  color: var(--primary-text);
+}
+.evidence-group > .evidence-list {
+  padding: 0 10px 10px;
+}
 .evidence-list {
   display: grid;
-  gap: 8px;
+  gap: 6px;
 }
 .evidence-card {
   border: 1px solid var(--border);
@@ -1138,7 +1201,7 @@ function analysisKnowledgeText(item) {
   align-items: center;
   justify-content: space-between;
   gap: 10px;
-  padding: 10px 12px;
+  padding: 8px 11px;
   background: var(--surface-inset);
   cursor: pointer;
   list-style: none;
