@@ -275,8 +275,9 @@ onMounted(loadTree)
         </div>
       </div>
       <div v-if="!floorTree.length && !treeLoading" class="sidebar-empty">
-        <p>尚未维护单位、建筑和楼层。</p>
-        <ui-button v-permission="'menu:sites'" size="small" type="primary" @click="emit('navigate', 'sites')">前往单位建筑配置</ui-button>
+        <ui-empty description="尚未维护单位、建筑和楼层">
+          <ui-button v-permission="'menu:sites'" size="small" type="primary" @click="emit('navigate', 'sites')">前往单位建筑配置</ui-button>
+        </ui-empty>
       </div>
       <div v-else class="tree-scroll">
         <div v-for="u in floorTree" :key="u.id" class="tree-unit">
@@ -400,7 +401,9 @@ onMounted(loadTree)
       </div>
 
       <div v-if="!selectedFloorId" class="stage-empty">
-        <ui-empty description="在左侧选择一个楼层查看实时设备态势" />
+        <ui-empty
+          :description="!floorTree.length && !treeLoading ? '暂未配置单位、建筑与楼层，配置后即可查看实时设备态势' : '在左侧选择一个楼层查看实时设备态势'"
+        />
       </div>
 
       <div
@@ -604,10 +607,11 @@ onMounted(loadTree)
   grid-template-columns: 240px minmax(0, 1fr) 380px;
 }
 .floor-sidebar {
-  padding: 14px;
+  padding: 16px;
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 12px;
+  min-height: min(520px, calc(100vh - 140px));
   max-height: calc(100vh - 140px);
 }
 .sidebar-head {
@@ -615,7 +619,9 @@ onMounted(loadTree)
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 6px;
+  gap: 8px;
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--border);
 }
 .sidebar-head > strong {
   white-space: nowrap;
@@ -627,7 +633,20 @@ onMounted(loadTree)
   gap: 6px;
   flex-shrink: 0;
 }
+.sidebar-empty {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  min-height: 0;
+}
+.sidebar-empty :deep(.ui-empty) {
+  padding: 20px 8px;
+}
 .tree-scroll {
+  flex: 1;
+  min-height: 0;
   overflow-y: auto;
   display: flex;
   flex-direction: column;
@@ -714,9 +733,17 @@ onMounted(loadTree)
   font-weight: 600;
 }
 .floor-stage {
+  display: flex;
+  flex-direction: column;
   padding: 16px;
-  min-height: 520px;
+  min-height: min(520px, calc(100vh - 140px));
   min-width: 0;
+}
+.stage-empty {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
 }
 .stage-toolbar {
   display: flex;
@@ -724,7 +751,9 @@ onMounted(loadTree)
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  margin-bottom: 14px;
+  padding-bottom: 12px;
+  margin-bottom: 12px;
+  border-bottom: 1px solid var(--border);
 }
 .stage-title {
   display: flex;
@@ -923,6 +952,9 @@ onMounted(loadTree)
   }
 }
 .point-grid-wrap {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
   min-width: 0;
 }
 .point-grid {
@@ -1090,6 +1122,13 @@ onMounted(loadTree)
 @media (max-width: 820px) {
   .floor-monitor-page {
     grid-template-columns: 1fr;
+  }
+  .floor-sidebar {
+    min-height: auto;
+    max-height: none;
+  }
+  .floor-stage {
+    min-height: 360px;
   }
 }
 </style>
