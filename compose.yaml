@@ -150,11 +150,15 @@ services:
     # 生产环境建议通过 IOT_ZLM_IMAGE 锁定具体发布版本镜像或摘要。
     image: ${IOT_ZLM_IMAGE:-zlmediakit/zlmediakit:master}
     environment:
-      IOT_ZLM_SECRET: "${IOT_ZLM_SECRET:?请设置 IOT_ZLM_SECRET}"
+      IOT_ZLM_SECRET: "${IOT_ZLM_SECRET:-}"
     entrypoint:
       - /bin/sh
       - -c
       - |
+        if [ -z "$${IOT_ZLM_SECRET}" ] || [ "$${IOT_ZLM_SECRET}" = "change-me-zlm-secret" ]; then
+          echo "请设置非默认占位符的 IOT_ZLM_SECRET" >&2
+          exit 1
+        fi
         awk -v pat='change-me-zlm-secret' 'BEGIN{rep=ENVIRON["IOT_ZLM_SECRET"]} {out=$$0; res=""; while ((idx=index(out, pat))>0) {res=res substr(out, 1, idx-1) rep; out=substr(out, idx+length(pat))} print res out}' /opt/media/conf/config.ini.tmpl > /opt/media/conf/config.ini
         exec /opt/media/bin/MediaServer -c /opt/media/conf/config.ini
     ports:
