@@ -1,18 +1,30 @@
 // 国标 GB/T 26875.3 城市消防远程监控系统用户信息传输装置 TCP 协议包。
 //
+// 支持两种使用方式：
+//  1. 单设备模式（未配置 childProducts，使用 1.0.x）：在主机上通过 event.components 呈现部件状态。
+//  2. 主子设备自动发现模式（1.1.0+，在接入配置中绑定 childProducts[type="gb26875_component"] 指向
+//     fire-gb26875-component-hex）：主机注册建链后，后续每条部件上报帧（单条或多条）均由 Ingress
+//     拆分为 Frame.Children，平台自动创建子设备并关联到主机下，再由子协议包独立解码遥测与告警。
+//
 // 打包命令：
 //
 //	go run ./cmd/proto-pack -dir ./examples/protocols/gb26875-tcp -out ./gb26875-tcp.zip
 package main
 
 import (
+	"bytes"
 	"encoding/binary"
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"iot-platform/pkg/protocolsdk"
 )
+
+const childTypeGB26875Component = "gb26875_component"
 
 // GB/T 26875.3 帧结构：
 //
@@ -33,8 +45,8 @@ func (gb26875Protocol) Meta() protocolsdk.Metadata {
 	return protocolsdk.Metadata{
 		ID:             "fire-gb26875-tcp",
 		Name:           "国标消防主机 GB/T 26875 TCP 协议包",
-		Version:        "1.0.1",
-		Description:    "支持 GB/T 26875.3 TCP 粘包分帧、0x03 自动确认应答、传输装置状态心跳及消防设施部件火警/故障解析。",
+		Version:        "1.1.0",
+		Description:    "支持 GB/T 26875.3 TCP 粘包分帧、0x03 自动确认应答、传输装置状态心跳、部件火警/故障解析，以及主机注册后逐条或批量自动发现子部件（childType=gb26875_component）。",
 		Transport:      "TCP",
 		PayloadFormat:  "hex",
 		DeviceCategory: "fire_host",
@@ -57,6 +69,144 @@ func (gb26875Protocol) Meta() protocolsdk.Metadata {
 			"GB_SHIELDED":     "消防部件处于屏蔽/隔离状态，存在监控盲区风险",
 		},
 	}
+}
+
+type gbComponent struct {
+	SysType    byte
+	SysAddr    byte
+	CompType   byte
+	Address    string
+	Desc       string
+	FireAlarm  bool
+	Fault      bool
+	Shielded   bool
+	PowerFault bool
+	Raw        []byte
+}
+
+func gbComponentTypeName(compType byte) string {
+	switch compType {
+	case 1:
+		return "通用报警控制器"
+	case 23:
+		return "手动火灾报警按钮"
+	case 30:
+		return "感温火灾探测器"
+	case 40:
+		return "感烟火灾探测器"
+	case 43:
+		return "点型光电感烟探测器"
+	case 44:
+		return "点型离子感烟探测器"
+	case 50:
+		return "复合式火灾探测器"
+	case 69:
+		return "声光警报器"
+	case 82:
+		return "消防广播"
+	case 84:
+		return "消防电话"
+	case 85:
+		return "消火栓按钮"
+	case 101:
+		return "水流指示器"
+	case 102:
+		return "信号阀"
+	case 103:
+		return "压力开关"
+	case 114:
+		return "防火阀"
+	case 121:
+		return "排烟阀"
+	case 128:
+		return "电气火灾监控探测器"
+	case 129:
+		return "剩余电流式探测器"
+	case 130:
+		return "测温式电气火灾探测器"
+	case 131:
+		return "可燃气体探测器"
+	default:
+		return "消防部件"
+	}
+}
+
+func parseComponentDesc(obj []byte) string {
+	if len(obj) < 40 {
+		return ""
+	}
+	raw := bytes.TrimRight(obj[9:40], "\x00 ")
+	if len(raw) == 0 || !utf8.Valid(raw) {
+		return ""
+	}
+	text := strings.TrimSpace(string(raw))
+	for _, r := range text {
+		if unicode.IsControl(r) {
+			return ""
+		}
+	}
+	return text
+}
+
+func (c gbComponent) DisplayName() string {
+	if c.Desc != "" {
+		return c.Desc
+	}
+	return gbComponentTypeName(c.CompType) + " " + c.Address
+}
+
+// parseGBComponents parses GB/T 26875.3 typeFlag=2 application data.
+// Supports both 1 component per frame (incremental reporting after registration)
+// and N components per frame, in either compact 9-byte or standard 46-byte format.
+func parseGBComponents(app []byte) []gbComponent {
+	if len(app) < 11 || app[0] != 2 {
+		return nil
+	}
+	data := app[2:]
+	count := int(app[1])
+	if count <= 0 {
+		count = 1
+	}
+	objLen := len(data)
+	if count > 1 {
+		switch {
+		case len(data) >= count*46:
+			objLen = 46
+		case len(data)%count == 0 && len(data)/count >= 9:
+			objLen = len(data) / count
+		case len(data) >= count*9:
+			objLen = 9
+		default:
+			count = len(data) / 9
+			objLen = 9
+		}
+	} else if len(data) < 9 {
+		return nil
+	}
+	if count <= 0 || objLen < 9 {
+		return nil
+	}
+	items := make([]gbComponent, 0, count)
+	for i := 0; i < count && (i+1)*objLen <= len(data); i++ {
+		obj := data[i*objLen : (i+1)*objLen]
+		rawCopy := append([]byte(nil), obj...)
+		sysType, sysAddr, compType := obj[0], obj[1], obj[2]
+		compAddr := fmt.Sprintf("sys%d-%s", sysAddr, hex.EncodeToString(obj[3:7]))
+		status := binary.LittleEndian.Uint16(obj[7:9])
+		items = append(items, gbComponent{
+			SysType:    sysType,
+			SysAddr:    sysAddr,
+			CompType:   compType,
+			Address:    compAddr,
+			Desc:       parseComponentDesc(obj),
+			FireAlarm:  (status & 0x0002) != 0,
+			Fault:      (status & 0x0004) != 0,
+			Shielded:   (status & 0x0008) != 0,
+			PowerFault: (status & 0x0100) != 0,
+			Raw:        rawCopy,
+		})
+	}
+	return items
 }
 
 func checksum(data []byte) byte {
@@ -134,13 +284,37 @@ func (gb26875Protocol) Ingress(buf []byte, ctx protocolsdk.Context) (protocolsdk
 	}
 	cmd := frameBytes[26]
 	var reply []byte
+	var children []protocolsdk.Child
 	if cmd == 0x02 {
 		reply = buildReply(frameBytes, 0x03)
+		// 主机完成注册建链（ctx.DeviceID != ""）后，对后续逐条或批量部件状态帧产出子设备观察记录。
+		if strings.TrimSpace(ctx.DeviceID) != "" && appLen >= 11 {
+			app := frameBytes[27 : 27+appLen]
+			if app[0] == 2 {
+				parsed := parseGBComponents(app)
+				limit := len(parsed)
+				if limit > 256 {
+					limit = 256
+				}
+				if limit > 0 {
+					children = make([]protocolsdk.Child, 0, limit)
+					for _, comp := range parsed[:limit] {
+						children = append(children, protocolsdk.Child{
+							Address: comp.Address,
+							Type:    childTypeGB26875Component,
+							Name:    comp.DisplayName(),
+							Payload: comp.Raw,
+						})
+					}
+				}
+			}
+		}
 	}
 	return protocolsdk.Frame{
 		Consumed: totalLen,
 		DeviceID: devID,
 		Reply:    reply,
+		Children: children,
 	}, nil
 }
 
@@ -171,91 +345,57 @@ func (gb26875Protocol) Decode(raw []byte, ctx protocolsdk.Context) (protocolsdk.
 	typeFlag := app[0]
 	switch typeFlag {
 	case 2: // 建筑消防设施部件状态
-		if len(app) < 11 {
+		parsed := parseGBComponents(app)
+		if len(parsed) == 0 {
 			return protocolsdk.Message{}, errors.New("gb26875: short component status payload")
 		}
-		data := app[2:]
-		count := int(app[1])
-		if count <= 0 {
-			count = 1
-		}
-		objLen := len(data)
-		if count > 1 {
-			switch {
-			case len(data) >= count*46:
-				objLen = 46
-			case len(data)%count == 0 && len(data)/count >= 9:
-				objLen = len(data) / count
-			case len(data) >= count*9:
-				objLen = 9
-			default:
-				count = len(data) / 9
-				objLen = 9
-			}
-		}
-		components := make([]any, 0, count)
+		components := make([]any, 0, len(parsed))
 		var (
 			anyFire       bool
 			anyFault      bool
 			anyShielded   bool
 			anyPowerFault bool
-			primarySys    byte
-			primaryAddr   byte
-			primaryType   byte
-			primaryComp   string
-			primarySet    bool
+			primary       = parsed[0]
 			alarmComp     string
 		)
-		for i := 0; i < count; i++ {
-			obj := data[i*objLen : (i+1)*objLen]
-			sysType, sysAddr, compType := obj[0], obj[1], obj[2]
-			compAddr := fmt.Sprintf("sys%d-%s", sysAddr, hex.EncodeToString(obj[3:7]))
-			status := binary.LittleEndian.Uint16(obj[7:9])
-			fireAlarm := (status & 0x0002) != 0
-			fault := (status & 0x0004) != 0
-			shielded := (status & 0x0008) != 0
-			powerFault := (status & 0x0100) != 0
+		for _, comp := range parsed {
 			components = append(components, map[string]any{
-				"id":   compAddr,
-				"name": "消防部件 " + compAddr,
+				"id":   comp.Address,
+				"name": comp.DisplayName(),
 				"alarms": map[string]bool{
-					"FIRE":         fireAlarm,
-					"DEVICE_FAULT": fault || powerFault,
+					"FIRE":         comp.FireAlarm,
+					"DEVICE_FAULT": comp.Fault || comp.PowerFault,
 				},
 			})
-			if !primarySet {
-				primarySys, primaryAddr, primaryType, primaryComp = sysType, sysAddr, compType, compAddr
-				primarySet = true
-			}
-			if fireAlarm {
+			if comp.FireAlarm {
 				if !anyFire {
-					alarmComp = compAddr
-					primarySys, primaryAddr, primaryType, primaryComp = sysType, sysAddr, compType, compAddr
+					alarmComp = comp.Address
+					primary = comp
 				}
 				anyFire = true
 			}
-			if fault || powerFault {
+			if comp.Fault || comp.PowerFault {
 				if !anyFire && !anyFault {
-					alarmComp = compAddr
-					primarySys, primaryAddr, primaryType, primaryComp = sysType, sysAddr, compType, compAddr
+					alarmComp = comp.Address
+					primary = comp
 				}
 				anyFault = true
 			}
-			if powerFault {
+			if comp.PowerFault {
 				anyPowerFault = true
 			}
-			if shielded {
+			if comp.Shielded {
 				anyShielded = true
 			}
 		}
 		if alarmComp == "" {
-			alarmComp = primaryComp
+			alarmComp = primary.Address
 		}
 		props := map[string]any{
-			"system_type":       int(primarySys),
-			"system_address":    int(primaryAddr),
-			"component_type":    int(primaryType),
-			"component_address": primaryComp,
+			"system_type":       int(primary.SysType),
+			"system_address":    int(primary.SysAddr),
+			"component_type":    int(primary.CompType),
+			"component_address": primary.Address,
 			"fire_alarm":        anyFire,
 			"fault":             anyFault,
 			"shielded":          anyShielded,

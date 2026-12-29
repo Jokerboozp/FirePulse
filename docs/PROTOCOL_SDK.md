@@ -31,14 +31,15 @@ type Protocol interface {
 
 ## 2. 本地测试与打包（`cmd/proto-pack`）
 
-仓库内置 5 个完整参考协议包：
-- `examples/protocols/gb26875-tcp`：国标 GB/T 26875.3 消防用户信息传输装置 TCP 协议包（粘包分帧、0x03 自动 ACK、按消防部件地址解析火警与故障）
+仓库内置 6 个完整参考协议包：
+- `examples/protocols/gb26875-tcp`：国标 GB/T 26875.3 消防用户信息传输装置 TCP 协议包（粘包分帧、0x03 自动 ACK、主机注册建链后自动拆分逐条/批量部件为子设备发现 `gb26875_component`）
+- `examples/protocols/gb26875-component-hex`：国标 GB/T 26875.3 消防部件子设备 HEX 协议包（配合 `fire-gb26875-tcp@1.1.0+` 与接入配置 `childProducts` 使用，独立解码自动创建子设备的遥测、火警与故障）
 - `examples/protocols/fire-modbus-tcp`：消防水电通用 Modbus TCP 协议包（MBAP 分帧、水压/液位/剩余电流/线温寄存器解析与消音/复位/轮询编码）
 - `examples/protocols/smoke-mqtt`：光电烟感 MQTT JSON 协议包
 - `examples/protocols/water-pressure-tcp`：消防水压 TCP HEX + Ingress 拆帧协议包
 - `examples/protocols/electrical-fire-http`：电气火灾 HTTP JSON + 下行指令编码协议包
 
-GB/T 26875 和消防 Modbus TCP 示例从 1.0.1 起通过 `event.components` 按部件上报告警及恢复。升级时上传并发布新包，在模拟测试中逐行输入同一 TCP 连接的 HEX 报警帧和正常帧，核对部件标识和状态变化。只读预览不会写入业务告警。再切换产品绑定，旧版设备级活动告警需人工核实处置，不能按新部件标识自动关闭。
+GB/T 26875 和消防 Modbus TCP 示例从 1.0.1 起通过 `event.components` 按部件上报告警及恢复；`gb26875-tcp` 从 `1.1.0` 起进一步在主机 TCP 会话注册完成后对后续部件上报帧输出 `Frame.Children`（`type: "gb26875_component"`），在主机接入配置 `childProducts` 中将该类型绑定到采用 `gb26875-component-hex` 的子设备模板后，主机逐条上报部件消息即可自动创建子设备并关联到主机下。升级时上传并发布新包，在模拟测试中逐行输入同一 TCP 连接的 HEX 报警帧和正常帧，核对部件标识和状态变化。只读预览不会写入业务告警。再切换产品绑定，旧版设备级活动告警需人工核实处置，不能按新部件标识自动关闭。
 
 一键打包默认使用当前架构，可设置 `TARGET_OS=linux TARGET_ARCH=amd64`。多架构参数 `TARGET_PLATFORMS=linux/amd64,linux/arm64` 优先。
 
