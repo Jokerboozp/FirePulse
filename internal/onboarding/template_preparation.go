@@ -162,7 +162,7 @@ func (s *Service) TemplateReadiness(ctx context.Context, tenant, productID strin
 
 func fieldEvidenceSource(source string) bool {
 	switch source {
-	case "standard-http", "standard-mqtt", "device-http":
+	case "standard-http", "standard-mqtt", "external-mqtt", "device-http":
 		return true
 	}
 	return strings.HasPrefix(source, "go-protocol-")

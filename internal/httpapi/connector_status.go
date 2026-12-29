@@ -409,7 +409,7 @@ func profileTransport(p model.DeviceAccessProfile) string {
 // Debug, sample, replay and management ingress are not evidence of onboarding.
 func fieldSource(source string) bool {
 	switch source {
-	case "standard-http", "standard-mqtt", "device-http":
+	case "standard-http", "standard-mqtt", "external-mqtt", "device-http":
 		return true
 	}
 	return strings.HasPrefix(source, "go-protocol-")

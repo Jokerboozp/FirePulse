@@ -244,3 +244,12 @@ func TestVerifyParentEvidencePropagatesBindingError(t *testing.T) {
 		t.Fatalf("expected binding error propagated, got ok=%v err=%v", ok, err)
 	}
 }
+
+func TestFieldEvidenceSourceAcceptsExternalMQTT(t *testing.T) {
+	if !fieldEvidenceSource("external-mqtt") {
+		t.Fatal("external-mqtt raw messages must count as real device field evidence")
+	}
+	if fieldEvidenceSource("manual-api") || fieldEvidenceSource("replay") {
+		t.Fatal("manual/replay messages must not count as field evidence")
+	}
+}

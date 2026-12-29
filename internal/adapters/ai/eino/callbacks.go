@@ -185,13 +185,13 @@ func (t observedTool) InvokableRun(ctx context.Context, args string, opts ...too
 	}
 	draft := t.name == aitools.ToolCreateRuleDraft
 	o.mu.Lock()
-	if o.toolCalls >= 8 || t.expert && o.delegations >= 2 {
+	if o.toolCalls >= 12 || t.expert && o.delegations >= 2 {
 		o.mu.Unlock()
-		return "", errors.New("本次工具调用已达上限")
+		return `{"limitReached":true,"message":"本次工具调用已达上限，请直接基于已获取的证据汇总并回答用户问题，不要再调用工具。"}`, nil
 	}
 	if draft && (o.draftBusy || o.draftSaved) {
 		o.mu.Unlock()
-		return "", errors.New("本次已提交规则草稿")
+		return `{"limitReached":true,"message":"本次对话已提交过规则草稿，请直接向用户说明结果。"}`, nil
 	}
 	if draft {
 		o.draftBusy = true

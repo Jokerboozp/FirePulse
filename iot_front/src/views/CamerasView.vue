@@ -2,15 +2,12 @@
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import {
   Copy,
-  Link2,
-  Play,
   Plus,
   Radio,
   RefreshCw,
   Search,
   Trash2,
-  Video,
-  Wifi
+  Video
 } from '@lucide/vue'
 import { api, formatTime, isAbort, notifyError } from '../api'
 import { useListLoader } from '../composables/useListLoader'
@@ -23,6 +20,7 @@ import CameraPlayer from '../components/CameraPlayer.vue'
 import DeviceFilterSelect from '../components/DeviceFilterSelect.vue'
 import DataTableCard from '../components/layout/DataTableCard.vue'
 import FilterBar from '../components/layout/FilterBar.vue'
+import RowActions from '../components/layout/RowActions.vue'
 
 const activeTab = ref('live')
 const loading = ref(false)
@@ -318,6 +316,72 @@ async function syncCatalog(dev) {
   }
 }
 
+function cameraActions(row) {
+  return [
+    {
+      key: 'preview',
+      label: '预览',
+      disabled: !mediaConfigured.value || !row.enabled,
+      onClick: () => {
+        previewCamera.value = row
+      }
+    },
+    {
+      key: 'bindings',
+      label: '报警联动',
+      permission: 'PUT /api/v1/cameras/:id/bindings',
+      onClick: () => openBindings(row)
+    },
+    {
+      key: 'test',
+      label: testingId.value === row.id ? '测流中…' : '测流',
+      permission: 'POST /api/v1/cameras/:id/test',
+      loading: testingId.value === row.id,
+      disabled: !mediaConfigured.value || Boolean(testingId.value),
+      onClick: () => testCameraConn(row)
+    },
+    {
+      key: 'edit',
+      label: '编辑',
+      permission: 'PUT /api/v1/cameras/:id',
+      onClick: () => openCameraDialog(row)
+    },
+    {
+      key: 'delete',
+      label: '删除',
+      type: 'danger',
+      permission: 'DELETE /api/v1/cameras/:id',
+      onClick: () => removeCamera(row)
+    }
+  ]
+}
+
+function gbDeviceActions(row) {
+  return [
+    {
+      key: 'sync',
+      label: '同步通道',
+      permission: 'POST /api/v1/cameras/gb-devices/:id/sync-catalog',
+      loading: syncingGbId.value === row.id,
+      disabled: row.status !== 'online' || Boolean(syncingGbId.value),
+      onClick: () => syncCatalog(row)
+    },
+    {
+      key: 'edit',
+      label: '编辑',
+      permission: 'PUT /api/v1/cameras/gb-devices/:id',
+      onClick: () => openGBDialog(row)
+    },
+    {
+      key: 'delete',
+      label: '删除',
+      type: 'danger',
+      permission: 'DELETE /api/v1/cameras/gb-devices/:id',
+      onClick: () => removeGBDevice(row)
+    }
+  ]
+}
+
 async function openBindings(cam) {
   bindingCamera.value = cam
   bindingDialogVisible.value = true
@@ -508,33 +572,8 @@ onBeforeUnmount(() => {
             <ui-table-column label="启用" width="80" align="center">
               <template #default="{ row }">{{ row.enabled ? '是' : '否' }}</template>
             </ui-table-column>
-            <ui-table-column label="操作" width="320" fixed="right">
-              <template #default="{ row }">
-                <div class="cam-row-actions">
-                  <ui-button size="small" plain type="primary" :disabled="!mediaConfigured || !row.enabled" @click="previewCamera = row"
-                    ><Play />预览</ui-button
-                  >
-                  <ui-button
-                    v-permission="'PUT /api/v1/cameras/:id/bindings'"
-                    size="small"
-                    plain
-                    @click="openBindings(row)"
-                    ><Link2 />报警联动</ui-button
-                  >
-                  <ui-button
-                    v-permission="'POST /api/v1/cameras/:id/test'"
-                    size="small"
-                    :loading="testingId === row.id"
-                    :disabled="!mediaConfigured"
-                    @click="testCameraConn(row)"
-                    ><Wifi />测流</ui-button
-                  >
-                  <ui-button v-permission="'PUT /api/v1/cameras/:id'" size="small" @click="openCameraDialog(row)">编辑</ui-button>
-                  <ui-button v-permission="'DELETE /api/v1/cameras/:id'" size="small" plain type="danger" @click="removeCamera(row)"
-                    ><Trash2
-                  /></ui-button>
-                </div>
-              </template>
+            <ui-table-column label="操作" width="230" fixed="right" align="right">
+              <template #default="{ row }"><RowActions :actions="cameraActions(row)" /></template>
             </ui-table-column>
             <template #empty><ui-empty description="暂无摄像头" /></template>
           </ui-table>
@@ -599,25 +638,8 @@ onBeforeUnmount(() => {
                 <ui-tag size="small" round :type="statusTagType(row.status)">{{ statusLabel(row.status) }}</ui-tag>
               </template>
             </ui-table-column>
-            <ui-table-column label="操作" width="260" fixed="right">
-              <template #default="{ row }">
-                <div class="cam-row-actions">
-                  <ui-button
-                    v-permission="'POST /api/v1/cameras/gb-devices/:id/sync-catalog'"
-                    size="small"
-                    plain
-                    type="primary"
-                    :loading="syncingGbId === row.id"
-                    :disabled="row.status !== 'online'"
-                    @click="syncCatalog(row)"
-                    >同步通道</ui-button
-                  >
-                  <ui-button v-permission="'PUT /api/v1/cameras/gb-devices/:id'" size="small" @click="openGBDialog(row)">编辑</ui-button>
-                  <ui-button v-permission="'DELETE /api/v1/cameras/gb-devices/:id'" size="small" plain type="danger" @click="removeGBDevice(row)"
-                    ><Trash2
-                  /></ui-button>
-                </div>
-              </template>
+            <ui-table-column label="操作" width="220" fixed="right" align="right">
+              <template #default="{ row }"><RowActions :actions="gbDeviceActions(row)" /></template>
             </ui-table-column>
             <template #empty><ui-empty description="尚未登记国标 IPC 或 NVR 设备" /></template>
           </ui-table>
@@ -814,12 +836,6 @@ onBeforeUnmount(() => {
 }
 .cameras-banner {
   margin-bottom: 2px;
-}
-.cam-row-actions {
-  display: inline-flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 6px;
 }
 .live-wall-body {
   display: grid;
