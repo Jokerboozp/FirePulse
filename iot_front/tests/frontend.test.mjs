@@ -711,6 +711,67 @@ test('useListLoader cancels in-flight requests automatically when effectScope di
   assert.equal(loader.loading.value, false)
 })
 
+test('国标目录延迟到达后只展示当前设备的通道，切换设备清除搜索且不受台账筛选影响', async () => {
+  const source = setupScript(new URL('../src/views/CamerasView.vue', import.meta.url))
+  const a = { id: 'nvr-a', gbDeviceId: '100' }
+  const b = { id: 'nvr-b', gbDeviceId: '1001' }
+  const items = [{ ...b, accessType: 'gb28181', gbChannelId: '01', name: '门口' }]
+  const timers = new Set()
+  let dispose
+  const page = vm.runInNewContext(
+    `${source}\n;({ activeTab, keyword, syncCatalog, openChannels, channelDevice, channelKeyword, filteredChannels })`,
+    {
+      ref,
+      computed,
+      reactive,
+      watch,
+      onMounted() {},
+      onBeforeUnmount(fn) {
+        dispose = fn
+      },
+      setTimeout(fn) {
+        timers.add(fn)
+        return fn
+      },
+      clearTimeout(fn) {
+        timers.delete(fn)
+      },
+      UiMessage: { success() {} },
+      notifyError: assert.fail,
+      api: async (path, options) => {
+        if (path === '/api/v1/cameras') return { items: [...items] }
+        if (path === '/api/v1/cameras/gb-devices') return { items: [a, b] }
+        assert.equal(path, '/api/v1/cameras/gb-devices/nvr-a/sync-catalog')
+        assert.equal(options.method, 'POST')
+        return { status: 'sent' }
+      }
+    }
+  )
+  async function tick() {
+    const fn = timers.values().next().value
+    timers.delete(fn)
+    await fn()
+  }
+  page.activeTab.value = 'gb28181'
+  page.keyword.value = '其他位置'
+  await page.syncCatalog(a)
+  assert.equal(page.channelDevice.value.id, a.id)
+  await tick()
+  assert.equal(page.filteredChannels.value.length, 0)
+  items.push({ ...a, accessType: 'gb28181', gbChannelId: '02', name: '车库' })
+  await tick()
+  assert.equal(page.filteredChannels.value.length, 1)
+  assert.equal(page.filteredChannels.value[0].name, '车库')
+  page.channelKeyword.value = '02'
+  assert.equal(page.filteredChannels.value.length, 1)
+  page.channelKeyword.value = '门口'
+  assert.equal(page.filteredChannels.value.length, 0)
+  await page.openChannels(b)
+  assert.equal(page.filteredChannels.value[0].gbDeviceId, b.gbDeviceId)
+  dispose()
+  assert.equal(timers.size, 0)
+})
+
 test('视频首帧后停滞会降级，旧连接不能干扰重连', async () => {
   const source = setupScript(new URL('../src/components/CameraPlayer.vue', import.meta.url))
   let now = 0,

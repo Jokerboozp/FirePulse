@@ -11,6 +11,7 @@ import {
 } from '@lucide/vue'
 import { api, formatTime, isAbort, notifyError } from '../api'
 import { useListLoader } from '../composables/useListLoader'
+import { useMediaQuery } from '../composables/useMediaQuery'
 import { copyWithFeedback } from '../clipboard'
 import { confirmDelete } from '../deleteAction'
 import { businessStatuses, cameraAccessLabel, label } from '../labels'
@@ -23,6 +24,7 @@ import FilterBar from '../components/layout/FilterBar.vue'
 import RowActions from '../components/layout/RowActions.vue'
 
 const activeTab = ref('live')
+const narrow = useMediaQuery('(max-width: 767px)')
 const loading = ref(false)
 const gbLoading = ref(false)
 const mediaConfigured = ref(true)
@@ -97,6 +99,10 @@ const bindingRows = ref([])
 const previewCamera = ref(null)
 const testingId = ref('')
 const syncingGbId = ref('')
+const channelDevice = ref(null)
+const channelKeyword = ref('')
+const cameraLoadFailed = ref(false)
+const refreshingGbId = ref('')
 let syncRefreshTimer = null
 
 const accessTypeOptions = [
@@ -140,6 +146,22 @@ const filteredCameras = computed(() => {
   })
 })
 
+// 目录和台账共用权限过滤后的摄像头，按国标设备编码精确分组。
+const channelsByDevice = computed(() => {
+  const groups = new Map()
+  for (const camera of cameras.value) {
+    if (camera.accessType !== 'gb28181' || !camera.gbDeviceId) continue
+    if (!groups.has(camera.gbDeviceId)) groups.set(camera.gbDeviceId, [])
+    groups.get(camera.gbDeviceId).push(camera)
+  }
+  return groups
+})
+const channels = computed(() => channelsByDevice.value.get(channelDevice.value?.gbDeviceId) || [])
+const filteredChannels = computed(() => {
+  const kw = channelKeyword.value.trim().toLowerCase()
+  return kw ? channels.value.filter(c => [c.name, c.gbChannelId].join(' ').toLowerCase().includes(kw)) : channels.value
+})
+
 const wallCameras = computed(() => {
   const byId = new Map(cameras.value.map(c => [c.id, c]))
   return wallSlots.value.map(id => byId.get(id)).filter(Boolean)
@@ -171,9 +193,10 @@ async function loadMeta() {
 const camerasLoader = useListLoader(loading)
 const gbLoader = useListLoader(gbLoading)
 
-async function loadCameras() {
+async function loadCameras({ silent = false } = {}) {
   try {
-    const res = await camerasLoader.run(signal => api('/api/v1/cameras', { signal }))
+    const res = await camerasLoader.run(signal => api('/api/v1/cameras', { signal }), { silent })
+    cameraLoadFailed.value = false
     cameras.value = res.items || []
     mediaConfigured.value = res.mediaConfigured !== false
     const available = new Set(cameras.value.map(c => c.id))
@@ -185,7 +208,10 @@ async function loadCameras() {
         .map(c => c.id)
     }
   } catch (err) {
-    if (!isAbort(err)) notifyError(err)
+    if (!isAbort(err)) {
+      cameraLoadFailed.value = true
+      if (!silent) notifyError(err)
+    }
   }
 }
 
@@ -301,14 +327,34 @@ async function removeGBDevice(dev) {
   })
 }
 
+function openChannels(dev) {
+  channelDevice.value = dev
+  channelKeyword.value = ''
+  return loadCameras()
+}
+
+// 目录查询只确认下发，设备可能稍后分批上报。后台刷新共享台账，避免为每台设备单独轮询。
+function refreshCatalog(dev, delay = 1000) {
+  refreshingGbId.value = dev.id
+  clearTimeout(syncRefreshTimer)
+  const timer = setTimeout(async () => {
+    if (!loading.value) await loadCameras({ silent: true })
+    if (syncRefreshTimer !== timer) return
+    if (delay < 8000) refreshCatalog(dev, delay * 2)
+    else refreshingGbId.value = ''
+  }, delay)
+  syncRefreshTimer = timer
+}
+
 async function syncCatalog(dev) {
   if (syncingGbId.value) return
   syncingGbId.value = dev.id
   try {
     await api(`/api/v1/cameras/gb-devices/${encodeURIComponent(dev.id)}/sync-catalog`, { method: 'POST' })
-    UiMessage.success('已下发目录查询指令，请稍后刷新查看新通道')
-    clearTimeout(syncRefreshTimer)
-    syncRefreshTimer = setTimeout(() => void loadCameras(), 1500)
+    if (!syncingGbId.value) return
+    UiMessage.success('已下发目录查询，通道列表将自动刷新')
+    refreshCatalog(dev)
+    if (activeTab.value === 'gb28181' && !channelDevice.value) void openChannels(dev)
   } catch (err) {
     notifyError(err)
   } finally {
@@ -357,7 +403,13 @@ function cameraActions(row) {
 }
 
 function gbDeviceActions(row) {
+  const count = channelsByDevice.value.get(row.gbDeviceId)?.length || 0
   return [
+    {
+      key: 'channels',
+      label: cameraLoadFailed.value || loading.value ? '查看通道' : `查看通道（${count}）`,
+      onClick: () => openChannels(row)
+    },
     {
       key: 'sync',
       label: '同步通道',
@@ -452,7 +504,9 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
+  syncingGbId.value = ''
   clearTimeout(syncRefreshTimer)
+  syncRefreshTimer = null
 })
 </script>
 
@@ -591,7 +645,7 @@ onBeforeUnmount(() => {
               </ui-tag>
             </div>
             <div class="sip-info-card__actions">
-              <ui-button size="small" :loading="gbLoading" @click="loadGBDevices"><RefreshCw />刷新</ui-button>
+              <ui-button size="small" :loading="gbLoading || loading" @click="refreshAll"><RefreshCw />刷新</ui-button>
               <ui-button v-permission="'POST /api/v1/cameras/gb-devices'" size="small" type="primary" @click="openGBDialog()"
                 ><Plus />登记国标设备</ui-button
               >
@@ -638,14 +692,65 @@ onBeforeUnmount(() => {
                 <ui-tag size="small" round :type="statusTagType(row.status)">{{ statusLabel(row.status) }}</ui-tag>
               </template>
             </ui-table-column>
-            <ui-table-column label="操作" width="220" fixed="right" align="right">
-              <template #default="{ row }"><RowActions :actions="gbDeviceActions(row)" /></template>
+            <ui-table-column :label="narrow ? '' : '操作'" width="300" fixed="right" align="right">
+              <template #default="{ row }"><RowActions class="gb-device-actions" :actions="gbDeviceActions(row)" /></template>
             </ui-table-column>
             <template #empty><ui-empty description="尚未登记国标 IPC 或 NVR 设备" /></template>
           </ui-table>
         </DataTableCard>
       </ui-tab-pane>
     </ui-tabs>
+
+    <ui-dialog
+      :model-value="Boolean(channelDevice)"
+      :title="`摄像头通道 · ${channelDevice?.name || ''}`"
+      width="740px"
+      destroy-on-close
+      @close="channelDevice = null"
+    >
+      <div v-if="channelDevice" class="channel-list">
+        <div class="channel-summary">
+          <span>{{ channelDevice.gbDeviceId }} · 共 {{ channels.length }} 路</span>
+          <span v-if="cameraLoadFailed" role="alert">读取通道失败，请刷新重试</span>
+          <span v-else-if="refreshingGbId === channelDevice.id" role="status">正在自动刷新目录…</span>
+        </div>
+        <div class="channel-tools">
+          <ui-input v-model="channelKeyword" clearable placeholder="搜索摄像头名称或通道编号">
+            <template #prefix><Search /></template>
+          </ui-input>
+          <ui-button :loading="loading" @click="loadCameras"><RefreshCw />刷新</ui-button>
+        </div>
+        <ui-table v-loading="loading" :data="filteredChannels" stripe max-height="46vh">
+          <ui-table-column label="摄像头 / 通道编号" min-width="200">
+            <template #default="{ row }">
+              <b>{{ row.name }}</b>
+              <small class="subline">{{ row.gbChannelId }}</small>
+            </template>
+          </ui-table-column>
+          <ui-table-column label="所属位置" min-width="140">
+            <template #default="{ row }">{{ locationLabel(row) }}</template>
+          </ui-table-column>
+          <ui-table-column label="状态" width="90">
+            <template #default="{ row }">
+              <ui-tag size="small" round :type="row.enabled ? statusTagType(row.status) : 'info'">
+                {{ row.enabled ? statusLabel(row.status) : '已禁用' }}
+              </ui-tag>
+            </template>
+          </ui-table-column>
+          <ui-table-column label="操作" width="86" align="right">
+            <template #default="{ row }">
+              <ui-button size="small" plain type="primary" :disabled="!mediaConfigured || !row.enabled" @click="previewCamera = row">预览</ui-button>
+            </template>
+          </ui-table-column>
+          <template #empty>
+            <ui-empty v-if="loading || cameraLoadFailed" :description="loading ? '正在读取通道…' : '暂时无法显示通道'" />
+            <ui-empty v-else-if="channelKeyword.trim()" description="没有匹配的摄像头" />
+            <ui-empty v-else-if="refreshingGbId === channelDevice.id" description="已发送查询，等待设备上报通道" />
+            <ui-empty v-else description="暂无通道，请在设备在线时同步通道" />
+          </template>
+        </ui-table>
+      </div>
+    </ui-dialog>
 
     <!-- 摄像头新增/编辑弹窗 -->
     <ui-dialog v-model="cameraDialogVisible" :title="cameraForm.id ? '编辑摄像头' : '新增摄像头'" width="540px">
@@ -1027,6 +1132,27 @@ onBeforeUnmount(() => {
 .sip-copy-btn svg {
   width: 13px;
   height: 13px;
+}
+.gb-device-actions {
+  max-width: 100%;
+  flex-wrap: wrap;
+}
+.channel-list {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-3);
+}
+.channel-summary,
+.channel-tools {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+.channel-summary {
+  flex-wrap: wrap;
+  font-size: var(--font-size-xs);
+  color: var(--text-secondary);
 }
 .cam-form {
   display: grid;
