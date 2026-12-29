@@ -69,10 +69,10 @@ func runProtocolRunner(log *slog.Logger) {
 
 // useProtocolRunner 将协议包执行转发至独立运行器；未配置时，
 // 上传的协议包二进制在当前平台进程内运行。
-func useProtocolRunner(cfg config.Config, log *slog.Logger) {
+func useProtocolRunner(cfg config.Config, log *slog.Logger) func() {
 	if cfg.ProtocolRunnerSocket == "" {
 		log.Warn("protocol code runs inside the platform process without isolation", "devMode", cfg.DevMode)
-		return
+		return nil
 	}
 	client := protocolrunner.NewClient(cfg.ProtocolRunnerSocket)
 	parser.SetExecutor(client)
@@ -83,6 +83,12 @@ func useProtocolRunner(cfg config.Config, log *slog.Logger) {
 		log.Warn("protocol runner not reachable yet", "socket", cfg.ProtocolRunnerSocket, "error", err)
 	} else {
 		log.Info("protocol code runs in the isolated protocol runner", "socket", cfg.ProtocolRunnerSocket)
+	}
+	return func() {
+		parser.SetExecutor(nil)
+		if err := client.Close(); err != nil {
+			log.Warn("close protocol runner client", "error", err)
+		}
 	}
 }
 
@@ -112,9 +118,11 @@ func Run() {
 	}
 	cfg := config.Load()
 	fatal(log, "validate configuration", cfg.Validate())
-	useProtocolRunner(cfg, log)
+	runnerCloser := useProtocolRunner(cfg, log)
 	a := &app{cfg: cfg, log: log}
-	if cfg.ProtocolRunnerSocket == "" {
+	if runnerCloser != nil {
+		a.closers = append(a.closers, runnerCloser)
+	} else {
 		a.closers = append(a.closers, func() { parser.StopResidentWorkers(cfg.DataDir) })
 	}
 	var cancel context.CancelFunc

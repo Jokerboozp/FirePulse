@@ -84,10 +84,10 @@ func New(cfg config.Config, engine *core.Engine, m *metrics.Registry, log *slog.
 }
 
 func NewWithPlugins(cfg config.Config, engine *core.Engine, m *metrics.Registry, log *slog.Logger, reg *plugin.Registry) *Server {
-	if log != nil {
-		if _, ok := log.Handler().(*logctx.Handler); !ok {
-			log = slog.New(logctx.NewHandler(log.Handler()))
-		}
+	if log == nil {
+		log = slog.New(slog.DiscardHandler)
+	} else if _, ok := log.Handler().(*logctx.Handler); !ok {
+		log = slog.New(logctx.NewHandler(log.Handler()))
 	}
 	if _, ok := engine.Repo.(*devicescope.Repository); !ok && log != nil {
 		log.Warn("engine repository is not device-scoped; requests are not limited to granted devices")

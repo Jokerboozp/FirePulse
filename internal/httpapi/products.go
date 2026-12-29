@@ -142,7 +142,7 @@ func (s *Server) applyTemplateTiming(tenant, productID string) {
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
 		defer cancel()
-		if changed, err := s.engine.ApplyDeviceTiming(ctx, tenant, productID, ""); err != nil {
+		if changed, err := s.engine.ApplyDeviceTiming(ctx, tenant, productID, ""); err != nil && s.log != nil {
 			s.log.Error("apply template reporting timing failed", logkey.Tenant, tenant, "product", productID, "updated", changed, "error", err)
 		}
 	}()

@@ -124,9 +124,11 @@ func (s *Server) persistAlarmAttachment(w http.ResponseWriter, r *http.Request, 
 	alarm, _, storageErr, err := s.saveAlarmAttachmentBytes(r.Context(), c.TenantID, alarmID, c.Username, name, data, contentType, ext)
 	if err != nil {
 		if storageErr {
-			args := append([]any{"alarmId", alarmID}, extraLogArgs...)
-			args = append(args, "error", err)
-			s.log.ErrorContext(r.Context(), logMsg, args...)
+			if s.log != nil {
+				args := append([]any{"alarmId", alarmID}, extraLogArgs...)
+				args = append(args, "error", err)
+				s.log.ErrorContext(r.Context(), logMsg, args...)
+			}
 			problem(w, 502, errMsg)
 			return
 		}

@@ -35,15 +35,17 @@ func healthcheck(addr string) int {
 }
 
 // runnerHealthcheck 实现 `iot-platform runner-healthcheck`，用于探测无网络环境的
-// protocol-runner 容器：通过运行器的 Unix Socket 请求 /health。
+// protocol-runner 容器：通过运行器的 Unix Socket 调用 gRPC Health 接口。
 func runnerHealthcheck(socket string) int {
 	socket = strings.TrimSpace(socket)
 	if socket == "" {
 		return 1
 	}
+	client := protocolrunner.NewClient(socket)
+	defer func() { _ = client.Close() }()
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	if protocolrunner.NewClient(socket).Health(ctx) != nil {
+	if client.Health(ctx) != nil {
 		return 1
 	}
 	return 0

@@ -11,7 +11,7 @@ FirePulse 的核心能力在 `PostgreSQL (pgvector + pg_bigm + PG Bus) + platfor
 | `platform-web` | 核心（必选） | 是 | 非 root Nginx（容器端口 `8080`，宿主机默认映射 `8080`），反向代理 `platform-api:8081` |
 | `emqx` | `emqx` | 是（可排除） | MQTT Broker（`1883` / `8083`），接入 MQTT 消防设备时使用 |
 | `zlmediakit` | `video` | 是（可排除） | 视频与国标流媒体服务（WebRTC `8000`、国标 RTP `30000-30500`），视频监控与录像留证使用 |
-| `protocol-runner` | `protocol-runner` | 是（可排除） | 强隔离协议包执行容器，通过共享卷 `/run/torchlink/runner.sock` 通信 |
+| `protocol-runner` | `protocol-runner` | 是（可排除） | 强隔离协议包执行容器，通过共享卷 `/run/torchlink/runner.sock`（Unix Socket gRPC + Protobuf）通信 |
 | `embedding` | `embedding` | 是（可排除） | 本地 CPU `bge-m3` 向量服务（不依赖外部 Embedding API 时使用） |
 | `reranker` | `reranker` | 是（可排除） | 本地 CPU `bge-reranker-v2-m3` 重排服务 |
 

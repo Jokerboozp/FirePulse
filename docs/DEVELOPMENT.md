@@ -4,7 +4,7 @@
 
 ## 1. 模块分层
 - **精简内核**：`cmd/iot-platform/`、`internal/platformapp/`、`internal/plugin/`、`internal/httpapi/`（基于 Gin）、`internal/auth/`、`internal/devicescope/`、`internal/core/`、`internal/sites/`、`internal/notify/`、`internal/model/`、`internal/ports/`、`internal/config/`
-- **协议包 SDK 与运行态**：`pkg/protocolsdk/`、`cmd/proto-pack/`、`examples/protocols/`、`internal/parser/`、`internal/protocolworker/`、`internal/protocolruntime/`、`internal/protocolrunner/`
+- **协议包 SDK 与运行态**：`pkg/protocolsdk/`（零第三方依赖）、`cmd/proto-pack/`、`examples/protocols/`、`internal/parser/`、`internal/protocolworker/`、`internal/protocolruntime/`、`internal/protocolrunner/`（Unix Socket gRPC + Protobuf，定义见 `proto/runner.proto`）
 - **可选视频监控模块**：`internal/cameras/`（含 `internal/cameras/gb28181/` 国标 SIP 信令、PTZ 控制、录像查询回放与 ZLMediaKit 适配）
 - **云端 AI 与知识库**：`internal/aiworkflow/`、`internal/adapters/ai/eino/`、`internal/aitools/`、`internal/aiprompt/`、`internal/aioutput/`、`internal/mcpserver/`、`internal/adapters/knowledge/`、`internal/adapters/embedding/`
 - **默认存储与传输**：`internal/adapters/postgres/`（基于 GORM + `AutoMigrate` + 编号 SQL 迁移，含 `pgvector`、`pg_bigm`、PG Bus）、`internal/adapters/local/`、`internal/adapters/memory/`、`internal/adapters/mqtt/`
@@ -25,6 +25,9 @@ go test -count=1 ./pkg/... ./internal/plugin ./internal/core ./internal/adapters
 
 # 刷新路由契约快照 docs/API.md（仅在增删 HTTP 路由后运行）
 IOT_UPDATE_ROUTES=1 go test ./internal/httpapi -run TestRegisteredRoutesMatchSnapshot
+
+# 重新生成 protocol-runner gRPC / Protobuf 代码（仅在修改 runner.proto 后运行）
+(cd internal/protocolrunner/proto && buf generate)
 
 # 前端检查（在 iot_front 目录执行）
 npm run lint && npm test && npm run build

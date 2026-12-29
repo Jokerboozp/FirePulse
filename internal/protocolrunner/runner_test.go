@@ -26,6 +26,7 @@ func startRunner(t *testing.T) *Client {
 	server := &Server{Dir: filepath.Join(dir, "work")}
 	go func() { _ = server.Serve(ctx, socket) }()
 	client := NewClient(socket)
+	t.Cleanup(func() { _ = client.Close() })
 	for i := 0; i < 50; i++ {
 		if client.Health(ctx) == nil {
 			return client
@@ -48,15 +49,41 @@ func TestRunnerExecutesPrecompiledWorker(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if len(worker) <= uploadChunkSize {
+		t.Fatalf("expected fixture binary > %d bytes to exercise multi-chunk streaming, got %d", uploadChunkSize, len(worker))
+	}
 	digest := sha256.Sum256(worker)
-	if _, err = client.Invoke(ctx, func() ([]byte, error) { return worker, nil }, hex.EncodeToString(digest[:]), "", time.Second, []byte(`{"operation":"decode","raw":{"deviceId":"d","payloadFormat":"json","payload":{"smoke_ppm":12}}}`)); err != nil {
+	sha := hex.EncodeToString(digest[:])
+	payload := []byte(`{"operation":"decode","raw":{"deviceId":"d","payloadFormat":"json","payload":{"smoke_ppm":12}}}`)
+
+	// 首次调用未命中缓存，应自动触发分片流式上传并成功执行。
+	out, err := client.Invoke(ctx, func() ([]byte, error) { return worker, nil }, sha, "", 5*time.Second, payload)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err = client.Invoke(ctx, func() ([]byte, error) { return worker[:10], nil }, hex.EncodeToString(digest[:]), "", time.Second, []byte(`{"operation":"decode","raw":{"deviceId":"d","payloadFormat":"json","payload":{"smoke_ppm":12}}}`)); err != nil {
+	if !strings.Contains(string(out), `"smoke_ppm"`) {
+		t.Fatalf("unexpected worker output: %s", string(out))
+	}
+
+	// 已缓存的哈希再次调用时不得重新上传，即便 worker 回调返回被截断字节也不影响执行。
+	if _, err = client.Invoke(ctx, func() ([]byte, error) { return worker[:10], nil }, sha, "", 5*time.Second, payload); err != nil {
 		t.Fatalf("cached worker must be reused without a new upload: %v", err)
 	}
+
+	// 篡改二进制后哈希不匹配必须拒绝落盘。
 	if _, err = client.Invoke(ctx, func() ([]byte, error) { return []byte("tampered"), nil }, strings.Repeat("0", 64), "", time.Second, []byte(`{}`)); err == nil || !strings.Contains(err.Error(), "hash mismatch") {
 		t.Fatalf("a binary not matching its hash must be refused: %v", err)
+	}
+
+	// 空二进制、非法 SHA-256 与非法 JSON 输入均应在协议边界被拒绝。
+	if _, err = client.Invoke(ctx, func() ([]byte, error) { return nil, nil }, strings.Repeat("1", 64), "", time.Second, []byte(`{}`)); err == nil || !strings.Contains(err.Error(), "1 byte to 64 MiB") {
+		t.Fatalf("empty binary must be refused: %v", err)
+	}
+	if _, err = client.Invoke(ctx, func() ([]byte, error) { return worker, nil }, "not-a-sha256", "", time.Second, []byte(`{}`)); err == nil || !strings.Contains(err.Error(), "invalid invoke request") {
+		t.Fatalf("invalid sha256 must be refused: %v", err)
+	}
+	if _, err = client.Invoke(ctx, func() ([]byte, error) { return worker, nil }, sha, "", time.Second, []byte(`{invalid`)); err == nil || !strings.Contains(err.Error(), "invalid invoke request") {
+		t.Fatalf("invalid json input must be refused: %v", err)
 	}
 }
 
@@ -71,6 +98,7 @@ func TestRunnerServeRemovesSocketOnShutdown(t *testing.T) {
 	serveErr := make(chan error, 1)
 	go func() { serveErr <- (&Server{Dir: filepath.Join(dir, "work")}).Serve(ctx, socket) }()
 	client := NewClient(socket)
+	t.Cleanup(func() { _ = client.Close() })
 	for i := 0; i < 50; i++ {
 		if client.Health(ctx) == nil {
 			break

@@ -184,12 +184,16 @@ func (s *Server) recordAlarmCameraClip(w http.ResponseWriter, r *http.Request) {
 	tenantID, username := c.TenantID, c.Username
 	onComplete := func(camMeta cameras.Camera, data []byte, clipErr error) {
 		if clipErr != nil {
-			s.log.Warn("alarm clip record finalize failed", "alarmId", alarmID, "cameraId", cameraID, "error", clipErr)
+			if s.log != nil {
+				s.log.Warn("alarm clip record finalize failed", "alarmId", alarmID, "cameraId", cameraID, "error", clipErr)
+			}
 			return
 		}
 		contentType, ext, valid := attachmentType(data)
 		if !valid {
-			s.log.Warn("alarm clip record produced invalid mp4", "alarmId", alarmID, "cameraId", cameraID, "size", len(data))
+			if s.log != nil {
+				s.log.Warn("alarm clip record produced invalid mp4", "alarmId", alarmID, "cameraId", cameraID, "size", len(data))
+			}
 			return
 		}
 		saveCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
@@ -197,14 +201,18 @@ func (s *Server) recordAlarmCameraClip(w http.ResponseWriter, r *http.Request) {
 		fileLabel := fmt.Sprintf("录像_%s_%s", camMeta.Name, time.Now().Format("20060102_150405"))
 		_, att, storageErr, err := s.saveAlarmAttachmentBytes(saveCtx, tenantID, alarmID, username, fileLabel, data, contentType, ext)
 		if err != nil {
-			if storageErr {
-				s.log.Error("store camera clip attachment failed", "alarmId", alarmID, "cameraId", cameraID, "error", err)
-			} else {
-				s.log.Warn("add camera clip attachment failed", "alarmId", alarmID, "cameraId", cameraID, "error", err)
+			if s.log != nil {
+				if storageErr {
+					s.log.Error("store camera clip attachment failed", "alarmId", alarmID, "cameraId", cameraID, "error", err)
+				} else {
+					s.log.Warn("add camera clip attachment failed", "alarmId", alarmID, "cameraId", cameraID, "error", err)
+				}
 			}
 			return
 		}
-		s.log.Info("saved alarm clip attachment", "alarmId", alarmID, "cameraId", cameraID, "attachmentId", att.ID, "size", att.Size)
+		if s.log != nil {
+			s.log.Info("saved alarm clip attachment", "alarmId", alarmID, "cameraId", cameraID, "attachmentId", att.ID, "size", att.Size)
+		}
 	}
 	if err := s.cameras.StartAlarmClipRecord(r.Context(), tenantID, cam.ID, in.Seconds, model.MaxAlarmAttachmentSize, onComplete); err != nil {
 		s.cameraProblem(w, r, err, "启动报警短录像失败")
@@ -299,7 +307,13 @@ func (s *Server) cameraStreamFLV(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		defer upConn.Close()
+		stop := context.AfterFunc(r.Context(), func() {
+			_ = upConn.Close()
+			_ = clientConn.Close()
+		})
+		defer stop()
 
+		const wsWriteTimeout = 10 * time.Second
 		errCh := make(chan error, 2)
 		go func() {
 			for {
@@ -308,6 +322,7 @@ func (s *Server) cameraStreamFLV(w http.ResponseWriter, r *http.Request) {
 					errCh <- err
 					return
 				}
+				_ = clientConn.SetWriteDeadline(time.Now().Add(wsWriteTimeout))
 				if err := clientConn.WriteMessage(mt, msg); err != nil {
 					errCh <- err
 					return

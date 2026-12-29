@@ -72,15 +72,19 @@ func (r *Repository) RegisterProtocolChild(ctx context.Context, expected model.D
 		if err = model.ExistingProtocolChild(old, d); err != nil {
 			return d, false, err
 		}
-		old.UpdatedAt = d.UpdatedAt
-		if identity.Name != "" {
+		if identity.Name != "" && old.Name != identity.Name {
 			old.Name = identity.Name
+			old.UpdatedAt = d.UpdatedAt
+			r.devices[key(old.TenantID, old.ID)] = cloneManaged(old)
 		}
 		d = old
 		created = false
+	} else {
+		r.devices[key(d.TenantID, d.ID)] = cloneManaged(d)
 	}
-	parent.DeviceRole = "GATEWAY"
-	r.devices[key(parent.TenantID, parent.ID)] = cloneManaged(parent)
-	r.devices[key(d.TenantID, d.ID)] = cloneManaged(d)
+	if parent.DeviceRole != "GATEWAY" {
+		parent.DeviceRole = "GATEWAY"
+		r.devices[key(parent.TenantID, parent.ID)] = cloneManaged(parent)
+	}
 	return cloneManaged(d), created, nil
 }

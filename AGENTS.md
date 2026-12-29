@@ -51,7 +51,7 @@
 |---|---|---|
 | **精简内核（Core Kernel）** | `cmd/iot-platform/`、`internal/platformapp/`、`internal/plugin/`、`internal/httpapi/`、`internal/auth/`、`internal/devicescope/`、`internal/core/`、`internal/sites/`、`internal/notify/`、`internal/model/`、`internal/ports/`、`internal/config/`、`internal/netguard/`、`internal/ratelimit/` | 进程装配、基于 Gin 的 HTTP 路由与中间件、插件注册与能力裁剪、租户与设备范围权限、单位建筑楼层点位、设备/告警状态机、业务通知与安全边界 |
 | **云端 AI 与知识库** | `internal/aiworkflow/`、`internal/adapters/ai/eino/`、`internal/aitools/`、`internal/aiprompt/`、`internal/aioutput/`、`internal/mcpserver/`、`internal/adapters/knowledge/`、`internal/adapters/embedding/` | 可插拔告警归因（`DiagnosisProvider`）、两段式智能巡检（`InspectionChecker`）、知识库 RAG 与只读受控 AI 工具 |
-| **协议包 SDK 与运行态** | `pkg/protocolsdk/`、`cmd/proto-pack/`、`internal/parser/`、`internal/protocolworker/`、`internal/protocolruntime/`、`internal/protocolrunner/`、`internal/onboarding/`、`internal/connector/` | 类 JetLinks Go 协议包 SDK、本地打包、内置标准协议包、常驻 Worker 池、TCP/UDP 监听与可选隔离运行器 |
+| **协议包 SDK 与运行态** | `pkg/protocolsdk/`、`cmd/proto-pack/`、`internal/parser/`、`internal/protocolworker/`、`internal/protocolruntime/`、`internal/protocolrunner/`、`internal/onboarding/`、`internal/connector/` | 类 JetLinks Go 协议包 SDK（零第三方依赖）、本地打包、内置标准协议包、常驻 Worker 池、TCP/UDP 监听与可选隔离运行器（Unix Socket gRPC + Protobuf） |
 | **存储与传输适配** | `internal/adapters/postgres/`、`internal/adapters/local/`、`internal/adapters/memory/`、`internal/adapters/mqtt/`、`internal/durablequeue/`、`internal/retention/` | 默认基于 GORM（`AutoMigrate` + 编号 SQL 迁移）的 PostgreSQL（`pgvector` + `pg_bigm` + PG Bus）+ 本地文件卷；可选 MQTT（EMQX）接入 |
 | **前端与部署** | `iot_front/`、`scripts/`、`compose*.yaml`、`deploy/` | Vue 3 + Vite + TypeScript（Reka UI / 自研轻量 `src/ui` / Tailwind / Lucide），按 `/api/v1/capabilities` 动态裁剪导航，保留原始报文与模拟测试独立菜单 |
 

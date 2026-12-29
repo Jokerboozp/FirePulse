@@ -1,0 +1,42 @@
+syntax = "proto3";
+
+package firepulse.protocolrunner.v1;
+
+option go_package = "iot-platform/internal/protocolrunner/pb;pb";
+
+// ProtocolRunner 在独立隔离进程中通过 Unix Socket 提供预编译协议包 Worker 的缓存与执行服务。
+service ProtocolRunner {
+  // Health 检查运行器存活状态。
+  rpc Health(HealthRequest) returns (HealthResponse);
+
+  // PutArtifact 通过客户端流式上传预编译协议包二进制文件，按 SHA-256 校验后原子落盘。
+  rpc PutArtifact(stream PutArtifactChunk) returns (PutArtifactResponse);
+
+  // Invoke 调用已缓存的协议包 Worker；若未命中缓存则返回 NOT_FOUND，由调用方先上传再重试。
+  rpc Invoke(InvokeRequest) returns (InvokeResponse);
+}
+
+message HealthRequest {}
+
+message HealthResponse {
+  string status = 1;
+}
+
+message PutArtifactChunk {
+  // 首帧必须携带 64 位小写十六进制 SHA-256，后续分片可省略或保持一致。
+  string sha256 = 1;
+  bytes data = 2;
+}
+
+message PutArtifactResponse {}
+
+message InvokeRequest {
+  string sha256 = 1;
+  string worker_mode = 2;
+  int64 timeout_ms = 3;
+  bytes input = 4;
+}
+
+message InvokeResponse {
+  bytes output = 1;
+}

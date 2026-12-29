@@ -97,7 +97,6 @@ func reportFilter(r *http.Request) ports.AlarmFilter {
 func (s *Server) alarmStatistics(w http.ResponseWriter, r *http.Request) {
 	stats, err := s.engine.Repo.AlarmDispositionStats(r.Context(), reportFilter(r))
 	if err != nil {
-		s.log.ErrorContext(r.Context(), "alarm statistics failed", "error", err)
 		s.fail(w, r, err, "读取告警失败")
 		return
 	}
@@ -108,7 +107,6 @@ func (s *Server) alarmStatistics(w http.ResponseWriter, r *http.Request) {
 func (s *Server) alarmAIQuality(w http.ResponseWriter, r *http.Request) {
 	outcomes, err := s.engine.Repo.AIAnalysisOutcomes(r.Context(), reportFilter(r), strings.TrimSpace(r.URL.Query().Get("promptVersion")))
 	if err != nil {
-		s.log.ErrorContext(r.Context(), "AI analysis statistics failed", "error", err)
 		s.fail(w, r, err, "读取研判统计失败")
 		return
 	}

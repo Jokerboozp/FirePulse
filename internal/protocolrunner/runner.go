@@ -1,11 +1,10 @@
 // Package protocolrunner 在独立进程中执行预编译 Go 协议包——部署时通常运行在无网络、
-// 无密钥、无平台数据的独立容器中——并通过 Unix Socket 向平台提供调用服务。
+// 无密钥、无平台数据的独立容器中——并通过 Unix Socket 上的 gRPC + Protobuf 向平台提供调用服务。
 // Worker 按内容哈希缓存，因此运行器无需挂载平台数据目录：当运行器未命中某哈希时，
-// 平台再首次上传对应二进制文件。
+// 平台再首次通过客户端流上传对应二进制文件。
 package protocolrunner
 
 import (
-	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -15,7 +14,6 @@ import (
 	"io"
 	"log/slog"
 	"net"
-	"net/http"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -25,13 +23,24 @@ import (
 	"sync"
 	"time"
 
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/grpc/status"
+
 	"iot-platform/internal/parser"
+	"iot-platform/internal/protocolrunner/pb"
 )
 
 const (
 	maxWorker = 64 << 20
 
-	maxInvokeInput = 4 << 20
+	maxInvokeInput  = 4 << 20
+	maxInvokeOutput = 2 << 20
+
+	uploadChunkSize      = 256 << 10
+	grpcEnvelopeOverhead = 64 << 10
+	defaultRPCTimeout    = 5 * time.Minute
 
 	defaultMaxCachedWorkers = 32
 	defaultMaxCacheBytes    = 256 << 20
@@ -39,20 +48,7 @@ const (
 
 var hashPattern = regexp.MustCompile(`^[0-9a-f]{64}$`)
 
-// InvokeRequest 表示对已缓存 Worker 发起的一次协议操作请求。
-type InvokeRequest struct {
-	SHA256     string          `json:"sha256"`
-	WorkerMode string          `json:"workerMode,omitempty"`
-	TimeoutMs  int64           `json:"timeoutMs"`
-	Input      json.RawMessage `json:"input"`
-}
-
-type errorResponse struct {
-	Error   string `json:"error"`
-	Unknown bool   `json:"unknownArtifact,omitempty"`
-}
-
-// Server 表示运行器服务端。
+// Server 表示运行器 gRPC 服务端。
 type Server struct {
 	// Dir 存放 Worker 缓存目录。
 	Dir string
@@ -157,89 +153,132 @@ func (s *Server) evict(keepSHA string) {
 	}
 }
 
-// Handler 提供 /health、/artifacts/{sha256} 和 /invoke 路由。
-func (s *Server) Handler() http.Handler {
-	mux := http.NewServeMux()
-	mux.HandleFunc("GET /health", func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(`{"status":"ok"}`)) })
-	mux.HandleFunc("PUT /artifacts/{sha}", s.putArtifact)
-	mux.HandleFunc("POST /invoke", s.invoke)
-
-	return mux
+type grpcService struct {
+	pb.UnimplementedProtocolRunnerServer
+	s *Server
 }
 
-func writeJSON(w http.ResponseWriter, status int, v any) {
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(v)
+// GRPCServer 构造已注册 ProtocolRunner 服务的 gRPC 服务端实例。
+func (s *Server) GRPCServer() *grpc.Server {
+	srv := grpc.NewServer(
+		grpc.MaxRecvMsgSize(maxInvokeInput+grpcEnvelopeOverhead),
+		grpc.MaxSendMsgSize(maxInvokeOutput+grpcEnvelopeOverhead),
+	)
+	pb.RegisterProtocolRunnerServer(srv, &grpcService{s: s})
+	return srv
 }
 
-func (s *Server) putArtifact(w http.ResponseWriter, r *http.Request) {
-	sha := r.PathValue("sha")
-	if !hashPattern.MatchString(sha) {
-		writeJSON(w, 400, errorResponse{Error: "invalid sha256"})
-		return
+func (g *grpcService) Health(context.Context, *pb.HealthRequest) (*pb.HealthResponse, error) {
+	return &pb.HealthResponse{Status: "ok"}, nil
+}
+
+func (g *grpcService) PutArtifact(stream grpc.ClientStreamingServer[pb.PutArtifactChunk, pb.PutArtifactResponse]) error {
+	var (
+		sha        string
+		tmp        *os.File
+		tmpPath    string
+		totalBytes int64
+	)
+	hasher := sha256.New()
+	cleanupTmp := func() {
+		if tmp != nil {
+			_ = tmp.Close()
+			tmp = nil
+		}
+		if tmpPath != "" {
+			_ = os.Remove(tmpPath)
+			tmpPath = ""
+		}
 	}
-	data, err := io.ReadAll(io.LimitReader(r.Body, maxWorker+1))
-	if err != nil || len(data) == 0 || len(data) > maxWorker {
-		writeJSON(w, 400, errorResponse{Error: "worker must be 1 byte to 64 MiB"})
-		return
-	}
-	digest := sha256.Sum256(data)
-	if hex.EncodeToString(digest[:]) != sha {
-		writeJSON(w, 400, errorResponse{Error: "worker hash mismatch"})
-		return
-	}
-	dir := filepath.Join(s.Dir, "workers")
-	if err = os.MkdirAll(dir, 0o700); err != nil {
-		writeJSON(w, 500, errorResponse{Error: err.Error()})
-		return
-	}
-	tmp, err := os.CreateTemp(dir, ".upload-")
-	if err == nil {
-		_, err = tmp.Write(data)
-		err = errors.Join(err, tmp.Chmod(0o700), tmp.Close())
-		if err == nil {
-			err = os.Rename(tmp.Name(), s.workerPath(sha))
+	defer cleanupTmp()
+
+	for {
+		chunk, err := stream.Recv()
+		if errors.Is(err, io.EOF) {
+			break
 		}
 		if err != nil {
-			_ = os.Remove(tmp.Name())
+			return err
 		}
+		if sha == "" {
+			sha = chunk.GetSha256()
+			if !hashPattern.MatchString(sha) {
+				return status.Error(codes.InvalidArgument, "invalid sha256")
+			}
+			dir := filepath.Join(g.s.Dir, "workers")
+			if err := os.MkdirAll(dir, 0o700); err != nil {
+				return status.Error(codes.Internal, err.Error())
+			}
+			tmp, err = os.CreateTemp(dir, ".upload-")
+			if err != nil {
+				return status.Error(codes.Internal, err.Error())
+			}
+			tmpPath = tmp.Name()
+		} else if chunk.GetSha256() != "" && chunk.GetSha256() != sha {
+			return status.Error(codes.InvalidArgument, "inconsistent sha256 across chunks")
+		}
+		data := chunk.GetData()
+		if len(data) == 0 {
+			continue
+		}
+		totalBytes += int64(len(data))
+		if totalBytes > maxWorker {
+			return status.Error(codes.InvalidArgument, "worker must be 1 byte to 64 MiB")
+		}
+		if _, err := tmp.Write(data); err != nil {
+			return status.Error(codes.Internal, err.Error())
+		}
+		_, _ = hasher.Write(data)
 	}
+	if sha == "" || totalBytes == 0 {
+		return status.Error(codes.InvalidArgument, "worker must be 1 byte to 64 MiB")
+	}
+	if hex.EncodeToString(hasher.Sum(nil)) != sha {
+		return status.Error(codes.InvalidArgument, "worker hash mismatch")
+	}
+	err := errors.Join(tmp.Chmod(0o700), tmp.Close())
+	tmp = nil
 	if err != nil {
-		writeJSON(w, 500, errorResponse{Error: err.Error()})
-		return
+		return status.Error(codes.Internal, err.Error())
 	}
-	s.touch(sha)
-	s.evict(sha)
-	w.WriteHeader(http.StatusNoContent)
+	if err := os.Rename(tmpPath, g.s.workerPath(sha)); err != nil {
+		return status.Error(codes.Internal, err.Error())
+	}
+	tmpPath = ""
+	g.s.touch(sha)
+	g.s.evict(sha)
+	return stream.SendAndClose(&pb.PutArtifactResponse{})
 }
 
-func (s *Server) invoke(w http.ResponseWriter, r *http.Request) {
-	var in InvokeRequest
-	if err := json.NewDecoder(io.LimitReader(r.Body, maxInvokeInput)).Decode(&in); err != nil || !hashPattern.MatchString(in.SHA256) {
-		writeJSON(w, 400, errorResponse{Error: "invalid invoke request"})
-		return
+func (g *grpcService) Invoke(ctx context.Context, req *pb.InvokeRequest) (*pb.InvokeResponse, error) {
+	if req == nil || !hashPattern.MatchString(req.GetSha256()) || len(req.GetInput()) == 0 || len(req.GetInput()) > maxInvokeInput || !json.Valid(req.GetInput()) {
+		return nil, status.Error(codes.InvalidArgument, "invalid invoke request")
 	}
-	if _, err := os.Stat(s.workerPath(in.SHA256)); err != nil {
-		writeJSON(w, 404, errorResponse{Error: "unknown artifact", Unknown: true})
-		return
+	sha := req.GetSha256()
+	if _, err := os.Stat(g.s.workerPath(sha)); err != nil {
+		if os.IsNotExist(err) {
+			return nil, status.Error(codes.NotFound, "unknown artifact")
+		}
+		return nil, status.Error(codes.Internal, err.Error())
 	}
-	s.touch(in.SHA256)
-	artifact := map[string]any{"path": filepath.Join("workers", workerFilename(in.SHA256)), "sha256": in.SHA256, "runtime": "go-protocol-v2"}
-	if in.WorkerMode != "" {
-		artifact["workerMode"] = in.WorkerMode
+	g.s.touch(sha)
+	artifact := map[string]any{
+		"path":    filepath.Join("workers", workerFilename(sha)),
+		"sha256":  sha,
+		"runtime": "go-protocol-v2",
 	}
-	config := map[string]any{"artifact": artifact, "timeoutMs": in.TimeoutMs}
-	var request any = in.Input
-	output, err := parser.ExternalParser{Root: s.Dir, Local: true}.Invoke(r.Context(), config, request)
+	if req.GetWorkerMode() != "" {
+		artifact["workerMode"] = req.GetWorkerMode()
+	}
+	config := map[string]any{"artifact": artifact, "timeoutMs": req.GetTimeoutMs()}
+	output, err := parser.ExternalParser{Root: g.s.Dir, Local: true}.Invoke(ctx, config, json.RawMessage(req.GetInput()))
 	if err != nil {
-		writeJSON(w, 422, errorResponse{Error: err.Error()})
-		return
+		return nil, status.Error(codes.FailedPrecondition, err.Error())
 	}
-	w.Header().Set("Content-Type", "application/octet-stream")
-	_, _ = w.Write(output)
+	return &pb.InvokeResponse{Output: output}, nil
 }
 
+// Serve 在指定 Unix Socket 路径上启动 gRPC 运行器服务，并在 ctx 取消时优雅停机与清理 Socket 文件。
 func (s *Server) Serve(ctx context.Context, socket string) error {
 	if err := os.MkdirAll(s.Dir, 0o700); err != nil {
 		return err
@@ -251,121 +290,184 @@ func (s *Server) Serve(ctx context.Context, socket string) error {
 	}
 	// 仅允许与平台进程同属同一 UID 的调用方连接。
 	if err = os.Chmod(socket, 0o600); err != nil {
-		listener.Close()
+		_ = listener.Close()
 		return err
 	}
-	server := &http.Server{Handler: s.Handler(), ReadHeaderTimeout: 10 * time.Second}
+	server := s.GRPCServer()
+	stopped := make(chan struct{})
 	go func() {
-		<-ctx.Done()
-		shutdown, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		_ = server.Shutdown(shutdown)
+		select {
+		case <-ctx.Done():
+			done := make(chan struct{})
+			go func() {
+				server.GracefulStop()
+				close(done)
+			}()
+			timer := time.NewTimer(5 * time.Second)
+			defer timer.Stop()
+			select {
+			case <-done:
+			case <-timer.C:
+				server.Stop()
+			}
+		case <-stopped:
+		}
 	}()
 	if s.Log != nil {
-		s.Log.Info("protocol runner listening", "socket", socket)
+		s.Log.Info("protocol runner listening", "socket", socket, "transport", "grpc")
 	}
 	err = server.Serve(listener)
+	close(stopped)
 	parser.StopResidentWorkers(s.Dir)
 	_ = os.Remove(socket)
-	if errors.Is(err, http.ErrServerClosed) {
+	if ctx.Err() != nil && (err == nil || errors.Is(err, grpc.ErrServerStopped)) {
 		return nil
 	}
 	return err
 }
 
+// Client 通过 Unix Socket 上的 gRPC 连接调用 protocol-runner。
 type Client struct {
-	http *http.Client
+	conn    *grpc.ClientConn
+	rpc     pb.ProtocolRunnerClient
+	initErr error
 }
 
+// NewClient 创建指向指定 Unix Socket 的 protocol-runner gRPC 客户端。
+// 使用 passthrough 目标搭配自定义 Unix Dialer，以兼容 Linux 路径与 Windows 盘符路径。
 func NewClient(socket string) *Client {
-	transport := &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-		return (&net.Dialer{}).DialContext(ctx, "unix", socket)
-	}, MaxIdleConns: 128, MaxIdleConnsPerHost: 64, IdleConnTimeout: 90 * time.Second}
-	return &Client{http: &http.Client{Transport: transport, Timeout: 5 * time.Minute}}
+	conn, err := grpc.NewClient(
+		"passthrough:///runner",
+		grpc.WithTransportCredentials(insecure.NewCredentials()),
+		grpc.WithContextDialer(func(ctx context.Context, _ string) (net.Conn, error) {
+			return (&net.Dialer{}).DialContext(ctx, "unix", socket)
+		}),
+		grpc.WithDefaultCallOptions(
+			grpc.MaxCallRecvMsgSize(maxInvokeOutput+grpcEnvelopeOverhead),
+			grpc.MaxCallSendMsgSize(maxInvokeInput+grpcEnvelopeOverhead),
+		),
+	)
+	if err != nil {
+		return &Client{initErr: err}
+	}
+	return &Client{
+		conn: conn,
+		rpc:  pb.NewProtocolRunnerClient(conn),
+	}
 }
 
-func (c *Client) post(ctx context.Context, path, contentType string, body []byte) (*http.Response, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://runner"+path, bytes.NewReader(body))
-	if err != nil {
-		return nil, err
+// Close 关闭底层 gRPC 连接并释放相关后台协程；可安全重复调用。
+func (c *Client) Close() error {
+	if c == nil || c.conn == nil {
+		return nil
 	}
-	req.Header.Set("Content-Type", contentType)
-	resp, err := c.http.Do(req)
-	if err != nil {
-		return nil, fmt.Errorf("protocol runner unavailable: %w", err)
-	}
-	return resp, nil
+	return c.conn.Close()
 }
 
-// Invoke 实现 parser.Executor；仅在运行器尚未缓存该哈希时才上传 Worker 二进制。
+func withDefaultTimeout(ctx context.Context, fallback time.Duration) (context.Context, context.CancelFunc) {
+	if _, hasDeadline := ctx.Deadline(); hasDeadline {
+		return ctx, func() {}
+	}
+	return context.WithTimeout(ctx, fallback)
+}
+
+func unwrapRPCError(err error) error {
+	st, ok := status.FromError(err)
+	if !ok || st.Code() == codes.Unavailable {
+		return fmt.Errorf("protocol runner unavailable: %w", err)
+	}
+	if st.Message() != "" {
+		return errors.New(st.Message())
+	}
+	return err
+}
+
+func wrapRPCError(prefix string, err error) error {
+	st, ok := status.FromError(err)
+	if !ok || st.Code() == codes.Unavailable {
+		return fmt.Errorf("protocol runner unavailable: %w", err)
+	}
+	return fmt.Errorf("%s: %s", prefix, st.Message())
+}
+
+// Invoke 实现 parser.Executor；仅在运行器尚未缓存该哈希时才流式上传 Worker 二进制。
 func (c *Client) Invoke(ctx context.Context, worker func() ([]byte, error), sha, workerMode string, timeout time.Duration, input []byte) ([]byte, error) {
-	body, err := json.Marshal(InvokeRequest{SHA256: sha, WorkerMode: workerMode, TimeoutMs: timeout.Milliseconds(), Input: input})
-	if err != nil {
-		return nil, err
+	if c.initErr != nil {
+		return nil, fmt.Errorf("protocol runner unavailable: %w", c.initErr)
+	}
+	rpcCtx, cancel := withDefaultTimeout(ctx, defaultRPCTimeout)
+	defer cancel()
+
+	req := &pb.InvokeRequest{
+		Sha256:     sha,
+		WorkerMode: workerMode,
+		TimeoutMs:  timeout.Milliseconds(),
+		Input:      input,
 	}
 	for attempt := 0; attempt < 2; attempt++ {
-		resp, err := c.post(ctx, "/invoke", "application/json", body)
-		if err != nil {
-			return nil, err
+		resp, err := c.rpc.Invoke(rpcCtx, req)
+		if err == nil {
+			return resp.GetOutput(), nil
 		}
-		data, readErr := io.ReadAll(io.LimitReader(resp.Body, 2<<20))
-		resp.Body.Close()
-		if readErr != nil {
-			return nil, readErr
-		}
-		if resp.StatusCode == http.StatusOK {
-			return data, nil
-		}
-		var failure errorResponse
-		_ = json.Unmarshal(data, &failure)
-		if resp.StatusCode == http.StatusNotFound && failure.Unknown && attempt == 0 {
-			binary, err := worker()
-			if err != nil {
-				return nil, err
+		st, ok := status.FromError(err)
+		if ok && st.Code() == codes.NotFound && attempt == 0 {
+			binary, loadErr := worker()
+			if loadErr != nil {
+				return nil, loadErr
 			}
-			if err = c.upload(ctx, sha, binary); err != nil {
-				return nil, err
+			if uploadErr := c.upload(rpcCtx, sha, binary); uploadErr != nil {
+				return nil, uploadErr
 			}
 			continue
 		}
-		if failure.Error == "" {
-			failure.Error = resp.Status
-		}
-		return nil, errors.New(failure.Error)
+		return nil, unwrapRPCError(err)
 	}
 	return nil, errors.New("protocol runner did not accept the worker")
 }
 
 func (c *Client) upload(ctx context.Context, sha string, binary []byte) error {
-	req, err := http.NewRequestWithContext(ctx, http.MethodPut, "http://runner/artifacts/"+sha, bytes.NewReader(binary))
+	stream, err := c.rpc.PutArtifact(ctx)
 	if err != nil {
-		return err
+		return wrapRPCError("upload worker to protocol runner", err)
 	}
-	resp, err := c.http.Do(req)
-	if err != nil {
-		return fmt.Errorf("protocol runner unavailable: %w", err)
+	for offset := 0; offset < len(binary) || offset == 0; {
+		end := offset + uploadChunkSize
+		if end > len(binary) {
+			end = len(binary)
+		}
+		chunk := &pb.PutArtifactChunk{Data: binary[offset:end]}
+		if offset == 0 {
+			chunk.Sha256 = sha
+		}
+		if err := stream.Send(chunk); err != nil {
+			if errors.Is(err, io.EOF) {
+				// 服务端提前中止流时，需通过 CloseAndRecv 读取真实 gRPC 状态错误。
+				break
+			}
+			return wrapRPCError("upload worker to protocol runner", err)
+		}
+		if end == len(binary) {
+			break
+		}
+		offset = end
 	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusNoContent {
-		var failure errorResponse
-		_ = json.NewDecoder(io.LimitReader(resp.Body, 1<<16)).Decode(&failure)
-		return fmt.Errorf("upload worker to protocol runner: %s", failure.Error)
+	if _, err := stream.CloseAndRecv(); err != nil {
+		return wrapRPCError("upload worker to protocol runner", err)
 	}
 	return nil
 }
 
+// Health 调用运行器 gRPC Health 接口检查存活状态。
 func (c *Client) Health(ctx context.Context) error {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://runner/health", nil)
+	if c.initErr != nil {
+		return c.initErr
+	}
+	resp, err := c.rpc.Health(ctx, &pb.HealthRequest{})
 	if err != nil {
 		return err
 	}
-	resp, err := c.http.Do(req)
-	if err != nil {
-		return err
-	}
-	resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("protocol runner health: %s", resp.Status)
+	if resp.GetStatus() != "ok" {
+		return fmt.Errorf("protocol runner health: unexpected status %q", resp.GetStatus())
 	}
 	return nil
 }

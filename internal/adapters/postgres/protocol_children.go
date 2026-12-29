@@ -108,20 +108,22 @@ func (r *Repository) RegisterProtocolChild(ctx context.Context, expected model.D
 			if e = model.ExistingProtocolChild(old, d); e != nil {
 				return e
 			}
-			old.UpdatedAt = d.UpdatedAt
-			if identity.Name != "" {
+			if identity.Name != "" && old.Name != identity.Name {
 				old.Name = identity.Name
+				old.UpdatedAt = d.UpdatedAt
+				body, _ = json.Marshal(old)
+				if err := tx.Model(&deviceRegistryRow{}).Where("tenant_id = ? AND id = ?", old.TenantID, old.ID).Update("body", json.RawMessage(body)).Error; err != nil {
+					return err
+				}
 			}
 			d = old
-			body, _ = json.Marshal(d)
-			if err := tx.Model(&deviceRegistryRow{}).Where("tenant_id = ? AND id = ?", d.TenantID, d.ID).Update("body", json.RawMessage(body)).Error; err != nil {
+		}
+		if parent.DeviceRole != "GATEWAY" {
+			parent.DeviceRole = "GATEWAY"
+			body, _ = json.Marshal(parent)
+			if err := tx.Model(&deviceRegistryRow{}).Where("tenant_id = ? AND id = ?", parent.TenantID, parent.ID).Update("body", json.RawMessage(body)).Error; err != nil {
 				return err
 			}
-		}
-		parent.DeviceRole = "GATEWAY"
-		body, _ = json.Marshal(parent)
-		if err := tx.Model(&deviceRegistryRow{}).Where("tenant_id = ? AND id = ?", parent.TenantID, parent.ID).Update("body", json.RawMessage(body)).Error; err != nil {
-			return err
 		}
 		out = d
 		return nil

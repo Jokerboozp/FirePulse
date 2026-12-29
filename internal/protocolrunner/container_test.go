@@ -57,6 +57,7 @@ func TestContainerRunnerIsolatesHostileWorkers(t *testing.T) {
 	worker, _ := os.ReadFile(out)
 	digest := sha256.Sum256(worker)
 	client := NewClient(socket)
+	defer func() { _ = client.Close() }()
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
 	result, err := client.Invoke(ctx, func() ([]byte, error) { return worker, nil }, hex.EncodeToString(digest[:]), "", 10*time.Second, []byte(`{"operation":"describe"}`))
