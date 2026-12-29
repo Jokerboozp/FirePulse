@@ -1,8 +1,8 @@
 // 国标 GB/T 26875.3 城市消防远程监控系统用户信息传输装置 TCP 协议包。
 //
-// 支持两种使用方式：
-//  1. 单设备模式（未配置 childProducts，使用 1.0.x）：在主机上通过 event.components 呈现部件状态。
-//  2. 主子设备自动发现模式（1.1.0+，在接入配置中绑定 childProducts[type="gb26875_component"] 指向
+// 支持两种使用方式（均使用同一份 1.1.0+ 协议包）：
+//  1. 单设备模式（接入配置未设置 childProducts）：忽略子设备分流，在主机上通过 event.components 呈现部件状态。
+//  2. 主子设备自动发现模式（在接入配置中绑定 childProducts[type="gb26875_component"] 指向
 //     fire-gb26875-component-hex）：主机注册建链后，后续每条部件上报帧（单条或多条）均由 Ingress
 //     拆分为 Frame.Children，平台自动创建子设备并关联到主机下，再由子协议包独立解码遥测与告警。
 //

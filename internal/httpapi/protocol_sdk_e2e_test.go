@@ -183,7 +183,7 @@ func TestPlanAProtocolSDKPackUploadInheritAndIngest(t *testing.T) {
 
 		input := map[string]any{"id": "pressure", "name": "水压", "protocolPackageId": "fire-water-pressure-tcp@1.0.0", "listener": model.ProductListenerConfig{Enabled: true, Network: "tcp", Host: "127.0.0.1", Port: waterPort}}
 		requestJSON(t, srv.Client(), "POST", srv.URL+"/api/v1/products", adminToken, input, 201)
-		requestJSON(t, srv.Client(), "POST", srv.URL+"/api/v1/products", adminToken, map[string]any{"id": "gb-host", "name": "国标消防主机", "protocolPackageId": "fire-gb26875-tcp@1.0.1", "listener": model.ProductListenerConfig{Enabled: true, Network: "tcp", Host: "127.0.0.1", Port: gbPort}}, 201)
+		requestJSON(t, srv.Client(), "POST", srv.URL+"/api/v1/products", adminToken, map[string]any{"id": "gb-host", "name": "国标消防主机", "protocolPackageId": "fire-gb26875-tcp@1.1.0", "listener": model.ProductListenerConfig{Enabled: true, Network: "tcp", Host: "127.0.0.1", Port: gbPort}}, 201)
 		requestJSON(t, srv.Client(), "POST", srv.URL+"/api/v1/products", adminToken, map[string]any{"id": "mb-elec", "name": "消防水电Modbus", "protocolPackageId": "fire-modbus-tcp@1.0.1", "listener": model.ProductListenerConfig{Enabled: true, Network: "tcp", Host: "127.0.0.1", Port: mbPort}}, 201)
 		listing := requestJSON(t, srv.Client(), "GET", srv.URL+"/api/v1/products", adminToken, nil, 200)
 		for _, item := range listing["items"].([]any) {

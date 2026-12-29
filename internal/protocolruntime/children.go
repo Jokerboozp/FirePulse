@@ -15,7 +15,7 @@ func (s *listenerSession) ingestChildren(p model.DeviceAccessProfile, parent mod
 	if len(children) > 256 {
 		return errors.New("too many child observations")
 	}
-	if len(children) == 0 {
+	if len(children) == 0 || len(p.ChildProducts) == 0 {
 		return nil
 	}
 	s.mu.Lock()
