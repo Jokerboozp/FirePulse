@@ -1,6 +1,6 @@
 # 本地运行指南
 
-本地开发采用最小运行栈：`PostgreSQL (pgvector + pg_bigm)` 运行在 Docker 中，后端 Go API 与前端 Vite 直接在宿主机运行，方便断点调试与快速迭代。
+本地开发将依赖组件运行在 Docker 中，后端 Go API 与前端 Vite 直接在宿主机运行，方便断点调试与快速迭代。`scripts/setup-local.sh` 默认启动**全部本地依赖组件**（`postgres` + `emqx`、`video`、`embedding`、`reranker`），不需要的组件可通过 `--exclude` 排除，或用 `--minimal` 仅启动 PostgreSQL。
 
 ## 1. 环境要求
 - Go 版本以 [go.mod](../go.mod) 为准（当前 Go 1.26）
@@ -10,11 +10,14 @@
 ## 2. 本地运行
 
 ```bash
-# 生成 .env.local、安装依赖并启动 PostgreSQL
+# 生成 .env.local、安装依赖并默认启动全部本地组件
 bash scripts/setup-local.sh
 
-# 可选组件可重复指定 --profile（如 emqx、embedding、reranker、video）
-bash scripts/setup-local.sh --skip-code-deps --profile emqx --profile embedding
+# 排除不需要的组件（可重复指定或逗号分隔：emqx、video、embedding、reranker）
+bash scripts/setup-local.sh --skip-code-deps --exclude video,reranker
+
+# 仅启动核心 PostgreSQL
+bash scripts/setup-local.sh --skip-code-deps --minimal
 
 # 3. 宿主机运行后端（默认监听 :8081）
 go run ./cmd/iot-platform --env-file .env.local

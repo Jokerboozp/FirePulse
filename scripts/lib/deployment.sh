@@ -16,9 +16,131 @@ ensure_deployment_env() {
   echo "已生成配置，请在 $file 查看并保管登录凭据。"
 }
 
+join_csv() {
+  local IFS=,
+  printf '%s' "$*"
+}
+
+is_valid_profile() {
+  local candidate="$1" item
+  for item in ${default_profiles[@]+"${default_profiles[@]}"}; do
+    [ "$item" = "$candidate" ] && return 0
+  done
+  return 1
+}
+
+append_profile_list() {
+  local target_var="$1" raw="$2" IFS=, item trimmed found=0
+  local -a parts=()
+  read -r -a parts <<< "$raw"
+  for item in ${parts[@]+"${parts[@]}"}; do
+    trimmed="${item#"${item%%[![:space:]]*}"}"
+    trimmed="${trimmed%"${trimmed##*[![:space:]]}"}"
+    [ -n "$trimmed" ] || continue
+    if ! is_valid_profile "$trimmed"; then
+      echo "未知组件名：$trimmed（可选：$(join_csv ${default_profiles[@]+"${default_profiles[@]}"})）" >&2
+      exit 2
+    fi
+    case "$target_var" in
+      include_profiles) include_profiles+=("$trimmed");;
+      exclude_profiles) exclude_profiles+=("$trimmed");;
+      base_profiles) base_profiles+=("$trimmed");;
+    esac
+    found=1
+  done
+  if [ "$found" = 0 ]; then
+    echo "缺少组件名" >&2
+    exit 2
+  fi
+}
+
+read_env_profiles() {
+  local file="$1" line value
+  [ -f "$file" ] || return 1
+  line="$(grep -E '^[[:space:]]*COMPOSE_PROFILES=' "$file" | tail -n 1 || true)"
+  [ -n "$line" ] || return 1
+  value="${line#*=}"
+  value="${value%$'\r'}"
+  value="${value#\"}"
+  value="${value%\"}"
+  value="${value#\'}"
+  value="${value%\'}"
+  printf '%s' "$value"
+}
+
+set_env_profiles() {
+  local file="$1" value="$2" tmp
+  tmp="$(mktemp "$file.tmp.XXXXXX")"
+  grep -Ev '^[[:space:]]*COMPOSE_PROFILES=' "$file" > "$tmp" || true
+  printf '\nCOMPOSE_PROFILES=%s\n' "$value" >> "$tmp"
+  mv "$tmp" "$file"
+}
+
+array_contains() {
+  local needle="$1" item
+  shift
+  for item in "$@"; do
+    [ "$item" = "$needle" ] && return 0
+  done
+  return 1
+}
+
+resolve_deployment_profiles() {
+  local env_raw item
+  local -a base_profiles=()
+  enabled_profiles=()
+  profiles=()
+
+  case "$profile_mode" in
+    minimal)
+      base_profiles=()
+      ;;
+    explicit)
+      base_profiles=(${include_profiles[@]+"${include_profiles[@]}"})
+      ;;
+    default)
+      if [ "${use_env_profiles:-0}" = 1 ] && env_raw="$(read_env_profiles "$env_file")"; then
+        if [ -n "${env_raw//[[:space:],]/}" ]; then
+          append_profile_list base_profiles "$env_raw"
+        fi
+      else
+        base_profiles=(${default_profiles[@]+"${default_profiles[@]}"})
+      fi
+      ;;
+  esac
+
+  for item in ${base_profiles[@]+"${base_profiles[@]}"}; do
+    if array_contains "$item" ${exclude_profiles[@]+"${exclude_profiles[@]}"}; then
+      continue
+    fi
+    if ! array_contains "$item" ${enabled_profiles[@]+"${enabled_profiles[@]}"}; then
+      enabled_profiles+=("$item")
+      profiles+=(--profile "$item")
+    fi
+  done
+
+  enabled_profiles_csv="$(join_csv ${enabled_profiles[@]+"${enabled_profiles[@]}"})"
+}
+
+print_deployment_profiles() {
+  if [ -n "${enabled_profiles_csv:-}" ]; then
+    echo "启用可选组件：${enabled_profiles_csv}"
+  else
+    echo "启用可选组件：无（仅核心服务）"
+  fi
+}
+
 # Parse only options shared by the delivery scripts.
 deployment_options() {
+  if [ "${#default_profiles[@]}" -eq 0 ] 2>/dev/null; then
+    default_profiles=(emqx video embedding reranker protocol-runner)
+  fi
   profiles=()
+  enabled_profiles=()
+  enabled_profiles_csv=""
+  include_profiles=()
+  exclude_profiles=()
+  profile_mode=default
   skip_deps=0
   skip_runtime=0
   skip_archive=0
@@ -32,26 +154,37 @@ deployment_options() {
       --env-file) env_file="${2:?缺少配置文件}"; shift;;
       --project-name) project=(--project-name "${2:?缺少项目名}"); shift;;
       --health-timeout) timeout="${2:?缺少超时}"; shift;;
-      --profile) profiles+=(--profile "${2:?缺少组件名}"); shift;;
+      --exclude|--without) append_profile_list exclude_profiles "${2:?缺少组件名}"; shift;;
+      --profile) profile_mode=explicit; append_profile_list include_profiles "${2:?缺少组件名}"; shift;;
       --dependency-host) host="${2:?缺少主机}"; shift;;
       --dependencies-only|--skip-code-deps) skip_deps=1;;
       --skip-docker-runtime) skip_runtime=1;;
       --skip-bundle-archive) skip_archive=1;;
       --output-dir) output="${2:?缺少输出目录}"; shift;;
       --target-os) target="${2:?缺少目标系统}"; shift;;
-      --with-reranker) profiles+=(--profile reranker);;
-      --minimal) profiles=();;
-      --help|-h) echo "用法：$0 [--env-file FILE] [--profile emqx|video|embedding|reranker|protocol-runner] [--health-timeout SEC]"; exit 0;;
+      --with-reranker)
+        if [ "$profile_mode" != default ]; then
+          profile_mode=explicit
+          append_profile_list include_profiles reranker
+        fi
+        ;;
+      --minimal) profile_mode=minimal; include_profiles=();;
+      --help|-h)
+        echo "用法：$0 [--env-file FILE] [--exclude 组件[,组件...]] [--profile 组件[,组件...]] [--minimal] [--health-timeout SEC]"
+        echo "默认部署全部组件（可选组件：$(join_csv ${default_profiles[@]+"${default_profiles[@]}"})）。"
+        echo "使用 --exclude（或 --without）排除不需要的组件，可重复指定或逗号分隔；使用 --minimal 仅部署核心服务。"
+        exit 0
+        ;;
       *) echo "未知参数 $1" >&2; exit 2;;
     esac
     shift
   done
   [[ "$host" =~ ^[A-Za-z0-9._-]+$ && "$timeout" =~ ^[1-9][0-9]*$ ]] || exit 2
+  resolve_deployment_profiles
 }
 
 compose_command() {
-  docker compose ${project[@]+"${project[@]}"} --env-file "$env_file" -f "$compose_file" \
-    ${profiles[@]+"${profiles[@]}"} "$@"
+  COMPOSE_PROFILES="$enabled_profiles_csv" docker compose ${project[@]+"${project[@]}"} --env-file "$env_file" -f "$compose_file" "$@"
 }
 
 deployment_hash() {

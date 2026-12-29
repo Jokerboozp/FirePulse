@@ -6,8 +6,11 @@ source "$root/scripts/lib/deployment.sh"
 source "$root/scripts/lib/docker-bootstrap.sh"
 env_file="$root/.env.offline"
 compose_file="$root/compose.yaml"
+default_profiles=(emqx video embedding reranker protocol-runner)
+use_env_profiles=1
 deployment_options "$@"
 [ -f "$env_file" ] || { echo '缺少 .env.offline 配置文件。' >&2; exit 1; }
+print_deployment_profiles
 [ "$(deployment_hash "$root/images.tar")" = "$(tr -d ' \r\n' < "$root/images.sha256")" ] || { echo '镜像校验失败' >&2; exit 1; }
 ensure_deployment_docker offline "$root/docker-runtime"
 compose_command -f "$root/compose.offline.yaml" config --quiet

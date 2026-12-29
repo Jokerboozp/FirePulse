@@ -119,7 +119,7 @@ FirePulse（烽哨）是一套面向消防与园区场景的**独立、轻底座
 ## 快速开始（本地开发）
 
 ```bash
-# 1. 启动最小依赖（PostgreSQL + pgvector + pg_bigm）
+# 1. 启动本地依赖（默认包含全部组件，可用 --exclude 排除不需要的组件或 --minimal 仅启动 PostgreSQL）
 bash scripts/setup-local.sh
 
 # 2. 启动后端 API（在仓库根目录使用上一步生成的配置）

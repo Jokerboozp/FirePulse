@@ -6,7 +6,9 @@ source "$root/scripts/lib/deployment.sh"
 source "$root/scripts/lib/docker-bootstrap.sh"
 env_file=""
 compose_file="$root/compose.yaml"
+default_profiles=(emqx video embedding reranker protocol-runner)
 deployment_options "$@"
+print_deployment_profiles
 [[ "$target" == generic || "$target" == openeuler-24.03-lts-sp4 ]] || exit 2
 mkdir -p "$output"
 bundle="$(mktemp -d "$output/iot-platform-offline-XXXXXXXX")"
@@ -19,12 +21,7 @@ else
   ensure_deployment_env "$bundle/.env.offline"
 fi
 env_file="$bundle/.env.offline"
-for profile in ${profiles[@]+"${profiles[@]}"}; do
-  if [ "$profile" != --profile ]; then enabled="${enabled:+$enabled,}$profile"; fi
-done
-if [ -n "${enabled:-}" ]; then
-  printf '\nCOMPOSE_PROFILES=%s\n' "$enabled" >> "$env_file"
-fi
+set_env_profiles "$env_file" "$enabled_profiles_csv"
 compose_command config --quiet
 compose_command build
 images="$(compose_command config --images | sort -u)"
