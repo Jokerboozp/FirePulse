@@ -435,6 +435,9 @@ test('reverse proxy preserves backend routes and unbuffered AI streaming', async
   for (const route of ['/api/', '/health/', '/mcp']) assert.ok(nginx.includes(route), `nginx is missing ${route}`)
   assert.ok(nginx.includes('server ${IOT_API_UPSTREAM} resolve;'))
   assert.ok(nginx.includes('proxy_pass http://firepulse_api;'))
+  const stream = nginx.match(/location \/api\/v1\/cameras\/stream\/\s*\{([^}]*)\}/)?.[1] ?? ''
+  assert.match(stream, /proxy_set_header\s+Host\s+\$http_host;/, 'WS-FLV 同源校验需要保留浏览器访问端口')
+  assert.match(stream, /proxy_set_header\s+Upgrade\s+\$http_upgrade;/)
   const dockerfile = await readFile(new URL('Dockerfile', root), 'utf8')
   assert.match(dockerfile, /ENV IOT_API_UPSTREAM=platform-api:8081/)
   assert.match(
