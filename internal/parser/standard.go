@@ -12,8 +12,7 @@ import (
 const StandardProtocolID = "iot-standard"
 const StandardParserName = "iot_standard_parser"
 
-// StandardParser keeps the original envelope in Raw; transport identity and
-// message kind come only from the authenticated ingress route/topic.
+// StandardParser 在 Raw 中保留原始信封；传输身份与消息类型仅来自已鉴权的接入路由或主题。
 type StandardParser struct{}
 
 func (StandardParser) Name() string      { return StandardParserName }
@@ -127,7 +126,7 @@ func (StandardParser) Parse(raw model.RawMessage) (*model.StandardMessage, error
 	return m, nil
 }
 
-// Reject ambiguous duplicate keys and cap nesting before materializing device data.
+// 在反序列化设备数据前拒绝存在歧义的重复键，并限制 JSON 嵌套深度。
 func validateStandardJSON(data []byte) error {
 	d := json.NewDecoder(bytes.NewReader(data))
 	d.UseNumber()

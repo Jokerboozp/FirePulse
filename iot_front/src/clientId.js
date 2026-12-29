@@ -1,5 +1,5 @@
-// UUIDs used for client-generated resource names and idempotency keys.
-// getRandomValues is also available on HTTP origins, unlike randomUUID.
+// 用于客户端生成资源名称和幂等键的 UUID。
+// 与 randomUUID 不同，getRandomValues 在 HTTP 源下同样可用。
 export function createClientId(provider = globalThis.crypto) {
   if (typeof provider?.randomUUID === 'function') return provider.randomUUID()
   const bytes = provider.getRandomValues(new Uint8Array(16))

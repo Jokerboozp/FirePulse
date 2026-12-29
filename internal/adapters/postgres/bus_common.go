@@ -15,26 +15,23 @@ import (
 )
 
 const (
-	// busInitialAttempts run before a failure is judged as message-specific or as
-	// a dependency outage.
+	// busInitialAttempts 为判定失败属于单条消息异常还是下游依赖故障前的初始重试次数。
 	busInitialAttempts = 3
-	// busDefaultMaxBlock bounds how long a dependency outage may hold a message
-	// before it is moved to the dead-letter topic.
+	// busDefaultMaxBlock 限制下游依赖故障最多可阻塞消息的时长，超时后转入死信主题。
 	busDefaultMaxBlock = 30 * time.Minute
-	// busConsumerStallAfter reports an unhealthy consumer when in-flight messages
-	// make no progress for longer than this duration.
+	// busConsumerStallAfter 指定在途消息持续无进展超过该时长时，将消费者判定为不健康。
 	busConsumerStallAfter = 2 * time.Minute
-	// busMaxDeadLetterPreview bounds the payload text returned by DeadLetters.
+	// busMaxDeadLetterPreview 限制 DeadLetters 返回的载荷预览文本最大长度。
 	busMaxDeadLetterPreview = 4096
 )
 
-// BusMetrics receives consumer counters and gauges; *metrics.Registry implements it.
+// BusMetrics 接收消费者计数器与仪表指标，由 *metrics.Registry 实现。
 type BusMetrics interface {
 	Inc(string)
 	Set(string, float64)
 }
 
-// busTracker records per-group handler successes, outage holds, and metrics.
+// busTracker 记录各消费组的处理成功时间、故障阻塞状态与运行指标。
 type busTracker struct {
 	mu          sync.Mutex
 	metrics     BusMetrics
@@ -84,8 +81,7 @@ func (t *busTracker) SucceededSince(group string, since time.Time) bool {
 	return t.lastSuccess[group].After(since)
 }
 
-// Block records a message held by a transient failure; the gauge
-// consumer_blocked_seconds_<group> reports the longest current hold.
+// Block 记录因瞬时故障被阻塞的消息；仪表指标 consumer_blocked_seconds_<group> 反映当前最长阻塞时长。
 func (t *busTracker) Block(group string, since, now time.Time) uint64 {
 	t.mu.Lock()
 	t.blockSeq++
@@ -137,17 +133,17 @@ func (t *busTracker) Count(names ...string) {
 	}
 }
 
-// MetricGroup turns a consumer group into a metric name segment.
+// MetricGroup 将消费组名称转换为指标名称片段。
 func MetricGroup(group string) string {
 	return strings.NewReplacer("iot-platform-", "", "-", "_", ".", "_").Replace(group)
 }
 
-// busBackoff grows quadratically from 250ms and is capped at 30s.
+// busBackoff 从 250ms 起按平方递增退避时长，上限 30s。
 func busBackoff(attempt int) time.Duration {
 	return min(time.Duration(attempt*attempt)*250*time.Millisecond, 30*time.Second)
 }
 
-// busRetryUntilSuccess retries op after delay until it succeeds or ctx ends.
+// busRetryUntilSuccess 按固定间隔 delay 重试 op，直至成功或 ctx 结束。
 func busRetryUntilSuccess(ctx context.Context, delay time.Duration, op func() error) error {
 	for {
 		if err := ctx.Err(); err != nil {
@@ -166,7 +162,7 @@ func busRetryUntilSuccess(ctx context.Context, delay time.Duration, op func() er
 	}
 }
 
-// encodeDeadLetter wraps a failed message payload and error metadata into JSON.
+// encodeDeadLetter 将失败消息载荷及错误元数据封装为 JSON。
 func encodeDeadLetter(topic, group string, cause error, payload []byte) []byte {
 	message := struct {
 		SourceTopic     string          `json:"sourceTopic"`
@@ -186,7 +182,7 @@ func encodeDeadLetter(topic, group string, cause error, payload []byte) []byte {
 	return body
 }
 
-// decodeDeadLetter parses a stored dead-letter envelope into model.DeadLetter.
+// decodeDeadLetter 将存储的死信信封解析为 model.DeadLetter。
 func decodeDeadLetter(group string, partition int, offset int64, ts time.Time, key string, raw []byte) model.DeadLetter {
 	var body struct {
 		SourceTopic     string          `json:"sourceTopic"`
@@ -210,8 +206,7 @@ func decodeDeadLetter(group string, partition int, offset int64, ts time.Time, k
 	return item
 }
 
-// extractReplayPayload validates a dead-letter envelope belongs to target and
-// decodes its original payload bytes for republishing.
+// extractReplayPayload 校验死信信封归属目标主题 target，并解码其原始载荷字节用于重新发布。
 func extractReplayPayload(raw []byte, target string, partition int, offset int64) ([]byte, error) {
 	var body struct {
 		SourceTopic     string          `json:"sourceTopic"`
@@ -236,8 +231,7 @@ func extractReplayPayload(raw []byte, target string, partition int, offset int64
 	return payload, nil
 }
 
-// busLaneFor maps a non-empty message key to a deterministic consumer lane via
-// FNV-1a; messages with an empty key fall back to sequence modulo.
+// busLaneFor 使用 FNV-1a 将非空消息键映射到确定的消费通道；消息键为空时回退为按序号取模。
 func busLaneFor(key string, fallback int64, lanes int) int {
 	if lanes <= 1 {
 		return 0
@@ -250,21 +244,20 @@ func busLaneFor(key string, fallback int64, lanes int) int {
 	return int(h.Sum32() % uint32(lanes))
 }
 
-// busSubscription identifies one registered topic/group consumer subscription.
+// busSubscription 标识一条已注册的 topic/group 消费者订阅。
 type busSubscription struct {
 	ID    uint64
 	Topic string
 	Group string
 }
 
-// busGroupProgress reports a consumer group's current in-flight count and last progress time.
+// busGroupProgress 记录消费组当前在途消息数及最近一次完成时间。
 type busGroupProgress struct {
 	InFlight int64
 	LastDone time.Time
 }
 
-// consumerTracker centralizes active subscriptions, consumer errors, and
-// per-group in-flight progress for the PostgreSQL event bus.
+// consumerTracker 集中管理 PostgreSQL 事件总线的活跃订阅、消费者错误及各组在途进度。
 type consumerTracker struct {
 	mu        sync.Mutex
 	nextSubID uint64
@@ -290,8 +283,7 @@ func (t *consumerTracker) AddSubscription(topic, group string) uint64 {
 	return id
 }
 
-// RemoveSubscription deletes the subscription with id and reports its topic,
-// group, and whether any other active subscription still uses the same pair.
+// RemoveSubscription 删除指定 id 的订阅，并返回其 topic、group 以及是否仍有其他活跃订阅使用同一组合。
 func (t *consumerTracker) RemoveSubscription(id uint64) (topic, group string, stillActive bool) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -308,7 +300,7 @@ func (t *consumerTracker) RemoveSubscription(id uint64) (topic, group string, st
 	return sub.Topic, sub.Group, false
 }
 
-// UniqueSubscriptions returns active subscriptions deduplicated by (topic, group).
+// UniqueSubscriptions 返回按 (topic, group) 去重后的活跃订阅列表。
 func (t *consumerTracker) UniqueSubscriptions() []busSubscription {
 	t.mu.Lock()
 	defer t.mu.Unlock()

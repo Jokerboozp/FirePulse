@@ -37,7 +37,7 @@ func (e *Engine) ReportConnection(ctx context.Context, tenant, product, device s
 	return err
 }
 
-// Bound the lock set without retaining an entry for every device ever seen.
+// 限制锁集合大小，避免为历史出现过的每台设备都保留独立锁项。
 func (e *Engine) lockDeviceState(tenant, device string) func() {
 	var h uint32 = 2166136261
 	for _, b := range []byte(tenant + "\x00" + device) {

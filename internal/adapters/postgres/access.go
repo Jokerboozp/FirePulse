@@ -2,122 +2,108 @@ package postgres
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"slices"
 	"sort"
 
-	"github.com/jackc/pgx/v5"
+	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 
 	"iot-platform/internal/model"
 )
 
-// Access control is stored relationally (migration 0005): one row per user,
-// role and API key, device grants in access_device_grant, and the tenant's
-// revision in platform_access_revision. Every change goes through
-// SaveAccessState in one transaction that checks and increments the
-// revision, so callers keep the optimistic whole-state contract while reads
-// can check the revision alone to reuse a cached state.
+// 权限访问控制以关系表方式存储（migration 0005）：每个用户、角色和 API 密钥各占一行，
+// 设备授权存放在 access_device_grant，租户版本号存放在 platform_access_revision。
+// 所有变更均通过 SaveAccessState 在单个事务内校验并递增版本号，使调用方沿用乐观整态契约，
+// 同时读路径只需检查版本号即可复用缓存状态。
 
-// AccessRevision returns the tenant's access revision (0 before any save).
+// AccessRevision 返回指定租户的权限状态版本号（从未保存过时返回 0）。
 func (r *Repository) AccessRevision(ctx context.Context, tenant string) (int64, error) {
-	var revision int64
-	err := r.pool.QueryRow(ctx, `SELECT revision FROM platform_access_revision WHERE tenant_id=$1`, tenant).Scan(&revision)
-	if errors.Is(err, pgx.ErrNoRows) {
+	var row platformAccessRevisionRow
+	err := r.db.WithContext(ctx).Select("revision").Where("tenant_id = ?", tenant).First(&row).Error
+	if isNoRows(err) {
 		return 0, nil
 	}
-	return revision, err
+	return row.Revision, err
 }
 
 func (r *Repository) LoadAccessState(ctx context.Context, tenant string) (model.AccessState, error) {
 	var state model.AccessState
-	err := pgx.BeginFunc(ctx, r.pool, func(tx pgx.Tx) error {
-		// Repeatable read gives one consistent snapshot across the tables.
-		if _, err := tx.Exec(ctx, `SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY`); err != nil {
-			return err
-		}
+	err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		var err error
 		state, err = loadAccess(ctx, tx, tenant, false)
 		return err
-	})
+	}, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
 	return state, err
 }
 
-func loadAccess(ctx context.Context, q pgxQuerier, tenant string, forUpdate bool) (model.AccessState, error) {
+func loadAccess(ctx context.Context, db *gorm.DB, tenant string, forUpdate bool) (model.AccessState, error) {
 	var state model.AccessState
-	lock := ""
+	revQuery := db.WithContext(ctx).Select("revision").Where("tenant_id = ?", tenant)
 	if forUpdate {
-		lock = " FOR UPDATE"
+		revQuery = revQuery.Clauses(clause.Locking{Strength: "UPDATE"})
 	}
-	err := q.QueryRow(ctx, `SELECT revision FROM platform_access_revision WHERE tenant_id=$1`+lock, tenant).Scan(&state.Revision)
-	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+	var rev platformAccessRevisionRow
+	err := revQuery.First(&rev).Error
+	if err != nil && !isNoRows(err) {
 		return state, err
 	}
-	grants := map[string][]string{}
-	rows, err := q.Query(ctx, `SELECT subject_kind,subject_id,device_id FROM access_device_grant WHERE tenant_id=$1 ORDER BY subject_kind,subject_id,position`, tenant)
-	if err != nil {
+	state.Revision = rev.Revision
+
+	var grantRows []accessDeviceGrantRow
+	if err = db.WithContext(ctx).
+		Select("subject_kind", "subject_id", "device_id").
+		Where("tenant_id = ?", tenant).
+		Order("subject_kind, subject_id, position").
+		Find(&grantRows).Error; err != nil {
 		return state, err
 	}
-	for rows.Next() {
-		var kind, subject, device string
-		if err = rows.Scan(&kind, &subject, &device); err != nil {
-			rows.Close()
-			return state, err
-		}
-		grants[kind+"\x00"+subject] = append(grants[kind+"\x00"+subject], device)
+	grants := make(map[string][]string, len(grantRows))
+	for _, g := range grantRows {
+		k := g.SubjectKind + "\x00" + g.SubjectID
+		grants[k] = append(grants[k], g.DeviceID)
 	}
-	rows.Close()
-	if err = rows.Err(); err != nil {
+
+	var userRows []platformUserRow
+	if err = db.WithContext(ctx).Select("body").Where("tenant_id = ?", tenant).Order("position").Find(&userRows).Error; err != nil {
 		return state, err
 	}
-	decode := func(sql string, each func([]byte) error) error {
-		rows, err := q.Query(ctx, sql, tenant)
-		if err != nil {
-			return err
-		}
-		defer rows.Close()
-		for rows.Next() {
-			var body []byte
-			if err = rows.Scan(&body); err != nil {
-				return err
-			}
-			if err = each(body); err != nil {
-				return err
-			}
-		}
-		return rows.Err()
-	}
-	if err = decode(`SELECT body FROM platform_user WHERE tenant_id=$1 ORDER BY position`, func(b []byte) error {
+	for _, row := range userRows {
 		var u model.PlatformUser
-		if err := json.Unmarshal(b, &u); err != nil {
-			return err
+		if err = json.Unmarshal(row.Body, &u); err != nil {
+			return state, err
 		}
 		u.DeviceIDs = nonNil(grants["user\x00"+u.Username])
 		state.Users = append(state.Users, u)
-		return nil
-	}); err != nil {
+	}
+
+	var roleRows []platformRoleRow
+	if err = db.WithContext(ctx).Select("body").Where("tenant_id = ?", tenant).Order("position").Find(&roleRows).Error; err != nil {
 		return state, err
 	}
-	if err = decode(`SELECT body FROM platform_role WHERE tenant_id=$1 ORDER BY position`, func(b []byte) error {
+	for _, row := range roleRows {
 		var role model.PlatformRole
-		if err := json.Unmarshal(b, &role); err != nil {
-			return err
+		if err = json.Unmarshal(row.Body, &role); err != nil {
+			return state, err
 		}
 		role.DeviceIDs = nonNil(grants["role\x00"+role.ID])
 		state.Roles = append(state.Roles, role)
-		return nil
-	}); err != nil {
+	}
+
+	var keyRows []platformAPIKeyRow
+	if err = db.WithContext(ctx).Select("body").Where("tenant_id = ?", tenant).Order("position").Find(&keyRows).Error; err != nil {
 		return state, err
 	}
-	err = decode(`SELECT body FROM platform_api_key WHERE tenant_id=$1 ORDER BY position`, func(b []byte) error {
+	for _, row := range keyRows {
 		var key model.APIKey
-		if err := json.Unmarshal(b, &key); err != nil {
-			return err
+		if err = json.Unmarshal(row.Body, &key); err != nil {
+			return state, err
 		}
 		state.APIKeys = append(state.APIKeys, key)
-		return nil
-	})
-	return state, err
+	}
+	return state, nil
 }
 
 func nonNil(v []string) []string {
@@ -129,7 +115,7 @@ func nonNil(v []string) []string {
 
 func (r *Repository) SaveAccessState(ctx context.Context, tenant string, state model.AccessState) (bool, error) {
 	saved := false
-	err := pgx.BeginFunc(ctx, r.pool, func(tx pgx.Tx) error {
+	err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		current, err := loadAccess(ctx, tx, tenant, true)
 		if err != nil {
 			return err
@@ -149,15 +135,14 @@ func (r *Repository) SaveAccessState(ctx context.Context, tenant string, state m
 	return saved, err
 }
 
-// saveAccess writes the difference between current and next and increments
-// the revision. The caller holds the revision row lock (loadAccess with
-// forUpdate) or inserts the first revision.
-func saveAccess(ctx context.Context, tx pgx.Tx, tenant string, current, next model.AccessState) error {
-	tag, err := tx.Exec(ctx, `INSERT INTO platform_access_revision(tenant_id,revision) VALUES($1,1) ON CONFLICT(tenant_id) DO UPDATE SET revision=platform_access_revision.revision+1 WHERE platform_access_revision.revision=$2`, tenant, current.Revision)
-	if err != nil {
-		return err
+// saveAccess 将 current 与 next 的差异写入数据库并递增版本号。
+// 调用方须持有版本号行锁（通过带 forUpdate 的 loadAccess），或插入首个版本号记录。
+func saveAccess(ctx context.Context, tx *gorm.DB, tenant string, current, next model.AccessState) error {
+	res := tx.WithContext(ctx).Exec(`INSERT INTO platform_access_revision(tenant_id,revision) VALUES($1,1) ON CONFLICT(tenant_id) DO UPDATE SET revision=platform_access_revision.revision+1 WHERE platform_access_revision.revision=$2`, tenant, current.Revision)
+	if res.Error != nil {
+		return res.Error
 	}
-	if tag.RowsAffected() != 1 {
+	if res.RowsAffected != 1 {
 		return errAccessChanged
 	}
 	type row struct {
@@ -165,7 +150,7 @@ func saveAccess(ctx context.Context, tx pgx.Tx, tenant string, current, next mod
 		body    []byte
 		devices []string
 	}
-	sync := func(table, kind, idColumn string, old, desired []row) error {
+	syncTable := func(table, kind, idColumn string, old, desired []row) error {
 		oldBodies := make(map[string][]byte, len(old))
 		oldDevices := make(map[string][]string, len(old))
 		oldPos := make(map[string]int, len(old))
@@ -176,24 +161,30 @@ func saveAccess(ctx context.Context, tx pgx.Tx, tenant string, current, next mod
 		for position, r := range desired {
 			keep[r.id] = true
 			if previous, ok := oldBodies[r.id]; !ok || string(previous) != string(r.body) {
-				if _, err := tx.Exec(ctx, `INSERT INTO `+table+`(tenant_id,`+idColumn+`,position,body) VALUES($1,$2,$3,$4) ON CONFLICT(tenant_id,`+idColumn+`) DO UPDATE SET position=excluded.position,body=excluded.body`, tenant, r.id, position, r.body); err != nil {
+				if err := tx.WithContext(ctx).Exec(`INSERT INTO `+table+`(tenant_id,`+idColumn+`,position,body) VALUES($1,$2,$3,$4) ON CONFLICT(tenant_id,`+idColumn+`) DO UPDATE SET position=excluded.position,body=excluded.body`, tenant, r.id, position, r.body).Error; err != nil {
 					return err
 				}
 			} else if oldPos[r.id] != position {
-				if _, err := tx.Exec(ctx, `UPDATE `+table+` SET position=$3 WHERE tenant_id=$1 AND `+idColumn+`=$2 AND position<>$3`, tenant, r.id, position); err != nil {
+				if err := tx.WithContext(ctx).Exec(`UPDATE `+table+` SET position=$3 WHERE tenant_id=$1 AND `+idColumn+`=$2 AND position<>$3`, tenant, r.id, position).Error; err != nil {
 					return err
 				}
 			}
 			if kind != "" && !slices.Equal(oldDevices[r.id], r.devices) {
-				if _, err := tx.Exec(ctx, `DELETE FROM access_device_grant WHERE tenant_id=$1 AND subject_kind=$2 AND subject_id=$3`, tenant, kind, r.id); err != nil {
+				if err := tx.WithContext(ctx).Where("tenant_id = ? AND subject_kind = ? AND subject_id = ?", tenant, kind, r.id).Delete(&accessDeviceGrantRow{}).Error; err != nil {
 					return err
 				}
 				if len(r.devices) > 0 {
-					positions := make([]int32, len(r.devices))
-					for i := range positions {
-						positions[i] = int32(i)
+					grantRows := make([]accessDeviceGrantRow, len(r.devices))
+					for i, devID := range r.devices {
+						grantRows[i] = accessDeviceGrantRow{
+							TenantID:    tenant,
+							SubjectKind: kind,
+							SubjectID:   r.id,
+							DeviceID:    devID,
+							Position:    i,
+						}
 					}
-					if _, err := tx.Exec(ctx, `INSERT INTO access_device_grant(tenant_id,subject_kind,subject_id,device_id,position) SELECT $1,$2,$3,d,p FROM unnest($4::text[],$5::int[]) AS t(d,p) ON CONFLICT DO NOTHING`, tenant, kind, r.id, r.devices, positions); err != nil {
+					if err := tx.WithContext(ctx).Clauses(clause.OnConflict{DoNothing: true}).CreateInBatches(grantRows, 500).Error; err != nil {
 						return err
 					}
 				}
@@ -203,11 +194,11 @@ func saveAccess(ctx context.Context, tx pgx.Tx, tenant string, current, next mod
 			if keep[id] {
 				continue
 			}
-			if _, err := tx.Exec(ctx, `DELETE FROM `+table+` WHERE tenant_id=$1 AND `+idColumn+`=$2`, tenant, id); err != nil {
+			if err := tx.WithContext(ctx).Exec(`DELETE FROM `+table+` WHERE tenant_id=$1 AND `+idColumn+`=$2`, tenant, id).Error; err != nil {
 				return err
 			}
 			if kind != "" {
-				if _, err := tx.Exec(ctx, `DELETE FROM access_device_grant WHERE tenant_id=$1 AND subject_kind=$2 AND subject_id=$3`, tenant, kind, id); err != nil {
+				if err := tx.WithContext(ctx).Where("tenant_id = ? AND subject_kind = ? AND subject_id = ?", tenant, kind, id).Delete(&accessDeviceGrantRow{}).Error; err != nil {
 					return err
 				}
 			}
@@ -242,26 +233,25 @@ func saveAccess(ctx context.Context, tx pgx.Tx, tenant string, current, next mod
 		}
 		return out
 	}
-	if err = sync("platform_user", "user", "username", users(current.Users), users(next.Users)); err != nil {
+	if err := syncTable("platform_user", "user", "username", users(current.Users), users(next.Users)); err != nil {
 		return err
 	}
-	if err = sync("platform_role", "role", "id", roles(current.Roles), roles(next.Roles)); err != nil {
+	if err := syncTable("platform_role", "role", "id", roles(current.Roles), roles(next.Roles)); err != nil {
 		return err
 	}
-	return sync("platform_api_key", "", "id", keys(current.APIKeys), keys(next.APIKeys))
+	return syncTable("platform_api_key", "", "id", keys(current.APIKeys), keys(next.APIKeys))
 }
 
 var errAccessChanged = errors.New("access state changed concurrently")
 
-// migrateAccessDocuments moves every tenant's legacy JSON access document
-// into the relational tables and keeps the document as platform_access_legacy
-// for one release in case of rollback.
-func migrateAccessDocuments(ctx context.Context, tx pgx.Tx) error {
+// migrateAccessDocuments 将各租户的旧版 JSON 权限文档迁移至关系表，
+// 并将原文档保留为 platform_access_legacy 一整个版本以便回滚。
+func migrateAccessDocuments(ctx context.Context, tx *gorm.DB) error {
 	var exists bool
-	if err := tx.QueryRow(ctx, `SELECT to_regclass('platform_access') IS NOT NULL`).Scan(&exists); err != nil || !exists {
+	if err := tx.WithContext(ctx).Raw(`SELECT to_regclass('platform_access') IS NOT NULL`).Row().Scan(&exists); err != nil || !exists {
 		return err
 	}
-	rows, err := tx.Query(ctx, `SELECT tenant_id,revision,body FROM platform_access`)
+	rows, err := tx.WithContext(ctx).Raw(`SELECT tenant_id,revision,body FROM platform_access`).Rows()
 	if err != nil {
 		return err
 	}
@@ -292,14 +282,12 @@ func migrateAccessDocuments(ctx context.Context, tx pgx.Tx) error {
 		if err = saveAccess(ctx, tx, d.tenant, model.AccessState{}, state); err != nil {
 			return err
 		}
-		// Keep the tenant's revision so outstanding AI access versions and
-		// optimistic edits stay comparable.
-		if _, err = tx.Exec(ctx, `UPDATE platform_access_revision SET revision=GREATEST($2,1) WHERE tenant_id=$1`, d.tenant, d.revision); err != nil {
+		// 保留租户原有版本号，确保在途的 AI 权限版本与乐观锁编辑仍可比较。
+		if err = tx.WithContext(ctx).Exec(`UPDATE platform_access_revision SET revision=GREATEST($2,1) WHERE tenant_id=$1`, d.tenant, d.revision).Error; err != nil {
 			return err
 		}
 	}
-	_, err = tx.Exec(ctx, `ALTER TABLE platform_access RENAME TO platform_access_legacy`)
-	return err
+	return tx.WithContext(ctx).Exec(`ALTER TABLE platform_access RENAME TO platform_access_legacy`).Error
 }
 
 func init() { registerMigration(6, "access_documents_to_tables", migrateAccessDocuments) }

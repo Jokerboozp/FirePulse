@@ -17,7 +17,7 @@ import (
 const (
 	defaultJWTSecret     = "change-me-in-production"
 	defaultAdminPassword = "admin123"
-	// RoleProtocolRunner executes uploaded protocol binaries in an isolated container.
+	// RoleProtocolRunner 在隔离容器中执行上传的协议包二进制文件。
 	RoleProtocolRunner = "protocol-runner"
 )
 
@@ -27,43 +27,43 @@ var (
 )
 
 type Config struct {
-	// InstanceID names this process in metrics, leases and durable paths.
+	// InstanceID 标识当前进程，用于指标、租约和持久化路径。
 	InstanceID string
-	// InstanceIDExplicit is true when IOT_INSTANCE_ID was set; only then do
-	// durable per-instance paths (MQTT inbox) include the ID.
+	// InstanceIDExplicit 为 true 表示显式设置了 IOT_INSTANCE_ID；仅此时
+	// 按实例区分的持久化路径（如 MQTT 收件箱）才会包含该 ID。
 	InstanceIDExplicit bool
-	// EnabledPlugins lists enabled optional/AI plugins (comma-separated, empty = defaults).
+	// EnabledPlugins 列出启用的可选/AI 插件（逗号分隔，空值表示使用默认集合）。
 	EnabledPlugins     []string
 	HTTPAddr           string
 	CORSAllowedOrigins []string
 	DataDir            string
-	// MetricsToken, when set, is the bearer token /metrics requires.
+	// MetricsToken 非空时作为 /metrics 接口要求的 Bearer 令牌。
 	MetricsToken string
 	JWTSecret    string
-	// MCPJWTSecret signs AI MCP credentials; empty derives one from JWTSecret.
+	// MCPJWTSecret 用于签发 AI MCP 凭据；为空时由 JWTSecret 派生。
 	MCPJWTSecret  string
 	AdminUser     string
 	AdminPassword string
 	AdminTenants  []string
 	PostgresDSN   string
-	// Postgres pool tuning (see postgres.PoolOptions).
+	// PostgreSQL 连接池调优参数（见 postgres.PoolOptions）。
 	PostgresMaxConnLifetime   time.Duration
 	PostgresHealthCheckPeriod time.Duration
 	PostgresConnectTimeout    time.Duration
-	// MQTTDeviceTokenTTL is the lifetime of standard MQTT/HTTP device tokens.
+	// MQTTDeviceTokenTTL 是标准 MQTT/HTTP 设备令牌的有效期。
 	MQTTDeviceTokenTTL time.Duration
-	// IngestMaxBacklog pauses new raw ingest while the parser plus storage
-	// backlog exceeds it; ingest resumes below 80%. Zero disables the pause.
+	// IngestMaxBacklog 在解析与存储积压量超过该阈值时暂停新原始报文接入；
+	// 积压降至 80% 以下后恢复，为 0 时关闭背压暂停。
 	IngestMaxBacklog int64
-	// ProtocolListenerMaxSessions bounds concurrent peers per TCP/UDP listener.
+	// ProtocolListenerMaxSessions 限制每个 TCP/UDP 监听器的最大并发对端连接数。
 	ProtocolListenerMaxSessions int64
-	// PostgresMaxConns sizes this process's PostgreSQL pool unless the DSN sets pool_max_conns.
+	// PostgresMaxConns 控制当前进程的 PostgreSQL 连接池上限（除非 DSN 已指定 pool_max_conns）。
 	PostgresMaxConns int64
-	// ConsumerConcurrency is the parallel lanes per PG Bus subscription.
+	// ConsumerConcurrency 是每个 PG Bus 订阅的并发消费通道数。
 	ConsumerConcurrency int64
-	// ConsumerMaxBlock bounds how long a dependency outage may hold a message.
+	// ConsumerMaxBlock 限制依赖故障期间单条消息的最长阻塞时间。
 	ConsumerMaxBlock time.Duration
-	// ProtocolRunnerSocket is the optional protocol runner's Unix socket.
+	// ProtocolRunnerSocket 是可选 protocol-runner 服务的 Unix Socket 路径。
 	ProtocolRunnerSocket string
 	EMQXAPIURL           string
 	EMQXAPIKey           string
@@ -82,7 +82,7 @@ type Config struct {
 	AIMultiAgentScenes   string
 	AIChatTimeout        time.Duration
 	AIBusinessTimeout    time.Duration
-	// AIDailyTokenBudget caps input+output tokens per tenant per day (0: unlimited).
+	// AIDailyTokenBudget 限制每个租户每日的输入+输出 Token 总额（0 表示不限制）。
 	AIDailyTokenBudget   int64
 	AIRunsPerMinute      int64
 	EmbeddingDimensions  int
@@ -96,16 +96,16 @@ type Config struct {
 	RerankURL            string
 	RerankTimeout        time.Duration
 	OfflineScan          time.Duration
-	// DeviceSignalInterval recomputes device health signals over DeviceSignalWindow.
+	// DeviceSignalInterval 按周期在 DeviceSignalWindow 窗口内重新计算设备健康信号。
 	DeviceSignalInterval time.Duration
 	DeviceSignalWindow   time.Duration
 	DeviceSignalAlarm    bool
-	// InspectionScheduleInterval runs scheduled automatic smart inspections when > 0.
+	// InspectionScheduleInterval 大于 0 时按固定间隔自动执行智能巡检。
 	InspectionScheduleInterval time.Duration
-	// InspectionScheduleAt optionally runs daily smart inspection at HH:MM (CST, e.g. "02:00").
+	// InspectionScheduleAt 可选的每日定时智能巡检时刻，格式为 HH:MM（北京时间，例如 "02:00"）。
 	InspectionScheduleAt string
-	// AIAutoDiagnosisLevels enables opt-in automatic cloud AI alarm attribution
-	// for newly raised alarms matching listed levels (e.g. CRITICAL,HIGH).
+	// AIAutoDiagnosisLevels 开启可选的云端 AI 自动告警归因，
+	// 仅对匹配所列等级的新增告警触发（如 CRITICAL,HIGH）。
 	AIAutoDiagnosisLevels []string
 	ModbusAllowedCIDRs    []string
 	DevMode               bool
@@ -346,9 +346,8 @@ func insecurePlaceholder(value string) bool {
 	return false
 }
 
-// embeddingQueryPrompt reads IOT_EMBEDDING_QUERY_INSTRUCTION. Empty keeps the
-// empty instruction, "none" explicitly disables the prefix, and a
-// literal \n is accepted so the value fits on one env-file line.
+// embeddingQueryPrompt 读取 IOT_EMBEDDING_QUERY_INSTRUCTION。为空时保留空指令，
+// "none" 显式禁用前缀，支持字面量 \n 以便在单行环境变量文件中书写。
 func embeddingQueryPrompt() string {
 	value := os.Getenv("IOT_EMBEDDING_QUERY_INSTRUCTION")
 	switch strings.ToLower(strings.TrimSpace(value)) {
@@ -380,9 +379,8 @@ func split(v string) []string {
 	return out
 }
 
-// Typed configuration values: an unset (empty) variable takes the default;
-// a value that cannot be parsed is reported by Validate instead of silently
-// falling back, so a typo such as "yes" or "90" (no unit) stops the start.
+// 类型化配置解析：未设置（为空）的变量使用默认值；
+// 无法解析的值会在 Validate 中报错而非静默回退，避免因 "yes" 或缺少单位的 "90" 等拼写错误带病启动。
 type parseErrors struct {
 	mu   sync.Mutex
 	errs []error
@@ -393,7 +391,7 @@ var (
 	activeParser *parseErrors
 )
 
-// beginParse collects the parse errors of one Load; Loads are serialized.
+// beginParse 收集单次 Load 的解析错误；多次 Load 会串行执行。
 func beginParse() *parseErrors {
 	parseMu.Lock()
 	activeParser = &parseErrors{}
@@ -427,7 +425,7 @@ func boolValue(name string, fallback bool) bool {
 	return v
 }
 
-// int64Value reads a positive integer; zero keeps the default.
+// int64Value 读取正整数；为 0 时沿用默认值。
 func int64Value(name string, fallback int64) int64 {
 	raw := strings.TrimSpace(os.Getenv(name))
 	if raw == "" {
@@ -444,7 +442,7 @@ func int64Value(name string, fallback int64) int64 {
 	return v
 }
 
-// int64ValueOrZero is int64Value for settings where 0 means "off".
+// int64ValueOrZero 与 int64Value 类似，但允许 0 表示“关闭”。
 func int64ValueOrZero(name string, fallback int64) int64 {
 	raw := strings.TrimSpace(os.Getenv(name))
 	if raw == "" {
@@ -482,7 +480,7 @@ func duration(name string, fallback time.Duration) time.Duration {
 	return v
 }
 
-// ParseDailyHHMM parses a 24-hour clock string "HH:MM" (00:00..23:59).
+// ParseDailyHHMM 解析 24 小时制时间字符串 "HH:MM"（00:00..23:59）。
 func ParseDailyHHMM(raw string) (int, int, error) {
 	parts := strings.Split(strings.TrimSpace(raw), ":")
 	if len(parts) != 2 || len(parts[0]) != 2 || len(parts[1]) != 2 {
@@ -496,9 +494,8 @@ func ParseDailyHHMM(raw string) (int, int, error) {
 	return hour, minute, nil
 }
 
-// instanceID is IOT_INSTANCE_ID or a sanitized host name. explicit reports
-// whether it was configured; only an explicit ID changes durable paths, so
-// existing single-instance data directories keep working.
+// instanceID 返回 IOT_INSTANCE_ID 或清洗后的主机名。explicit 表示该值是否为显式配置；
+// 仅显式配置的 ID 会改变持久化路径，以保持既有单实例数据目录兼容。
 func instanceID() (id string, explicit bool) {
 	if v := strings.TrimSpace(os.Getenv("IOT_INSTANCE_ID")); v != "" {
 		return v, true

@@ -14,9 +14,7 @@ import (
 
 type IngestFunc func(context.Context, model.RawMessage) error
 
-// Store is the part of the platform store the protocol runtime uses: device
-// registration, templates, protocol releases, access profiles and execution
-// leases.
+// Store 定义协议运行态所依赖的平台存储子集：设备登记、产品、协议版本、接入配置与执行租约。
 type Store interface {
 	ports.DeviceStore
 	ports.ProductStore
@@ -24,7 +22,7 @@ type Store interface {
 	ports.OperationsStore
 }
 
-// ResolveAllowedTarget pins a resolved address before protocol libraries connect.
+// ResolveAllowedTarget 在协议库发起连接前校验并固定已解析的目标地址。
 func ResolveAllowedTarget(ctx context.Context, host string, allowedCIDRs []string) (string, error) {
 	host = strings.TrimSpace(host)
 	if len(allowedCIDRs) == 0 {
@@ -67,7 +65,7 @@ func limitError(value string, max int) string {
 	return value[:max]
 }
 
-// SetAllowedCIDRs configures the outbound network policy for dial-mode listeners.
+// SetAllowedCIDRs 为主动拨号（dial）模式的监听器配置出站网络白名单策略。
 func (r *Listeners) SetAllowedCIDRs(cidrs []string) { r.allowedCIDRs = append([]string(nil), cidrs...) }
 
 func (h *protocolListener) dial() {

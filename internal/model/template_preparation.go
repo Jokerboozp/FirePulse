@@ -1,7 +1,6 @@
 package model
 
-// VerificationRules describe field evidence required by a device template.
-// They are independent of business alarm state and of the device's enabled flag.
+// VerificationRules 描述设备模板所要求的现场接入验收条件，独立于业务告警状态与设备启用标志。
 type VerificationRules struct {
 	Mode                 string   `json:"mode"`
 	MinMessages          int      `json:"minMessages"`

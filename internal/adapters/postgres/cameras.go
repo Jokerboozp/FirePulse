@@ -2,17 +2,14 @@ package postgres
 
 import (
 	"context"
-	"errors"
-	"fmt"
 	"strings"
 
-	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
+	"gorm.io/gorm"
 
 	"iot-platform/internal/cameras"
 )
 
-// CameraStore implements cameras.Store on PostgreSQL.
+// CameraStore 基于 PostgreSQL 与 GORM 模型实现 cameras.Store。
 func (r *Repository) CameraStore() cameras.Store { return cameraStore{r} }
 
 type cameraStore struct{ r *Repository }
@@ -24,80 +21,77 @@ const (
 	cameraColumns = `id, tenant_id, name, code, access_type, gb_device_id, gb_channel_id,
 		stream_url_enc, sub_stream_url_enc, vendor, site_id, building_id, floor_id,
 		x, y, status, last_checked_at, last_error, enabled, created_at, updated_at`
-	cameraBindingColumns = `id, tenant_id, camera_id, target_type, target_id, priority, auto_popup, created_at`
 )
 
 func isPGUniqueViolation(err error) bool {
-	var pgErr *pgconn.PgError
-	return errors.As(err, &pgErr) && pgErr.Code == "23505"
+	return pgErrorCode(err) == "23505"
 }
 
-func scanGBDevice(row pgx.Row) (cameras.GBDevice, error) {
-	var d cameras.GBDevice
-	err := row.Scan(
-		&d.ID, &d.TenantID, &d.GBDeviceID, &d.Name, &d.Vendor, &d.Transport, &d.PasswordEnc,
-		&d.RemoteIP, &d.RemotePort, &d.Status, &d.LastHeartbeatAt, &d.SiteID, &d.BuildingID,
-		&d.Enabled, &d.CreatedAt, &d.UpdatedAt,
-	)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return d, cameras.ErrNotFound
+func rowToGBDevice(r gbDeviceRow) cameras.GBDevice {
+	return cameras.GBDevice{
+		ID: r.ID, TenantID: r.TenantID, GBDeviceID: r.GBDeviceID, Name: r.Name,
+		Vendor: r.Vendor, Transport: r.Transport, PasswordEnc: r.PasswordEnc,
+		RemoteIP: r.RemoteIP, RemotePort: r.RemotePort, Status: r.Status,
+		LastHeartbeatAt: r.LastHeartbeatAt, SiteID: r.SiteID, BuildingID: r.BuildingID,
+		Enabled: r.Enabled, CreatedAt: r.CreatedAt, UpdatedAt: r.UpdatedAt,
 	}
-	return d, err
 }
 
-func scanCamera(row pgx.Row) (cameras.Camera, error) {
-	var c cameras.Camera
-	err := row.Scan(
-		&c.ID, &c.TenantID, &c.Name, &c.Code, &c.AccessType, &c.GBDeviceID, &c.GBChannelID,
-		&c.StreamURLEnc, &c.SubStreamURLEnc, &c.Vendor, &c.SiteID, &c.BuildingID, &c.FloorID,
-		&c.X, &c.Y, &c.Status, &c.LastCheckedAt, &c.LastError, &c.Enabled, &c.CreatedAt, &c.UpdatedAt,
-	)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return c, cameras.ErrNotFound
+func rowToCamera(r cameraRow) cameras.Camera {
+	return cameras.Camera{
+		ID: r.ID, TenantID: r.TenantID, Name: r.Name, Code: r.Code, AccessType: r.AccessType,
+		GBDeviceID: r.GBDeviceID, GBChannelID: r.GBChannelID,
+		StreamURLEnc: r.StreamURLEnc, SubStreamURLEnc: r.SubStreamURLEnc, Vendor: r.Vendor,
+		SiteID: r.SiteID, BuildingID: r.BuildingID, FloorID: r.FloorID, X: r.X, Y: r.Y,
+		Status: r.Status, LastCheckedAt: r.LastCheckedAt, LastError: r.LastError,
+		Enabled: r.Enabled, CreatedAt: r.CreatedAt, UpdatedAt: r.UpdatedAt,
 	}
-	return c, err
 }
 
-func scanCameraBindings(rows pgx.Rows) ([]cameras.CameraBinding, error) {
-	defer rows.Close()
-	out := []cameras.CameraBinding{}
-	for rows.Next() {
-		var b cameras.CameraBinding
-		if err := rows.Scan(&b.ID, &b.TenantID, &b.CameraID, &b.TargetType, &b.TargetID, &b.Priority, &b.AutoPopup, &b.CreatedAt); err != nil {
-			return nil, err
-		}
-		out = append(out, b)
+func rowToCameraBinding(r cameraBindingRow) cameras.CameraBinding {
+	return cameras.CameraBinding{
+		ID: r.ID, TenantID: r.TenantID, CameraID: r.CameraID,
+		TargetType: r.TargetType, TargetID: r.TargetID,
+		Priority: r.Priority, AutoPopup: r.AutoPopup, CreatedAt: r.CreatedAt,
 	}
-	return out, rows.Err()
 }
 
 func (s cameraStore) ListGBDevices(ctx context.Context, tenantID string) ([]cameras.GBDevice, error) {
-	rows, err := s.r.pool.Query(ctx, `SELECT `+gbDeviceColumns+` FROM gb_device WHERE tenant_id = $1 ORDER BY updated_at DESC, id ASC`, tenantID)
-	if err != nil {
+	var rows []gbDeviceRow
+	if err := s.r.db.WithContext(ctx).
+		Where("tenant_id = ?", tenantID).
+		Order("updated_at DESC, id ASC").
+		Find(&rows).Error; err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-	out := []cameras.GBDevice{}
-	for rows.Next() {
-		d, err := scanGBDevice(rows)
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, d)
+	out := make([]cameras.GBDevice, len(rows))
+	for i, r := range rows {
+		out[i] = rowToGBDevice(r)
 	}
-	return out, rows.Err()
+	return out, nil
 }
 
 func (s cameraStore) GetGBDevice(ctx context.Context, tenantID, id string) (cameras.GBDevice, error) {
-	return scanGBDevice(s.r.pool.QueryRow(ctx, `SELECT `+gbDeviceColumns+` FROM gb_device WHERE tenant_id = $1 AND id = $2`, tenantID, id))
+	var row gbDeviceRow
+	err := s.r.db.WithContext(ctx).Where("tenant_id = ? AND id = ?", tenantID, id).First(&row).Error
+	if isNoRows(err) {
+		return cameras.GBDevice{}, cameras.ErrNotFound
+	}
+	return rowToGBDevice(row), err
 }
 
 func (s cameraStore) FindGBDeviceByCode(ctx context.Context, gbDeviceID string) (cameras.GBDevice, error) {
-	return scanGBDevice(s.r.pool.QueryRow(ctx, `SELECT `+gbDeviceColumns+` FROM gb_device WHERE gb_device_id = $1`, gbDeviceID))
+	var row gbDeviceRow
+	err := s.r.db.WithContext(ctx).Where("gb_device_id = ?", gbDeviceID).First(&row).Error
+	if isNoRows(err) {
+		return cameras.GBDevice{}, cameras.ErrNotFound
+	}
+	return rowToGBDevice(row), err
 }
 
 func (s cameraStore) SaveGBDevice(ctx context.Context, dev cameras.GBDevice) (cameras.GBDevice, error) {
-	saved, err := scanGBDevice(s.r.pool.QueryRow(ctx, `
+	var row gbDeviceRow
+	err := s.r.db.WithContext(ctx).Raw(`
 		INSERT INTO gb_device (`+gbDeviceColumns+`)
 		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)
 		ON CONFLICT (id) DO UPDATE SET
@@ -115,106 +109,95 @@ func (s cameraStore) SaveGBDevice(ctx context.Context, dev cameras.GBDevice) (ca
 		dev.ID, dev.TenantID, dev.GBDeviceID, dev.Name, dev.Vendor, dev.Transport, dev.PasswordEnc,
 		dev.RemoteIP, dev.RemotePort, dev.Status, dev.LastHeartbeatAt, dev.SiteID, dev.BuildingID,
 		dev.Enabled, dev.CreatedAt, dev.UpdatedAt,
-	))
+	).Row().Scan(
+		&row.ID, &row.TenantID, &row.GBDeviceID, &row.Name, &row.Vendor, &row.Transport, &row.PasswordEnc,
+		&row.RemoteIP, &row.RemotePort, &row.Status, &row.LastHeartbeatAt, &row.SiteID, &row.BuildingID,
+		&row.Enabled, &row.CreatedAt, &row.UpdatedAt,
+	)
+	if isNoRows(err) {
+		return cameras.GBDevice{}, cameras.ErrNotFound
+	}
 	if isPGUniqueViolation(err) {
 		return cameras.GBDevice{}, cameras.ErrConflict
 	}
-	return saved, err
+	return rowToGBDevice(row), err
 }
 
 func (s cameraStore) UpdateGBDeviceRuntime(ctx context.Context, id, remoteIP string, remotePort int, status string, heartbeatAt int64) error {
-	_, err := s.r.pool.Exec(ctx, `
+	return s.r.db.WithContext(ctx).Exec(`
 		UPDATE gb_device
 		SET remote_ip = CASE WHEN $2::text <> '' THEN $2::text ELSE remote_ip END,
 		    remote_port = CASE WHEN $3::int > 0 THEN $3::int ELSE remote_port END,
 		    status = $4,
 		    last_heartbeat_at = CASE WHEN $5::bigint > 0 THEN $5::bigint ELSE last_heartbeat_at END
-		WHERE id = $1`, id, remoteIP, remotePort, status, heartbeatAt)
-	return err
+		WHERE id = $1`, id, remoteIP, remotePort, status, heartbeatAt).Error
 }
 
 func (s cameraStore) MarkExpiredGBDevicesOffline(ctx context.Context, cutoff int64) ([]string, error) {
-	rows, err := s.r.pool.Query(ctx, `
+	var codes []string
+	err := s.r.db.WithContext(ctx).Raw(`
 		UPDATE gb_device
 		SET status = $1
 		WHERE status = $2 AND last_heartbeat_at > 0 AND last_heartbeat_at < $3
-		RETURNING gb_device_id`, cameras.StatusOffline, cameras.StatusOnline, cutoff)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var codes []string
-	for rows.Next() {
-		var code string
-		if err := rows.Scan(&code); err != nil {
-			return nil, err
-		}
-		codes = append(codes, code)
-	}
-	return codes, rows.Err()
+		RETURNING gb_device_id`, cameras.StatusOffline, cameras.StatusOnline, cutoff).Scan(&codes).Error
+	return codes, err
 }
 
 func (s cameraStore) DeleteGBDevice(ctx context.Context, tenantID, id string) error {
-	tag, err := s.r.pool.Exec(ctx, `DELETE FROM gb_device WHERE tenant_id = $1 AND id = $2`, tenantID, id)
-	if err != nil {
-		return err
+	res := s.r.db.WithContext(ctx).Where("tenant_id = ? AND id = ?", tenantID, id).Delete(&gbDeviceRow{})
+	if res.Error != nil {
+		return res.Error
 	}
-	if tag.RowsAffected() == 0 {
+	if res.RowsAffected == 0 {
 		return cameras.ErrNotFound
 	}
 	return nil
 }
 
 func (s cameraStore) ListCameras(ctx context.Context, filter cameras.CameraFilter) ([]cameras.Camera, error) {
-	where := []string{"tenant_id = $1"}
-	args := []any{filter.TenantID}
-	add := func(expr string, val any) {
-		args = append(args, val)
-		where = append(where, fmt.Sprintf(expr, len(args)))
-	}
+	q := s.r.db.WithContext(ctx).Model(&cameraRow{}).Where("tenant_id = ?", filter.TenantID)
 	if filter.SiteID != "" {
-		add("site_id = $%d", filter.SiteID)
+		q = q.Where("site_id = ?", filter.SiteID)
 	}
 	if filter.BuildingID != "" {
-		add("building_id = $%d", filter.BuildingID)
+		q = q.Where("building_id = ?", filter.BuildingID)
 	}
 	if filter.FloorID != "" {
-		add("floor_id = $%d", filter.FloorID)
+		q = q.Where("floor_id = ?", filter.FloorID)
 	}
 	if filter.AccessType != "" {
-		add("access_type = $%d", filter.AccessType)
+		q = q.Where("access_type = ?", filter.AccessType)
 	}
 	if filter.GBDeviceID != "" {
-		add("gb_device_id = $%d", filter.GBDeviceID)
+		q = q.Where("gb_device_id = ?", filter.GBDeviceID)
 	}
 	if kw := strings.TrimSpace(filter.Keyword); kw != "" {
-		args = append(args, "%"+kw+"%")
-		n := len(args)
-		where = append(where, fmt.Sprintf("(name ILIKE $%d OR code ILIKE $%d OR gb_device_id ILIKE $%d OR gb_channel_id ILIKE $%d OR vendor ILIKE $%d)", n, n, n, n, n))
+		pat := "%" + strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(kw) + "%"
+		q = q.Where(`(name ILIKE ? ESCAPE '\' OR code ILIKE ? ESCAPE '\' OR gb_device_id ILIKE ? ESCAPE '\' OR gb_channel_id ILIKE ? ESCAPE '\' OR vendor ILIKE ? ESCAPE '\')`, pat, pat, pat, pat, pat)
 	}
-	query := `SELECT ` + cameraColumns + ` FROM camera WHERE ` + strings.Join(where, " AND ") + ` ORDER BY updated_at DESC, id ASC`
-	rows, err := s.r.pool.Query(ctx, query, args...)
-	if err != nil {
+	var rows []cameraRow
+	if err := q.Order("updated_at DESC, id ASC").Find(&rows).Error; err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-	out := []cameras.Camera{}
-	for rows.Next() {
-		c, err := scanCamera(rows)
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, c)
+	out := make([]cameras.Camera, len(rows))
+	for i, r := range rows {
+		out[i] = rowToCamera(r)
 	}
-	return out, rows.Err()
+	return out, nil
 }
 
 func (s cameraStore) GetCamera(ctx context.Context, tenantID, id string) (cameras.Camera, error) {
-	return scanCamera(s.r.pool.QueryRow(ctx, `SELECT `+cameraColumns+` FROM camera WHERE tenant_id = $1 AND id = $2`, tenantID, id))
+	var row cameraRow
+	err := s.r.db.WithContext(ctx).Where("tenant_id = ? AND id = ?", tenantID, id).First(&row).Error
+	if isNoRows(err) {
+		return cameras.Camera{}, cameras.ErrNotFound
+	}
+	return rowToCamera(row), err
 }
 
 func (s cameraStore) SaveCamera(ctx context.Context, cam cameras.Camera) (cameras.Camera, error) {
-	saved, err := scanCamera(s.r.pool.QueryRow(ctx, `
+	var row cameraRow
+	err := s.r.db.WithContext(ctx).Raw(`
 		INSERT INTO camera (`+cameraColumns+`)
 		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21)
 		ON CONFLICT (id) DO UPDATE SET
@@ -238,15 +221,23 @@ func (s cameraStore) SaveCamera(ctx context.Context, cam cameras.Camera) (camera
 		cam.ID, cam.TenantID, cam.Name, cam.Code, cam.AccessType, cam.GBDeviceID, cam.GBChannelID,
 		cam.StreamURLEnc, cam.SubStreamURLEnc, cam.Vendor, cam.SiteID, cam.BuildingID, cam.FloorID,
 		cam.X, cam.Y, cam.Status, cam.LastCheckedAt, cam.LastError, cam.Enabled, cam.CreatedAt, cam.UpdatedAt,
-	))
+	).Row().Scan(
+		&row.ID, &row.TenantID, &row.Name, &row.Code, &row.AccessType, &row.GBDeviceID, &row.GBChannelID,
+		&row.StreamURLEnc, &row.SubStreamURLEnc, &row.Vendor, &row.SiteID, &row.BuildingID, &row.FloorID,
+		&row.X, &row.Y, &row.Status, &row.LastCheckedAt, &row.LastError, &row.Enabled, &row.CreatedAt, &row.UpdatedAt,
+	)
+	if isNoRows(err) {
+		return cameras.Camera{}, cameras.ErrNotFound
+	}
 	if isPGUniqueViolation(err) {
 		return cameras.Camera{}, cameras.ErrConflict
 	}
-	return saved, err
+	return rowToCamera(row), err
 }
 
 func (s cameraStore) UpsertGBChannel(ctx context.Context, cam cameras.Camera) (cameras.Camera, error) {
-	return scanCamera(s.r.pool.QueryRow(ctx, `
+	var row cameraRow
+	err := s.r.db.WithContext(ctx).Raw(`
 		INSERT INTO camera (
 			id, tenant_id, name, code, access_type, gb_device_id, gb_channel_id,
 			vendor, site_id, building_id, status, last_checked_at, enabled, created_at, updated_at
@@ -264,94 +255,113 @@ func (s cameraStore) UpsertGBChannel(ctx context.Context, cam cameras.Camera) (c
 		RETURNING `+cameraColumns,
 		cam.ID, cam.TenantID, cam.Name, cam.Code, cam.GBDeviceID, cam.GBChannelID,
 		cam.Vendor, cam.SiteID, cam.BuildingID, cam.Status, cam.LastCheckedAt, cam.Enabled, cam.CreatedAt, cam.UpdatedAt,
-	))
+	).Row().Scan(
+		&row.ID, &row.TenantID, &row.Name, &row.Code, &row.AccessType, &row.GBDeviceID, &row.GBChannelID,
+		&row.StreamURLEnc, &row.SubStreamURLEnc, &row.Vendor, &row.SiteID, &row.BuildingID, &row.FloorID,
+		&row.X, &row.Y, &row.Status, &row.LastCheckedAt, &row.LastError, &row.Enabled, &row.CreatedAt, &row.UpdatedAt,
+	)
+	if isNoRows(err) {
+		return cameras.Camera{}, cameras.ErrNotFound
+	}
+	return rowToCamera(row), err
 }
 
 func (s cameraStore) UpdateCameraStatus(ctx context.Context, tenantID, id, status string, checkedAt int64, lastErr string) error {
-	_, err := s.r.pool.Exec(ctx, `
-		UPDATE camera SET status = $3, last_checked_at = $4, last_error = $5
-		WHERE tenant_id = $1 AND id = $2`, tenantID, id, status, checkedAt, lastErr)
-	return err
+	return s.r.db.WithContext(ctx).Model(&cameraRow{}).
+		Where("tenant_id = ? AND id = ?", tenantID, id).
+		Updates(map[string]any{"status": status, "last_checked_at": checkedAt, "last_error": lastErr}).Error
 }
 
 func (s cameraStore) UpdateGBDeviceCamerasStatus(ctx context.Context, gbDeviceID, status string, checkedAt int64) error {
-	_, err := s.r.pool.Exec(ctx, `
-		UPDATE camera SET status = $2, last_checked_at = $3
-		WHERE access_type = 'gb28181' AND gb_device_id = $1`, gbDeviceID, status, checkedAt)
-	return err
+	return s.r.db.WithContext(ctx).Model(&cameraRow{}).
+		Where("access_type = ? AND gb_device_id = ?", "gb28181", gbDeviceID).
+		Updates(map[string]any{"status": status, "last_checked_at": checkedAt}).Error
 }
 
 func (s cameraStore) DeleteCamera(ctx context.Context, tenantID, id string) error {
-	tag, err := s.r.pool.Exec(ctx, `DELETE FROM camera WHERE tenant_id = $1 AND id = $2`, tenantID, id)
-	if err != nil {
-		return err
+	res := s.r.db.WithContext(ctx).Where("tenant_id = ? AND id = ?", tenantID, id).Delete(&cameraRow{})
+	if res.Error != nil {
+		return res.Error
 	}
-	if tag.RowsAffected() == 0 {
+	if res.RowsAffected == 0 {
 		return cameras.ErrNotFound
 	}
 	return nil
 }
 
 func (s cameraStore) ListCameraBindings(ctx context.Context, tenantID, cameraID string) ([]cameras.CameraBinding, error) {
-	rows, err := s.r.pool.Query(ctx, `SELECT `+cameraBindingColumns+` FROM camera_binding WHERE tenant_id = $1 AND camera_id = $2 ORDER BY priority ASC, id ASC`, tenantID, cameraID)
-	if err != nil {
+	var rows []cameraBindingRow
+	if err := s.r.db.WithContext(ctx).
+		Where("tenant_id = ? AND camera_id = ?", tenantID, cameraID).
+		Order("priority ASC, id ASC").
+		Find(&rows).Error; err != nil {
 		return nil, err
 	}
-	return scanCameraBindings(rows)
+	out := make([]cameras.CameraBinding, len(rows))
+	for i, r := range rows {
+		out[i] = rowToCameraBinding(r)
+	}
+	return out, nil
 }
 
 func (s cameraStore) ListTenantBindings(ctx context.Context, tenantID string) ([]cameras.CameraBinding, error) {
-	rows, err := s.r.pool.Query(ctx, `SELECT `+cameraBindingColumns+` FROM camera_binding WHERE tenant_id = $1 ORDER BY priority ASC, id ASC`, tenantID)
-	if err != nil {
+	var rows []cameraBindingRow
+	if err := s.r.db.WithContext(ctx).
+		Where("tenant_id = ?", tenantID).
+		Order("priority ASC, id ASC").
+		Find(&rows).Error; err != nil {
 		return nil, err
 	}
-	return scanCameraBindings(rows)
+	out := make([]cameras.CameraBinding, len(rows))
+	for i, r := range rows {
+		out[i] = rowToCameraBinding(r)
+	}
+	return out, nil
 }
 
 func (s cameraStore) ReplaceCameraBindings(ctx context.Context, tenantID, cameraID string, bindings []cameras.CameraBinding) ([]cameras.CameraBinding, error) {
-	tx, err := s.r.pool.Begin(ctx)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-
-	if _, err := tx.Exec(ctx, `DELETE FROM camera_binding WHERE tenant_id = $1 AND camera_id = $2`, tenantID, cameraID); err != nil {
-		return nil, err
-	}
-	for _, b := range bindings {
-		if _, err := tx.Exec(ctx, `INSERT INTO camera_binding (`+cameraBindingColumns+`) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`,
-			b.ID, tenantID, cameraID, b.TargetType, b.TargetID, b.Priority, b.AutoPopup, b.CreatedAt,
-		); err != nil {
-			return nil, err
+	err := s.r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := tx.Where("tenant_id = ? AND camera_id = ?", tenantID, cameraID).Delete(&cameraBindingRow{}).Error; err != nil {
+			return err
 		}
-	}
-	if err := tx.Commit(ctx); err != nil {
+		if len(bindings) > 0 {
+			rows := make([]cameraBindingRow, len(bindings))
+			for i, b := range bindings {
+				rows[i] = cameraBindingRow{
+					ID: b.ID, TenantID: tenantID, CameraID: cameraID,
+					TargetType: b.TargetType, TargetID: b.TargetID,
+					Priority: b.Priority, AutoPopup: b.AutoPopup, CreatedAt: b.CreatedAt,
+				}
+			}
+			if err := tx.Create(&rows).Error; err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
 		return nil, err
 	}
 	return s.ListCameraBindings(ctx, tenantID, cameraID)
 }
 
 func (s cameraStore) MatchAlarmCandidates(ctx context.Context, tenantID, deviceID, floorID, buildingID, unitID string) ([]cameras.Camera, []cameras.CameraBinding, error) {
-	bRows, err := s.r.pool.Query(ctx, `
-		SELECT `+cameraBindingColumns+`
-		FROM camera_binding
-		WHERE tenant_id = $1 AND (
-			($2 <> '' AND target_type = 'device' AND target_id = $2) OR
-			($3 <> '' AND target_type = 'floor' AND target_id = $3) OR
-			($4 <> '' AND target_type = 'building' AND target_id = $4) OR
-			($5 <> '' AND target_type = 'unit' AND target_id = $5)
-		)
-		ORDER BY priority ASC, id ASC`, tenantID, deviceID, floorID, buildingID, unitID)
-	if err != nil {
+	var bRows []cameraBindingRow
+	if err := s.r.db.WithContext(ctx).Where(`tenant_id = ? AND (
+		(? <> '' AND target_type = 'device' AND target_id = ?) OR
+		(? <> '' AND target_type = 'floor' AND target_id = ?) OR
+		(? <> '' AND target_type = 'building' AND target_id = ?) OR
+		(? <> '' AND target_type = 'unit' AND target_id = ?)
+	)`, tenantID, deviceID, deviceID, floorID, floorID, buildingID, buildingID, unitID, unitID).
+		Order("priority ASC, id ASC").
+		Find(&bRows).Error; err != nil {
 		return nil, nil, err
 	}
-	bindings, err := scanCameraBindings(bRows)
-	if err != nil {
-		return nil, nil, err
-	}
-	seenID := make(map[string]struct{}, len(bindings))
-	camIDs := make([]string, 0, len(bindings))
-	for _, b := range bindings {
+	bindings := make([]cameras.CameraBinding, len(bRows))
+	seenID := make(map[string]struct{}, len(bRows))
+	camIDs := make([]string, 0, len(bRows))
+	for i, b := range bRows {
+		bindings[i] = rowToCameraBinding(b)
 		if _, ok := seenID[b.CameraID]; !ok {
 			seenID[b.CameraID] = struct{}{}
 			camIDs = append(camIDs, b.CameraID)
@@ -360,26 +370,17 @@ func (s cameraStore) MatchAlarmCandidates(ctx context.Context, tenantID, deviceI
 	if len(camIDs) == 0 && floorID == "" && buildingID == "" {
 		return []cameras.Camera{}, bindings, nil
 	}
-	cRows, err := s.r.pool.Query(ctx, `
-		SELECT `+cameraColumns+`
-		FROM camera
-		WHERE tenant_id = $1 AND enabled = true AND (
-			id = ANY($2) OR
-			($3 <> '' AND floor_id = $3) OR
-			($4 <> '' AND building_id = $4)
-		)
-		ORDER BY updated_at DESC, id ASC`, tenantID, camIDs, floorID, buildingID)
-	if err != nil {
+	var cRows []cameraRow
+	if err := s.r.db.WithContext(ctx).
+		Where("tenant_id = ? AND enabled = ? AND (id = ANY(?::text[]) OR (? <> '' AND floor_id = ?) OR (? <> '' AND building_id = ?))",
+			tenantID, true, pgTextArray(camIDs), floorID, floorID, buildingID, buildingID).
+		Order("updated_at DESC, id ASC").
+		Find(&cRows).Error; err != nil {
 		return nil, nil, err
 	}
-	defer cRows.Close()
-	cams := []cameras.Camera{}
-	for cRows.Next() {
-		c, err := scanCamera(cRows)
-		if err != nil {
-			return nil, nil, err
-		}
-		cams = append(cams, c)
+	cams := make([]cameras.Camera, len(cRows))
+	for i, r := range cRows {
+		cams[i] = rowToCamera(r)
 	}
-	return cams, bindings, cRows.Err()
+	return cams, bindings, nil
 }

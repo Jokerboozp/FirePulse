@@ -12,11 +12,9 @@ import (
 	"iot-platform/internal/parser"
 )
 
-// provisionTestDevice creates a tenant-scoped, repeatable fixture for the web
-// test console. It deliberately uses the normal protocol, product and device
-// repositories so data sent from the console follows the same pipeline as a
-// managed device report. Alarm rules remain tenant-owned configuration and are
-// never created implicitly by this endpoint.
+// provisionTestDevice 为 Web 模拟测试台创建按租户隔离且可重复执行的测试设备环境。
+// 它刻意走常规协议、产品和设备仓储，使测试台发出的数据与受管设备上报经历完全一致的
+// 流水线。告警规则仍属于租户自有配置，此接口绝不隐式创建规则。
 func (s *Server) provisionTestDevice(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		Reset bool `json:"reset"`
@@ -64,8 +62,7 @@ func (s *Server) provisionTestDevice(w http.ResponseWriter, r *http.Request) {
 		},
 	}
 	if credential.Secret != "" {
-		// Match the normal device-registration contract: the secret is returned
-		// only at initial creation or when a fixture had no credential.
+		// 与常规设备登记契约一致：仅首次创建或测试设备尚无凭据时返回密钥。
 		result["credential"] = credential
 	}
 	status := http.StatusOK

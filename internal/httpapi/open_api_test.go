@@ -77,7 +77,7 @@ func TestOpenAPIKeyScopesReportsAndAlarms(t *testing.T) {
 
 	req("GET", "/api/open/v1/me", "", nil, 401)
 	req("GET", "/api/open/v1/me", key[:len(key)-2]+"00", nil, 401)
-	req("GET", "/api/open/v1/me", admin, nil, 401) // Console sessions are not API keys.
+	req("GET", "/api/open/v1/me", admin, nil, 401) // 控制台会话令牌不可作为 API 密钥使用。
 	me := req("GET", "/api/open/v1/me", key, nil, 200)
 	if me["username"] != "ext_system" || me["deviceScope"] != "selected" || me["tenantId"] != tenant {
 		t.Fatal("unexpected open identity", me)
@@ -93,11 +93,11 @@ func TestOpenAPIKeyScopesReportsAndAlarms(t *testing.T) {
 	if batch["accepted"].(float64) != 1 || results[0].(map[string]any)["status"] != "ACCEPTED" || results[1].(map[string]any)["errorCode"] != "DEVICE_NOT_FOUND" || results[2].(map[string]any)["errorCode"] != "INVALID_MESSAGE" {
 		t.Fatal("unexpected batch results", batch)
 	}
-	// Retries with identical content are idempotent; reusing an ID for new content conflicts.
+	// 相同内容重试具备幂等性；复用同一 ID 上报不同内容会冲突。
 	req("POST", "/api/open/v1/device-messages", key, map[string]any{"messages": []map[string]any{{"deviceId": "dev_a", "kind": "property", "id": "p-1", "timestamp": now, "data": map[string]any{"temperature": 26.5}}}}, 202)
 	req("POST", "/api/open/v1/device-messages", key, map[string]any{"messages": []map[string]any{{"deviceId": "dev_a", "kind": "property", "id": "p-1", "timestamp": now, "data": map[string]any{"temperature": 99}}}}, 422)
 
-	// Alarms are reported as device messages of kind alarm.
+	// 告警通过 kind 为 alarm 的设备消息上报。
 	reportAlarm := func(device, id string, timestamp int64, data map[string]any, status int) string {
 		t.Helper()
 		result := req("POST", "/api/open/v1/device-messages", key, map[string]any{"messages": []map[string]any{{"deviceId": device, "kind": "alarm", "id": id, "timestamp": timestamp, "data": data}}}, status)
@@ -120,10 +120,10 @@ func TestOpenAPIKeyScopesReportsAndAlarms(t *testing.T) {
 	alarmID := alarm["alarmId"].(string)
 	req("GET", "/api/open/v1/alarms/"+alarmID, key, nil, 200)
 
-	// Capabilities narrow the key even where the bound user has the permission.
+	// 即使绑定用户具备权限，密钥能力集合仍会进一步收窄可访问接口。
 	req("GET", "/api/open/v1/devices/dev_a/latest", key, nil, 403)
 	req("POST", "/api/open/v1/alarms/"+alarmID+"/actions", key, map[string]string{"action": "ACKED"}, 403)
-	// The bound user's permissions still apply: it has no AI assistant menu.
+	// 绑定用户的权限约束依然生效：该用户没有智能助手菜单权限。
 	req("POST", "/api/open/v1/ai/chat", key, map[string]string{"question": "hi"}, 403)
 	req("PUT", "/api/v1/access/api-keys/"+keyID, admin, map[string]any{"name": "外部平台", "capabilities": []string{"alarms:read", "alarms:handle", "messages:read", "messages:report"}}, 200)
 	req("POST", "/api/open/v1/alarms/"+alarmID+"/actions", key, map[string]string{"action": "SUPPRESSED"}, 422)
@@ -131,7 +131,7 @@ func TestOpenAPIKeyScopesReportsAndAlarms(t *testing.T) {
 	if acked["status"] != "ACKED" {
 		t.Fatal("alarm was not acknowledged", acked)
 	}
-	// A clearing property report recovers a device alarm of a known type.
+	// 上报已知告警类型对应的消警属性后，设备来源告警会自动恢复。
 	req("POST", "/api/open/v1/device-messages", key, map[string]any{"messages": []map[string]any{{"deviceId": "dev_a", "kind": "property", "id": "p-2", "timestamp": now + 1, "data": map[string]any{"fireAlarm": false}}}}, 202)
 	alarm = acked
 	for deadline := time.Now().Add(10 * time.Second); alarm["status"] != "RECOVERED" && time.Now().Before(deadline); time.Sleep(150 * time.Millisecond) {
@@ -141,7 +141,7 @@ func TestOpenAPIKeyScopesReportsAndAlarms(t *testing.T) {
 		t.Fatal("alarm was not recovered by a clearing report", alarm["status"])
 	}
 	req("POST", "/api/open/v1/alarms/"+alarmID+"/actions", key, map[string]string{"action": "RECOVERED"}, 422)
-	// Custom alarm types have no clearing property; the reporter recovers them explicitly.
+	// 自定义告警类型没有对应消警属性，需由上报方显式恢复。
 	custom := map[string]any{"triggerId": reportAlarm("dev_a", "a-2", now+2, map[string]any{"alarmType": "GAS_LEAK", "content": "燃气泄漏"}, 202)}
 	var customID string
 	for deadline := time.Now().Add(10 * time.Second); customID == "" && time.Now().Before(deadline); time.Sleep(150 * time.Millisecond) {
@@ -172,8 +172,8 @@ func TestOpenAPIKeyScopesReportsAndAlarms(t *testing.T) {
 	}
 }
 
-// Unauthenticated API keys carry the tenant name; forged names and key IDs
-// must neither pass format checks nor accumulate in the authorization caches.
+// 未认证的 API 密钥携带租户名称；伪造的租户名与密钥 ID
+// 既不能通过格式校验，也不得在权限缓存中累积。
 func TestForgedAPIKeysDoNotGrowAccessCaches(t *testing.T) {
 	repo := memory.NewRepository()
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))

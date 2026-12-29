@@ -19,10 +19,9 @@ type lookupEntry[T any] struct {
 	expires time.Time
 }
 
-// lookupCache coalesces loads, bounds retained entries, and sweeps expired
-// values on use. Deleting an entry also detaches its in-flight load: completion
-// cannot repopulate an invalidated tenant or replace a newer result.
-// Values are shared and must be treated as read-only.
+// lookupCache 负责合并并发加载、限制缓存条目上限，并在使用时清理过期值。
+// 删除条目时会同时将其进行中的加载请求解绑，确保加载完成后不会重新写入
+// 已失效的租户数据或覆盖更新的结果。缓存值为共享数据，调用方必须只读访问。
 type lookupCache[T any] struct {
 	mu      sync.RWMutex
 	entries map[lookupKey]*lookupEntry[T]
@@ -58,8 +57,8 @@ func (c *lookupCache[T]) get(ctx context.Context, tenant, id string, ttl time.Du
 		c.mu.Unlock()
 		return waitLookup(ctx, entry)
 	}
-	// At capacity, evict a completed entry. If every slot is loading, perform
-	// this load uncached rather than growing the map or blocking unrelated keys.
+	// 达到容量上限时淘汰一个已完成加载的条目；若所有槽位均在加载中，
+	// 则直接执行不缓存的加载，避免 map 无限增长或阻塞其他无关 key。
 	if len(c.entries) >= maxLookupCacheEntries {
 		for key, entry := range c.entries {
 			if !entry.expires.IsZero() {

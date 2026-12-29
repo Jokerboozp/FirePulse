@@ -20,11 +20,11 @@ import (
 	"iot-platform/internal/ports"
 )
 
-// defaultChatRunTimeout matches the runtime client's default for one turn.
+// defaultChatRunTimeout 与运行时客户端默认的单轮对话超时一致。
 const defaultChatRunTimeout = 90 * time.Second
 
-// ChatRequest is one assistant turn. ConversationID is chosen by the browser;
-// RunChat binds it to the tenant, user and access version before use.
+// ChatRequest 表示一次智能助手对话轮次。ConversationID 由浏览器生成，
+// RunChat 会在使用前将其与租户、用户和权限版本绑定隔离。
 type ChatRequest struct {
 	TenantID       string
 	WorkflowID     string
@@ -34,14 +34,12 @@ type ChatRequest struct {
 	MaxTokens      int
 }
 
-// RunChat runs one assistant turn for the identity in ctx. It follows the same
-// steps as business runs (knowledge binding, prefetched evidence, a second
-// permission check, a scoped MCP credential, run record) but keeps the
-// multi-turn conversation and reports the knowledge prefetch through emit.
+// RunChat 以 ctx 中的身份执行一次助手对话。流程与业务运行保持一致
+// （知识策略绑定、证据预检、二次权限复核、作用域 MCP 凭据与运行记录），
+// 同时保留多轮会话上下文并通过 emit 上报知识预检事件。
 func (e *Service) RunChat(ctx context.Context, req ChatRequest, emit func(ports.AIWorkflowEvent) error) (ports.AIWorkflowResult, error) {
 	tenantID, workflowID := strings.TrimSpace(req.TenantID), strings.TrimSpace(req.WorkflowID)
-	// Business agents serve platform features with their own permissions and
-	// purposes; the assistant cannot borrow their persona or knowledge.
+	// 业务专用智能体绑定了平台特定业务权限与用途，普通对话不得借用其人设或知识库。
 	if slices.Contains(BusinessWorkflowIDs(), workflowID) {
 		return ports.AIWorkflowResult{}, ports.AIRejected(http.StatusUnprocessableEntity, "该智能体用于平台业务功能，不能用于对话")
 	}
@@ -72,8 +70,7 @@ func (e *Service) RunChat(ctx context.Context, req ChatRequest, emit func(ports.
 		conversationID = runID
 	}
 	if identity.ManagedUser {
-		// A changed grant starts a new runtime conversation, so earlier turns
-		// that saw more data never reach a narrower session.
+		// 权限发生变更后开启新的运行时会话，防止早先更大权限轮次看到的数据泄漏到收窄后的会话。
 		conversationID += "\x00" + identity.AccessVersion
 	}
 	maxTokens := req.MaxTokens
@@ -116,15 +113,13 @@ func (e *Service) RunChat(ctx context.Context, req ChatRequest, emit func(ports.
 			}
 			prompt += aiprompt.KnowledgeUnavailable
 		} else if binding.RetrievalMode == "auto" && binding.NoMatchPolicy != "require-evidence" {
-			// On demand: the assistant calls the knowledge tool when the
-			// question needs it instead of a search before every turn.
+			// 按需检索：由助手在问题需要时主动调用知识库工具，而非每轮对话前强制检索。
 			prompt += aiprompt.KnowledgeOnDemand
 		} else if prompt, err = e.prefetchChatKnowledge(ctx, tenantID, runID, workflowID, question, prompt, binding, emit); err != nil {
 			return failed(err)
 		}
 	}
-	// Retrieval may outlive a permission change: re-check before any evidence
-	// or device data reaches the model.
+	// 知识检索耗时期间权限可能已变更：在任何证据或设备数据发往模型前再次复核权限。
 	if ctx, err = e.authorize(ctx, tenantID, ""); err != nil {
 		return failed(err)
 	}
@@ -155,8 +150,7 @@ func (e *Service) RunChat(ctx context.Context, req ChatRequest, emit func(ports.
 	return result, err
 }
 
-// saveChatTurn stores the question and the (possibly partial) answer in the
-// user's conversation. Storing never fails the turn the user already saw.
+// saveChatTurn 将本轮提问与回复（含未完成的部分内容）写入用户对话记录；保存失败不影响已返回的对话。
 func (e *Service) saveChatTurn(ctx context.Context, identity ports.AIRunIdentity, req ChatRequest, question string, started time.Time, result ports.AIWorkflowResult, runErr error) {
 	conversationID := strings.TrimSpace(req.ConversationID)
 	if e.engine.AIConversations == nil || !validConversationID(conversationID) {
@@ -173,7 +167,7 @@ func (e *Service) saveChatTurn(ctx context.Context, identity ports.AIRunIdentity
 		{Role: "user", Text: question, Status: model.AIRunSucceeded, CreatedAt: started.UnixMilli()},
 		{Role: "assistant", Text: model.TruncateRunes(answer, 64<<10), RunID: result.RunID, Status: AIRunStatus(runErr), CreatedAt: now},
 	}
-	// The browser may stop the request; the turn is still saved.
+	// 即便浏览器主动中断请求，仍应持久化本轮对话记录。
 	saveCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
 	if err := e.engine.AIConversations.AppendAIConversationTurn(saveCtx, conversation, messages); err != nil && e.engine.Log != nil {
@@ -181,7 +175,7 @@ func (e *Service) saveChatTurn(ctx context.Context, identity ports.AIRunIdentity
 	}
 }
 
-// validConversationID accepts the browser's generated conversation ids.
+// validConversationID 校验浏览器生成的会话 ID 格式。
 func validConversationID(id string) bool {
 	if id == "" || len(id) > 128 {
 		return false
@@ -194,8 +188,7 @@ func validConversationID(id string) bool {
 	return true
 }
 
-// prefetchChatKnowledge appends the Agent's bound evidence to prompt and tells
-// the browser, through emit, which documents were cited.
+// prefetchChatKnowledge 将 Agent 绑定的知识证据追加到 prompt，并通过 emit 向前端通告引用来源。
 func (e *Service) prefetchChatKnowledge(ctx context.Context, tenantID, runID, workflowID, question, prompt string, binding model.WorkflowKnowledgeBinding, emit func(ports.AIWorkflowEvent) error) (string, error) {
 	callID := idgen.Prefixed("knowledge_prefetch")
 	if emit != nil {
@@ -236,22 +229,20 @@ func (e *Service) chatRunTimeout() time.Duration {
 	return defaultChatRunTimeout
 }
 
-// ChatConversationID derives the runtime conversation from the browser's id
-// so one user's conversation can never be resumed by another tenant or user.
+// ChatConversationID 基于租户、用户名与前端会话 ID 派生运行时会话标识，
+// 确保不同租户或用户绝不会互相续接会话。
 func ChatConversationID(tenantID, username, conversationID string) string {
 	sum := sha256.Sum256([]byte(tenantID + "\x00" + username + "\x00" + conversationID))
 	return "conv_" + hex.EncodeToString(sum[:])
 }
 
-// KnowledgeBindingInstruction tells the model how the Agent's knowledge
-// policy applies to this turn.
+// KnowledgeBindingInstruction 向模型声明本轮对话生效的 Agent 知识策略。
 func KnowledgeBindingInstruction(binding model.WorkflowKnowledgeBinding) string {
 	payload, _ := json.Marshal(map[string]any{"mode": binding.RetrievalMode, "workflowId": binding.WorkflowID, "topK": binding.TopK, "minScore": binding.MinScore, "noMatchPolicy": binding.NoMatchPolicy})
 	return aiprompt.KnowledgeBinding(payload)
 }
 
-// KnowledgeSources lists where prefetched evidence came from so the browser
-// can cite it; passage text stays with the model.
+// KnowledgeSources 提取预检命中的来源元信息供前端展示引用，片段正文仅保留在模型上下文中。
 func KnowledgeSources(hits []ports.KnowledgeHit) []any {
 	sources := make([]any, 0, len(hits))
 	for _, hit := range hits {
@@ -260,7 +251,7 @@ func KnowledgeSources(hits []ports.KnowledgeHit) []any {
 	return sources
 }
 
-// knowledgeToolScope is the run scope that grants the knowledge tool.
+// knowledgeToolScope 表示授予知识库检索工具的运行作用域。
 var knowledgeToolScope = ports.MCPToolScope("query_knowledge_base")
 
 func withoutScope(scopes []string, scope string) []string {

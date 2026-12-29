@@ -8,11 +8,8 @@ import (
 	"iot-platform/internal/ports"
 )
 
-// Store is the part of the repository the onboarding service uses: templates
-// and onboarding records, device registrations and credentials, the protocol
-// and access profile a template refers to, evidence from raw and parsed
-// messages, command dispatch for verification, and execution leases for
-// background tasks.
+// Store 定义接入服务所需的仓储能力子集：模板与接入记录、设备台账与凭据、
+// 模板引用的协议与接入配置、原始与解析报文证据、验收命令下发，以及后台任务执行租约。
 type Store interface {
 	ports.ProductStore
 	ports.OnboardingStore

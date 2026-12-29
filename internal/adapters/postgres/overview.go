@@ -8,10 +8,9 @@ import (
 	"iot-platform/internal/ports"
 )
 
-// DeviceOverviewCounts aggregates registered devices and their states in one
-// statement; the result matches the memory store.
+// DeviceOverviewCounts 通过单条语句聚合已登记设备及其状态，结果与内存存储保持一致。
 func (r *Repository) DeviceOverviewCounts(ctx context.Context, tenant string, restrict bool, ids []string) (model.DeviceOverview, error) {
-	rows, err := r.pool.Query(ctx, `
+	rows, err := r.db.WithContext(ctx).Raw(`
  WITH d AS (
   SELECT id, status, body->>'deviceRole' AS role, coalesce((body->>'autoRegistered')::boolean, false) AS auto
   FROM device_registry WHERE tenant_id=$1 AND (NOT $2::boolean OR id=ANY($3::text[]))
@@ -29,7 +28,7 @@ func (r *Repository) DeviceOverviewCounts(ctx context.Context, tenant string, re
  UNION ALL SELECT 'latest', '', coalesce(max(last_seen_at) FILTER (WHERE registered), 0) FROM s
  UNION ALL SELECT 'connection', coalesce(nullif(btrim(conn),''),'UNKNOWN'), count(*) FROM s WHERE registered GROUP BY 2
  UNION ALL SELECT 'data', coalesce(nullif(btrim(data),''),'UNKNOWN'), count(*) FROM s WHERE registered GROUP BY 2
- UNION ALL SELECT 'business', coalesce(nullif(btrim(business_status),''),'UNKNOWN'), count(*) FROM s WHERE registered GROUP BY 2`, tenant, restrict, ids)
+ UNION ALL SELECT 'business', coalesce(nullif(btrim(business_status),''),'UNKNOWN'), count(*) FROM s WHERE registered GROUP BY 2`, tenant, restrict, pgTextArray(ids)).Rows()
 	out := model.NewDeviceOverview()
 	if err != nil {
 		return out, err
@@ -67,11 +66,10 @@ func (r *Repository) DeviceOverviewCounts(ctx context.Context, tenant string, re
 	return out, rows.Err()
 }
 
-// AlarmOverviewCounts aggregates in the database; the result matches
-// model.AlarmOverview.AddAlarm.
+// AlarmOverviewCounts 在数据库内完成概览聚合，结果与 model.AlarmOverview.AddAlarm 一致。
 func (r *Repository) AlarmOverviewCounts(ctx context.Context, f ports.AlarmFilter, since int64) (model.AlarmOverview, error) {
 	where, args := alarmFilterSQL(f)
-	args = append(args, since, model.HighRiskAlarmLevels)
+	args = append(args, since, pgTextArray(model.HighRiskAlarmLevels))
 	query := fmt.Sprintf(`WITH a AS (SELECT status, level, source, last_triggered_at FROM alarm_record%[1]s)
  SELECT 'total', '', count(*) FROM a
  UNION ALL SELECT 'active', '', count(*) FILTER (WHERE status='ACTIVE') FROM a
@@ -81,7 +79,7 @@ func (r *Repository) AlarmOverviewCounts(ctx context.Context, f ports.AlarmFilte
  UNION ALL SELECT 'level', coalesce(nullif(btrim(level),''),'UNKNOWN'), count(*) FROM a GROUP BY 2
  UNION ALL SELECT 'source', coalesce(nullif(btrim(source),''),'UNKNOWN'), count(*) FROM a GROUP BY 2`, where, len(args)-1, len(args))
 	out := model.NewAlarmOverview()
-	rows, err := r.pool.Query(ctx, query, args...)
+	rows, err := r.db.WithContext(ctx).Raw(query, args...).Rows()
 	if err != nil {
 		return out, err
 	}
@@ -118,10 +116,10 @@ func (r *Repository) AIAnalysisOutcomes(ctx context.Context, f ports.AlarmFilter
 		where = " WHERE true"
 	}
 	args = append(args, promptVersion)
-	rows, err := r.pool.Query(ctx, fmt.Sprintf(`SELECT coalesce(body->'disposition'->>'aiRiskLevel',''), body->'disposition'->>'result', coalesce(body->'disposition'->>'aiPromptVersion',''),
+	rows, err := r.db.WithContext(ctx).Raw(fmt.Sprintf(`SELECT coalesce(body->'disposition'->>'aiRiskLevel',''), body->'disposition'->>'result', coalesce(body->'disposition'->>'aiPromptVersion',''),
  coalesce(body->'disposition'->>'aiTopCategory',''), coalesce(body->'disposition'->>'rootCauseCategory',''), coalesce(body->'disposition'->>'aiFalsePrediction',''), count(*)
- FROM alarm_record%s AND body ? 'disposition' AND ($%d = '' OR body->'disposition'->>'aiPromptVersion' = $%d)
- GROUP BY 1, 2, 3, 4, 5, 6 ORDER BY 1, 2, 3, 4, 5, 6`, where, len(args), len(args)), args...)
+ FROM alarm_record%s AND jsonb_exists(body, 'disposition') AND ($%d = '' OR body->'disposition'->>'aiPromptVersion' = $%d)
+ GROUP BY 1, 2, 3, 4, 5, 6 ORDER BY 1, 2, 3, 4, 5, 6`, where, len(args), len(args)), args...).Rows()
 	if err != nil {
 		return nil, err
 	}

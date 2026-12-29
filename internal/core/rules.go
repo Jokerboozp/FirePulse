@@ -32,9 +32,8 @@ func parseHHMM(v string) (int, bool) {
 	return h*60 + m, true
 }
 
-// inActiveWindow reports whether now falls within [start, end] ("HH:MM"),
-// supporting overnight wrap-around ranges (e.g. "22:00" to "06:00").
-// When either bound is unset, the window is unrestricted.
+// inActiveWindow 判断 now 是否落在 [start, end]（"HH:MM"）生效时段内，
+// 支持跨午夜区间（例如 "22:00" 至 "06:00"）；任一边界未设置时表示不限时段。
 func inActiveWindow(now time.Time, start, end string) bool {
 	if strings.TrimSpace(start) == "" || strings.TrimSpace(end) == "" {
 		return true
@@ -51,8 +50,8 @@ func inActiveWindow(now time.Time, start, end string) bool {
 	return cur >= s || cur <= e
 }
 
-// ruleCovers reports whether a rule's tenant and product scope includes the
-// message. Disabled rules stay covered so their open alarms can still recover.
+// ruleCovers 判断规则的租户与产品范围是否覆盖当前消息。
+// 已停用的规则仍保持覆盖，以便其既有活动告警仍可按恢复条件自动恢复。
 func ruleCovers(rule model.AlarmRule, msg model.StandardMessage) bool {
 	return (rule.TenantID == "" || rule.TenantID == msg.TenantID) && (rule.ProductID == "" || rule.ProductID == msg.ProductID)
 }
@@ -106,8 +105,7 @@ func EvaluateGengineExpression(expression string, msg model.StandardMessage) (bo
 	return matched, nil
 }
 
-// compiledExpression is an expression parsed once: the AST is read-only and
-// shared across concurrent message evaluations.
+// compiledExpression 表示已完成单次解析的规则表达式：AST 只读且可在并发消息求值间共享。
 type compiledExpression struct {
 	byName map[string]expressionBinding
 	expr   ast.Expr
@@ -116,8 +114,7 @@ type compiledExpression struct {
 
 type expressionBinding struct{ name, kind, field string }
 
-// maxCompiledExpressions bounds the cache; rule edits create new keys and the
-// cache is reset when full rather than tracking per-entry use.
+// maxCompiledExpressions 限制编译缓存容量；规则编辑会产生新键，缓存满时直接重置而非维护淘汰统计。
 const maxCompiledExpressions = 4096
 
 var compiledExpressions = struct {
@@ -125,12 +122,11 @@ var compiledExpressions = struct {
 	items map[string]*expressionCacheEntry
 }{items: map[string]*expressionCacheEntry{}}
 
-// expressionCompiles counts parses so tests can verify cache reuse.
+// expressionCompiles 统计表达式解析次数，供测试验证缓存复用。
 var expressionCompiles atomic.Int64
 
-// compileExpression returns the cached compilation of expression. Invalid
-// expressions are cached too so a broken rule is not parsed per message, and
-// concurrent first uses wait for one parse.
+// compileExpression 返回 expression 的缓存编译结果。
+// 非法表达式同样会被缓存，避免损坏规则在每条消息上重复解析；首次并发访问会合并等待单次解析。
 func compileExpression(expression string) (*compiledExpression, error) {
 	expression = strings.TrimSpace(expression)
 	compiledExpressions.RLock()
@@ -433,9 +429,8 @@ func evalExpr(expr ast.Expr, byName map[string]expressionBinding, msg model.Stan
 	return nil, fmt.Errorf("unsupported expression")
 }
 
-// missingField distinguishes an absent telemetry field from a reported zero
-// value so low-threshold or inequality rules do not false-alarm on partial
-// payloads (such as heartbeats).
+// missingField 用于区分缺失的遥测字段与显式上报的零值，
+// 防止低阈值或不等式规则在收到局部载荷（如心跳报文）时产生误报。
 type missingField struct{}
 
 func isMissing(v any) bool {
@@ -595,9 +590,8 @@ func compareTokenOrdered[T cmp.Ordered](op token.Token, a, b T) bool {
 
 var expressionField = regexp.MustCompile(`^(Properties|Tags|Event)\s*\[\s*(?:"([A-Za-z0-9_.-]+)"|'([A-Za-z0-9_.-]+)')\s*\]`)
 
-// Scan strings before identifiers so quoted business data is neither rejected
-// as a keyword nor rewritten as a field reference. Bind full field identities
-// to unique names; punctuation normalization would alias a-b, a_b and a.b.
+// 先于标识符扫描字符串字面量，确保引号内的业务文本既不会被误判为禁用关键字，
+// 也不会被改写为字段引用；同时将完整字段标识映射到唯一变量名，避免标点归一化导致 a-b、a_b、a.b 冲突。
 func rewriteExpressionFields(expression string) (string, []expressionBinding, error) {
 	bound := map[string]string{}
 	bindings := []expressionBinding{}
@@ -653,8 +647,8 @@ func rewriteExpressionFields(expression string) (string, []expressionBinding, er
 	return out.String(), bindings, nil
 }
 
-// scanStringLiteral scans a double- or single-quoted string starting at start
-// and returns a normalized Go double-quoted literal for go/parser.
+// scanStringLiteral 从 start 位置扫描双引号或单引号字符串，
+// 并返回规范化的 Go 双引号字面量供 go/parser 解析。
 func scanStringLiteral(s string, start int) (string, int, error) {
 	quote := s[start]
 	var raw strings.Builder

@@ -2,110 +2,126 @@ package postgres
 
 import (
 	"context"
-	"errors"
 
-	"github.com/jackc/pgx/v5"
+	"gorm.io/gorm"
 
 	"iot-platform/internal/model"
 	"iot-platform/internal/ports"
 )
 
 func (r *Repository) AppendAIConversationTurn(ctx context.Context, c model.AIConversation, messages []model.AIConversationMessage) error {
-	tx, err := r.pool.Begin(ctx)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	var accessVersion string
-	var next int
-	// The row lock orders concurrent turns of one conversation.
-	err = tx.QueryRow(ctx, `INSERT INTO ai_conversation(tenant_id,actor,id,workflow_id,title,access_version,message_count,created_at,updated_at)
+	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var accessVersion string
+		var next int
+		// 行锁用于串行化同一会话的并发对话轮次。
+		if err := tx.Raw(`INSERT INTO ai_conversation(tenant_id,actor,id,workflow_id,title,access_version,message_count,created_at,updated_at)
  VALUES($1,$2,$3,$4,$5,$6,0,$7,$7)
  ON CONFLICT(tenant_id,actor,id) DO UPDATE SET updated_at=ai_conversation.updated_at
- RETURNING access_version, message_count`, c.TenantID, c.Actor, c.ID, c.WorkflowID, c.Title, c.AccessVersion, c.UpdatedAt).Scan(&accessVersion, &next)
-	if err != nil {
-		return err
-	}
-	if accessVersion != c.AccessVersion {
-		return ports.ErrAIConversationAccessChanged
-	}
-	for _, m := range messages {
-		next++
-		if _, err = tx.Exec(ctx, `INSERT INTO ai_conversation_message(tenant_id,actor,conversation_id,seq,role,text,run_id,status,created_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
-			c.TenantID, c.Actor, c.ID, next, m.Role, m.Text, m.RunID, m.Status, m.CreatedAt); err != nil {
+ RETURNING access_version, message_count`, c.TenantID, c.Actor, c.ID, c.WorkflowID, c.Title, c.AccessVersion, c.UpdatedAt).Row().Scan(&accessVersion, &next); err != nil {
 			return err
 		}
-	}
-	if _, err = tx.Exec(ctx, `UPDATE ai_conversation SET message_count=$4, updated_at=$5 WHERE tenant_id=$1 AND actor=$2 AND id=$3`, c.TenantID, c.Actor, c.ID, next, c.UpdatedAt); err != nil {
-		return err
-	}
-	return tx.Commit(ctx)
+		if accessVersion != c.AccessVersion {
+			return ports.ErrAIConversationAccessChanged
+		}
+		if len(messages) > 0 {
+			rows := make([]aiConversationMessageRow, len(messages))
+			for i, m := range messages {
+				next++
+				rows[i] = aiConversationMessageRow{
+					TenantID:       c.TenantID,
+					Actor:          c.Actor,
+					ConversationID: c.ID,
+					Seq:            next,
+					Role:           m.Role,
+					Text:           m.Text,
+					RunID:          m.RunID,
+					Status:         m.Status,
+					CreatedAt:      m.CreatedAt,
+				}
+			}
+			if err := tx.CreateInBatches(rows, 500).Error; err != nil {
+				return err
+			}
+		}
+		return tx.Model(&aiConversationRow{}).
+			Where("tenant_id = ? AND actor = ? AND id = ?", c.TenantID, c.Actor, c.ID).
+			Updates(map[string]any{"message_count": next, "updated_at": c.UpdatedAt}).Error
+	})
 }
 
-const aiConversationColumns = `id,tenant_id,actor,workflow_id,title,access_version,message_count,created_at,updated_at`
-
-func scanAIConversation(row pgx.Row) (model.AIConversation, error) {
-	var v model.AIConversation
-	err := row.Scan(&v.ID, &v.TenantID, &v.Actor, &v.WorkflowID, &v.Title, &v.AccessVersion, &v.MessageCount, &v.CreatedAt, &v.UpdatedAt)
-	return v, err
+func rowToAIConversation(row aiConversationRow) model.AIConversation {
+	return model.AIConversation{
+		ID:            row.ID,
+		TenantID:      row.TenantID,
+		Actor:         row.Actor,
+		WorkflowID:    row.WorkflowID,
+		Title:         row.Title,
+		AccessVersion: row.AccessVersion,
+		MessageCount:  row.MessageCount,
+		CreatedAt:     row.CreatedAt,
+		UpdatedAt:     row.UpdatedAt,
+	}
 }
 
 func (r *Repository) ListAIConversations(ctx context.Context, tenantID, actor, workflowID, accessVersion string, limit int) ([]model.AIConversation, error) {
 	if limit <= 0 || limit > 100 {
 		limit = 50
 	}
-	rows, err := r.pool.Query(ctx, `SELECT `+aiConversationColumns+` FROM ai_conversation
- WHERE tenant_id=$1 AND actor=$2 AND workflow_id=$3 AND access_version=$4 ORDER BY updated_at DESC, id DESC LIMIT $5`, tenantID, actor, workflowID, accessVersion, limit)
-	if err != nil {
+	var rows []aiConversationRow
+	if err := r.db.WithContext(ctx).
+		Where("tenant_id = ? AND actor = ? AND workflow_id = ? AND access_version = ?", tenantID, actor, workflowID, accessVersion).
+		Order("updated_at DESC, id DESC").
+		Limit(limit).
+		Find(&rows).Error; err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-	out := []model.AIConversation{}
-	for rows.Next() {
-		v, err := scanAIConversation(rows)
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, v)
+	out := make([]model.AIConversation, len(rows))
+	for i, row := range rows {
+		out[i] = rowToAIConversation(row)
 	}
-	return out, rows.Err()
+	return out, nil
 }
 
 func (r *Repository) GetAIConversation(ctx context.Context, tenantID, actor, id, accessVersion string, limit int) (model.AIConversation, []model.AIConversationMessage, error) {
 	if limit <= 0 || limit > 500 {
 		limit = 200
 	}
-	v, err := scanAIConversation(r.pool.QueryRow(ctx, `SELECT `+aiConversationColumns+` FROM ai_conversation WHERE tenant_id=$1 AND actor=$2 AND id=$3 AND access_version=$4`, tenantID, actor, id, accessVersion))
-	if errors.Is(err, pgx.ErrNoRows) {
-		return v, nil, model.ErrNotFound
+	var row aiConversationRow
+	err := r.db.WithContext(ctx).
+		Where("tenant_id = ? AND actor = ? AND id = ? AND access_version = ?", tenantID, actor, id, accessVersion).
+		First(&row).Error
+	if isNoRows(err) {
+		return model.AIConversation{}, nil, model.ErrNotFound
 	}
 	if err != nil {
-		return v, nil, err
+		return model.AIConversation{}, nil, err
 	}
-	rows, err := r.pool.Query(ctx, `SELECT seq,role,text,run_id,status,created_at FROM (
+	rows, err := r.db.WithContext(ctx).Raw(`SELECT seq,role,text,run_id,status,created_at FROM (
  SELECT seq,role,text,run_id,status,created_at FROM ai_conversation_message WHERE tenant_id=$1 AND actor=$2 AND conversation_id=$3 ORDER BY seq DESC LIMIT $4
-) recent ORDER BY seq`, tenantID, actor, id, limit)
+) recent ORDER BY seq`, tenantID, actor, id, limit).Rows()
 	if err != nil {
-		return v, nil, err
+		return rowToAIConversation(row), nil, err
 	}
 	defer rows.Close()
 	messages := []model.AIConversationMessage{}
 	for rows.Next() {
 		var m model.AIConversationMessage
 		if err = rows.Scan(&m.Seq, &m.Role, &m.Text, &m.RunID, &m.Status, &m.CreatedAt); err != nil {
-			return v, nil, err
+			return rowToAIConversation(row), nil, err
 		}
 		messages = append(messages, m)
 	}
-	return v, messages, rows.Err()
+	return rowToAIConversation(row), messages, rows.Err()
 }
 
 func (r *Repository) DeleteAIConversation(ctx context.Context, tenantID, actor, id string) error {
-	tag, err := r.pool.Exec(ctx, `DELETE FROM ai_conversation WHERE tenant_id=$1 AND actor=$2 AND id=$3`, tenantID, actor, id)
-	if err != nil {
-		return err
+	res := r.db.WithContext(ctx).
+		Where("tenant_id = ? AND actor = ? AND id = ?", tenantID, actor, id).
+		Delete(&aiConversationRow{})
+	if res.Error != nil {
+		return res.Error
 	}
-	if tag.RowsAffected() == 0 {
+	if res.RowsAffected == 0 {
 		return model.ErrNotFound
 	}
 	return nil

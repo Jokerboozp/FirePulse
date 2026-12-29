@@ -9,16 +9,14 @@ import (
 	"iot-platform/internal/model"
 )
 
-// processingLease bounds how long a crashed worker's claim blocks another
-// worker from taking over a standard message.
+// processingLease 限制异常退出的 worker 持有的标准消息认领阻塞其他 worker 接管的时长。
 const processingLease = 60 * time.Second
 
-// casAttempts bounds optimistic retries of one read-modify-write.
+// casAttempts 限制单次读-改-写操作的乐观并发重试次数。
 const casAttempts = 8
 
-// claimStandard claims msg for this process. When another live worker holds
-// it (for example the previous partition owner during a rebalance), it waits
-// for that claim to finish or expire instead of processing concurrently.
+// claimStandard 为当前进程认领 msg。若另一存活 worker 正持有该消息
+// （例如分区再均衡期间的原分区持有者），则等待其完成或租约过期，而不是并发处理。
 func (e *Engine) claimStandard(ctx context.Context, msg model.StandardMessage) (model.StandardClaim, error) {
 	deadline := time.Now().Add(processingLease + 10*time.Second)
 	for {
@@ -39,9 +37,8 @@ func (e *Engine) claimStandard(ctx context.Context, msg model.StandardMessage) (
 	}
 }
 
-// mutateDeviceState applies fn to the freshest stored state and writes it
-// only if nobody wrote in between; conflicts re-read and retry. fn reports
-// whether to write. It returns the state before and after the change.
+// mutateDeviceState 对最新持久化的设备状态执行 fn，并在期间无其他写入时提交；
+// 发生并发冲突时重新读取并重试。fn 返回是否需要写入，方法返回变更前后的状态。
 func (e *Engine) mutateDeviceState(ctx context.Context, tenant, device string, fn func(state *model.DeviceState, found bool) (bool, error)) (before, after model.DeviceState, written bool, err error) {
 	for attempt := 0; attempt < casAttempts; attempt++ {
 		current, getErr := e.Repo.GetDeviceStateFresh(ctx, tenant, device)
@@ -72,8 +69,8 @@ func (e *Engine) mutateDeviceState(ctx context.Context, tenant, device string, f
 	return before, after, false, fmt.Errorf("device %s state: %w", device, model.ErrConcurrentUpdate)
 }
 
-// mutateAlarmWithOutbox applies fn to the freshest stored alarm under
-// optimistic concurrency and commits any returned outbox events atomically.
+// mutateAlarmWithOutbox 在乐观并发控制下对最新持久化告警执行 fn，
+// 并将返回的发件箱事件一并原子提交。
 func (e *Engine) mutateAlarmWithOutbox(ctx context.Context, tenant, alarmID string, fn func(alarm *model.Alarm) (bool, []model.OutboxEvent, error)) (model.Alarm, bool, error) {
 	for attempt := 0; attempt < casAttempts; attempt++ {
 		current, err := e.Repo.GetAlarm(ctx, tenant, alarmID)
@@ -118,9 +115,8 @@ func (e *Engine) count(name string) {
 	}
 }
 
-// publishStateChange records and publishes a changed business or connection
-// status. Realtime MQTT delivery is best-effort and bounded so a stalled
-// broker cannot hang device or template management requests.
+// publishStateChange 记录并发布发生变化的业务状态或连接状态。
+// 实时 MQTT 推送采用有界超时且尽力而为的策略，避免阻塞的 broker 拖挂设备或模板管理请求。
 func (e *Engine) publishStateChange(ctx context.Context, before, after model.DeviceState) {
 	if before.BusinessStatus == after.BusinessStatus && before.ConnectionStatus == after.ConnectionStatus {
 		return

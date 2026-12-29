@@ -50,8 +50,7 @@ func alarmAnalysisWorkflowPlugin() ports.AIWorkflowPlugin {
 	return ports.AIWorkflowPlugin{ID: model.AlarmAnalysisWorkflowID, Name: "AI 告警研判", Description: "告警详情中的智能研判；仅有知识库权限的角色手动研判时检索本智能体的文档。", Enabled: true, KnowledgeEnabled: true}
 }
 
-// knowledgeWorkflowPlugins lists the Agents that own knowledge documents: chat
-// Agents plus the alarm analysis Agent.
+// knowledgeWorkflowPlugins 列出拥有知识库文档的智能体：聊天智能体加上告警研判智能体。
 func knowledgeWorkflowPlugins(items []ports.AIWorkflowPlugin) []ports.AIWorkflowPlugin {
 	visible := chatWorkflowPlugins(items)
 	for _, item := range items {
@@ -196,8 +195,7 @@ func (s *Server) deleteAIWorkflow(w http.ResponseWriter, r *http.Request) {
 	write(w, http.StatusOK, map[string]any{"deleted": true, "id": workflowID})
 }
 
-// recordAIWorkflowChange persists an accepted dynamic Agent change when a
-// manifest store is configured.
+// recordAIWorkflowChange 在配置了清单存储时，持久化已生效的动态智能体变更。
 func (s *Server) recordAIWorkflowChange(ctx context.Context, change ports.StoredAIWorkflowManifest, err error) error {
 	if err != nil {
 		return err
@@ -210,8 +208,7 @@ func (s *Server) recordAIWorkflowChange(ctx context.Context, change ports.Stored
 	return nil
 }
 
-// dynamicAgentTools is the read-only tool whitelist for administrator-defined
-// chat Agents; the Agent editor offers exactly these.
+// dynamicAgentTools 为管理员自定义聊天智能体的只读工具白名单；智能体编辑器仅提供这些选项。
 var dynamicAgentTools = []string{
 	"mcp__iot__query_system_overview", "mcp__iot__query_device_latest", "mcp__iot__query_devices",
 	"mcp__iot__query_site_topology", "mcp__iot__query_inspection_summary",

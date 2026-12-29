@@ -15,8 +15,8 @@ func StandardTopic(topic string) (tenant, product, device, kind string, err erro
 	return p[3], p[4], p[5], p[6], nil
 }
 
-// Broker authentication/ACL establishes publisher identity. The handler also
-// checks the current inventory status and never accepts identity in the body.
+// Broker 认证与 ACL 确定发布者身份；处理器同时检查当前设备台账状态，
+// 绝不采信消息体中自报的身份字段。
 func (c *Client) SubscribeStandard(handler func(context.Context, string, string, string, string, []byte) error) error {
 	return c.register("standard", []string{"/iot/up/+/+/+/+"}, func(ctx context.Context, topic string, payload []byte) error {
 		tenant, product, device, kind, err := StandardTopic(topic)

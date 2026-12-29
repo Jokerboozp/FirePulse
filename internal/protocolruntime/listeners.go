@@ -21,9 +21,8 @@ import (
 const (
 	listenerMaxBuffer = protocolworker.MaxFrameBytes
 	listenerMaxState  = 64 << 10
-	// DefaultListenerMaxSessions bounds concurrent devices per listener; one
-	// fire-alarm transmission device holds one session. Each session holds
-	// one file descriptor, so the process limit (ulimit -n) must exceed it.
+	// DefaultListenerMaxSessions 限制单个监听器的并发设备数；每台火警传输设备占用一条会话。
+	// 每条会话占用一个文件描述符，因此进程限制（ulimit -n）必须高于该值。
 	DefaultListenerMaxSessions = 20000
 	listenerIdle               = 2 * time.Minute
 	listenerFrameTimeout       = 30 * time.Second
@@ -31,9 +30,8 @@ const (
 
 type listenerCall func(context.Context, string, model.ProtocolRelease, protocolworker.Request) (protocolworker.Response, error)
 
-// Listeners owns generic TCP/UDP sockets. Protocol packages own framing,
-// session state and wire encoding; the host owns tenant/product identity and
-// only acknowledges an incoming frame after the ingest callback succeeds.
+// Listeners 管理通用 TCP/UDP 套接字。协议包负责分帧、会话状态与线协议编解码；
+// 宿主负责租户/产品身份校验，且仅在摄入回调成功后才应答来帧。
 type Listeners struct {
 	allowedCIDRs       []string
 	connectionMu       sync.Mutex
@@ -51,33 +49,31 @@ type Listeners struct {
 	registerMu         sync.Mutex
 	once               sync.Once
 	maxSessions        int
-	// rejected counts connections and datagram peers refused at the session limit.
+	// rejected 统计因达到会话数上限而被拒绝的连接或数据报对端数量。
 	rejected     atomic.Int64
 	lastRejectAt atomic.Int64
-	// dropped counts frames dropped for a transient ingest failure
-	// (backpressure, storage or queue outage); the session stays open.
+	// dropped 统计因短暂摄入故障（背压、存储或队列异常）被丢弃的帧数；会话本身保持打开。
 	dropped atomic.Int64
-	// checks caches profile and product state for frame admission.
+	// checks 缓存用于帧准入检查的接入配置与产品状态。
 	checks admissionCache
 }
 
-// DroppedFrames is the number of frames dropped for transient ingest failures.
+// DroppedFrames 返回因短暂摄入故障而被丢弃的帧数。
 func (r *Listeners) DroppedFrames() int64 { return r.dropped.Load() }
 
-// transientFrameError marks a frame that was dropped because ingest failed
-// for a reason retrying can fix. The device gets no reply and retransmits.
+// transientFrameError 标记因可重试摄入故障而被丢弃的帧；设备收不到应答，将自行重传。
 type transientFrameError struct{ error }
 
 func (e transientFrameError) Unwrap() error { return e.error }
 
-// SetMaxSessions sets the per-listener session limit; values below 1 keep the default.
+// SetMaxSessions 设置单监听器会话数上限；小于 1 时保留默认值。
 func (r *Listeners) SetMaxSessions(n int) {
 	if n > 0 {
 		r.maxSessions = n
 	}
 }
 
-// RejectedSessions is the number of peers refused because a listener was full.
+// RejectedSessions 返回因监听器满载而被拒绝的对端数量。
 func (r *Listeners) RejectedSessions() int64 { return r.rejected.Load() }
 
 func (r *Listeners) sessionLimit() int {
@@ -87,8 +83,7 @@ func (r *Listeners) sessionLimit() int {
 	return DefaultListenerMaxSessions
 }
 
-// refuse records a peer turned away at the session limit, logging at most
-// once every ten seconds so a connection storm does not flood the log.
+// refuse 记录因会话数达到上限而被拒的对端，每 10 秒最多记录一次日志，防止连接风暴刷爆日志。
 func (r *Listeners) refuse(p model.DeviceAccessProfile, remote string) {
 	total := r.rejected.Add(1)
 	now := time.Now().UnixMilli()
@@ -167,8 +162,7 @@ func (r *Listeners) Start(ctx context.Context) {
 
 func listenerKey(tenant, profile string) string { return tenant + "\x00" + profile }
 
-// Status reports the sockets in this process, without overwriting profile
-// configuration when an operator edits or disables it concurrently.
+// Status 返回本进程内的监听套接字状态，避免在运维人员并发编辑或禁用配置时覆盖配置内容。
 func (r *Listeners) Status(tenant, profile string) (string, string, int64) {
 	key := listenerKey(tenant, profile)
 	r.mu.Lock()
@@ -503,8 +497,7 @@ func (r *Listeners) device(ctx context.Context, p model.DeviceAccessProfile, id,
 	if p.DeviceID != "" && p.DeviceID != id {
 		return model.ManagedDevice{}, errors.New("protocol device does not match access profile")
 	}
-	// Profile and product state is checked at most every admissionTTL per
-	// listener, not with two queries on every frame.
+	// 每个监听器最多每隔 admissionTTL 检查一次接入配置与产品状态，避免每帧触发两次查询。
 	profileKey := p.TenantID + "\x00" + p.ID
 	productKey := p.TenantID + "\x00" + p.ProductID
 	profile, cached := cacheGet(&r.checks.mu, &r.checks.profiles, profileKey)
@@ -552,8 +545,7 @@ func (r *Listeners) device(ctx context.Context, p model.DeviceAccessProfile, id,
 	if !p.AutoRegister {
 		return device, fmt.Errorf("protocol device is not registered: %w", err)
 	}
-	// Only automatic registration needs the lock; it rechecks the device so
-	// two sessions of a new device register it once.
+	// 仅在自动注册路径加锁，并在锁内复查设备，确保新设备的并发会话只注册一次。
 	r.registerMu.Lock()
 	defer r.registerMu.Unlock()
 	if device, err = r.repo.GetManagedDevice(ctx, p.TenantID, id); err == nil {

@@ -53,7 +53,7 @@ func TestNotificationManagementAndRecipientScope(t *testing.T) {
 		t.Fatalf("channel response leaks or lacks fields: %s", raw)
 	}
 	req("POST", "/api/v1/notifications/channels", root, map[string]any{"id": "evil", "name": "x", "type": "dingtalk", "secret": map[string]any{"url": "https://attacker.example/robot"}}, 422)
-	// Updating without a secret keeps the stored URL.
+	// 不传密钥更新时保留已存储的 URL。
 	saved["name"] = "消防值班群"
 	req("PUT", "/api/v1/notifications/channels/ding", root, saved, 200)
 	if _, sealed, _ := store.GetChannel(ctx, "t", "ding"); sealed == "" {
@@ -69,7 +69,7 @@ func TestNotificationManagementAndRecipientScope(t *testing.T) {
 	req("POST", "/api/v1/notifications/policies", root, map[string]any{"name": "bad", "enabled": true, "stages": []any{map[string]any{"delaySeconds": 5, "channelIds": []string{"ding"}}}}, 422)
 	req("DELETE", "/api/v1/notifications/channels/ding", root, nil, 409)
 
-	// Recipients are limited to users who could see the alarm's device.
+	// 接收人仅限于有权查看该告警设备的用户。
 	users := []map[string]any{
 		{"username": "all-user", "phone": "13800000001", "permissions": []string{"menu:devices", "menu:alarms"}, "deviceScope": "all"},
 		{"username": "limited-user", "phone": "13800000002", "permissions": []string{"menu:devices", "menu:alarms"}, "deviceScope": "selected", "deviceIds": []string{"d2"}},
@@ -85,7 +85,7 @@ func TestNotificationManagementAndRecipientScope(t *testing.T) {
 		t.Fatalf("contacts %+v %v", contacts, err)
 	}
 
-	// The alarm timeline follows the alarm's device scope.
+	// 告警通知时间线遵循告警的设备范围限制。
 	if _, _, err := repo.UpsertAlarm(ctx, model.Alarm{TenantID: "t", ID: "a1", DeviceID: "d1", RuleID: "r", Status: "ACTIVE", AlarmLevel: "CRITICAL", AlarmType: "FIRE", TriggerCount: 1}); err != nil {
 		t.Fatal(err)
 	}
@@ -99,7 +99,7 @@ func TestNotificationManagementAndRecipientScope(t *testing.T) {
 	}
 	limited := req("POST", "/api/v1/auth/login", "", map[string]any{"username": "limited-user", "password": "notify-user-password", "tenantId": "t"}, 200)["accessToken"].(string)
 	req("GET", "/api/v1/alarms/a1/notifications", limited, nil, 404)
-	// Only an authorized user of the alarm can requeue its failed task.
+	// 仅有权访问该告警的用户才能重新入队失败任务。
 	due, err := store.ClaimDueTasks(ctx, time.Now().UnixMilli()+1000, 60000, 1)
 	if err != nil || len(due) != 1 {
 		t.Fatal("claim", due, err)
@@ -129,6 +129,6 @@ func TestNotificationManagementAndRecipientScope(t *testing.T) {
 	if entry["status"] != notify.StatusPending || entry["retriedBy"] != "root" || entry["retryCount"] != float64(1) {
 		t.Fatal("missing retry trace", entry)
 	}
-	// Managing notifications is tenant-wide and needs the full device scope.
+	// 通知管理属于租户级操作，需要全部设备范围权限。
 	req("GET", "/api/v1/notifications/policies", limited, nil, 403)
 }

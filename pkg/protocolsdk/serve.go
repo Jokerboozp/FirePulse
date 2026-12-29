@@ -11,7 +11,7 @@ import (
 	"strings"
 )
 
-// workerRequest matches internal/protocolworker.Request (go-protocol-v2 wire format).
+// workerRequest 与 internal/protocolworker.Request 保持一致（go-protocol-v2 通信格式）。
 type workerRequest struct {
 	RequestID string          `json:"requestId,omitempty"`
 	DeviceID  string          `json:"deviceId,omitempty"`
@@ -75,7 +75,7 @@ type workerResponse struct {
 	StandardMessage *standardMessageWire `json:"standardMessage,omitempty"`
 }
 
-// Manifest is emitted by `describe` and packaged into manifest.json by proto-pack.
+// Manifest 由 `describe` 命令输出，并由 proto-pack 打包为 manifest.json。
 type Manifest struct {
 	ID               string            `json:"id"`
 	Name             string            `json:"name"`
@@ -97,7 +97,7 @@ type Manifest struct {
 	Checksums        map[string]string `json:"checksums,omitempty"`
 }
 
-// Describe builds the self-describing manifest for p.
+// Describe 为协议实现 p 构建自描述清单。
 func Describe(p Protocol) Manifest {
 	meta := p.Meta()
 	caps := []string{"decode"}
@@ -139,7 +139,7 @@ func Describe(p Protocol) Manifest {
 	}
 }
 
-// Serve runs the protocol package entrypoint. Call it directly from main().
+// Serve 运行协议包入口，在 main() 中直接调用。
 func Serve(p Protocol) {
 	if (len(os.Args) > 1 && os.Args[1] == "describe") || strings.EqualFold(os.Getenv("IOT_PROTOCOL_WORKER_MODE"), "describe") {
 		enc := json.NewEncoder(os.Stdout)
@@ -157,7 +157,7 @@ func Serve(p Protocol) {
 		}
 		return
 	}
-	// One-shot stdin/stdout invocation.
+	// 单次标准输入/输出调用模式。
 	hasError, err := serveOneShot(p, os.Stdin, os.Stdout)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)

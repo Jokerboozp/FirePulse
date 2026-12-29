@@ -6,8 +6,7 @@ import (
 	"iot-platform/internal/model"
 )
 
-// RuleStore keeps alarm rules and the pending duration timers of their
-// conditions.
+// RuleStore 管理告警规则及规则持续时长条件的待触发计时记录。
 type RuleStore interface {
 	CreateRule(context.Context, model.AlarmRule) error
 	SaveRule(context.Context, model.AlarmRule) error

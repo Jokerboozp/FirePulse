@@ -13,7 +13,7 @@ import (
 	"iot-platform/internal/model"
 )
 
-// --- On-Demand Playback, Connection Test, Snapshots & ZLM Hooks ---
+// --- 按需播放、连通性测试、抓拍与 ZLMediaKit 回调 ---
 
 func streamKey(cam Camera, profile string) (app, stream string) {
 	if cam.AccessType == AccessTypeGB28181 {
@@ -156,7 +156,7 @@ func (s *Service) issuePlaySession(tenantID, userID string, cam Camera, profile,
 	}, nil
 }
 
-// StartPlaySession prepares an on-demand stream and signs a 60s PlayToken.
+// StartPlaySession 按需拉起媒体流并签发 60 秒有效的播放令牌。
 func (s *Service) StartPlaySession(ctx context.Context, tenantID, userID, cameraID, profile string) (PlaySession, error) {
 	cam, err := s.getEnabledCamera(ctx, tenantID, cameraID)
 	if err != nil {
@@ -191,7 +191,7 @@ func (s *Service) waitStreamAlive(ctx context.Context, app, stream string, attem
 	return false, nil
 }
 
-// TestCamera verifies camera reachability and updates its status.
+// TestCamera 检测摄像头连通性并更新其在线状态。
 func (s *Service) TestCamera(ctx context.Context, tenantID, cameraID string) (Camera, error) {
 	cam, err := s.store.GetCamera(ctx, tenantID, cameraID)
 	if err != nil {
@@ -218,7 +218,7 @@ func (s *Service) TestCamera(ctx context.Context, tenantID, cameraID string) (Ca
 	return s.GetCamera(ctx, tenantID, cam.ID)
 }
 
-// CaptureSnapshot pulls a JPEG frame from the camera via ZLM getSnap.
+// CaptureSnapshot 通过 ZLMediaKit getSnap 接口抓拍单帧 JPEG 图像。
 func (s *Service) CaptureSnapshot(ctx context.Context, tenantID, cameraID string) ([]byte, Camera, error) {
 	cam, err := s.getEnabledCamera(ctx, tenantID, cameraID)
 	if err != nil {
@@ -238,8 +238,8 @@ func (s *Service) CaptureSnapshot(ctx context.Context, tenantID, cameraID string
 	return snap, s.decorateCamera(cam), nil
 }
 
-// HandleZLMStreamNoneReader stops idle GB28181 dialogs or pull proxies when no viewer remains.
-// Returns false when an alarm clip recording is still active on this stream.
+// HandleZLMStreamNoneReader 在无观看者时关闭空闲的 GB/T 28181 会话或拉流代理。
+// 若该流仍有活跃的告警录像任务，则返回 false 保持拉流不断开。
 func (s *Service) HandleZLMStreamNoneReader(ctx context.Context, app, stream string) bool {
 	proxyMapKey := app + "/" + stream
 	s.mu.Lock()
@@ -268,7 +268,7 @@ func (s *Service) HandleZLMStreamNoneReader(ctx context.Context, app, stream str
 	return true
 }
 
-// HandleZLMRTPTimeout cleans up a GB28181 SIP dialog if RTP stream timed out.
+// HandleZLMRTPTimeout 在 RTP 收流超时时清理对应的 GB/T 28181 SIP 会话。
 func (s *Service) HandleZLMRTPTimeout(ctx context.Context, streamID string) {
 	s.mu.Lock()
 	delete(s.gbStreams, streamID)
@@ -278,7 +278,7 @@ func (s *Service) HandleZLMRTPTimeout(ctx context.Context, streamID string) {
 	}
 }
 
-// ControlPTZ sends a GB/T 28181 PTZ command (up/down/left/right/zoom_in/zoom_out/stop).
+// ControlPTZ 下发 GB/T 28181 PTZ 云台控制指令（up/down/left/right/zoom_in/zoom_out/stop）。
 func (s *Service) ControlPTZ(ctx context.Context, tenantID, cameraID, cmd string, speed int) error {
 	cam, err := s.getEnabledCamera(ctx, tenantID, cameraID)
 	if err != nil {
@@ -294,7 +294,7 @@ func (s *Service) ControlPTZ(ctx context.Context, tenantID, cameraID, cmd string
 	return s.gb.SendPTZ(ctx, dev.GBDeviceID, cam.GBChannelID, dev.RemoteIP, dev.RemotePort, cmd, speed)
 }
 
-// QueryRecordings lists historical recordings for a GB/T 28181 NVR channel or local ZLM MP4 clips.
+// QueryRecordings 查询 GB/T 28181 NVR 通道录像或本地 ZLMediaKit MP4 录像片段。
 func (s *Service) QueryRecordings(ctx context.Context, tenantID, cameraID string, start, end time.Time) ([]RecordingItem, error) {
 	cam, err := s.getEnabledCamera(ctx, tenantID, cameraID)
 	if err != nil {
@@ -329,8 +329,8 @@ func (s *Service) QueryRecordings(ctx context.Context, tenantID, cameraID string
 		return []RecordingItem{}, nil
 	}
 	app, stream := streamKey(cam, "main")
-	// ZLM groups MP4s by the recorder's local calendar date. List existing
-	// directories first so a sparse or very long range cannot fan out by day.
+	// ZLMediaKit 按录制端本地日历日期分目录存放 MP4。先列举已有日期目录，
+	// 避免稀疏或跨度很大的时间范围按天盲目展开查询。
 	days, err := s.zlm.GetMP4RecordFiles(ctx, app, stream, "")
 	if err != nil {
 		return nil, err
@@ -347,7 +347,7 @@ func (s *Service) QueryRecordings(ctx context.Context, tenantID, cameraID string
 			return nil, err
 		}
 		for _, name := range paths {
-			// ZLM names finalized clips YYYY-MM-DD-HH-MM-SS-<sequence>.mp4.
+			// ZLMediaKit 将已完成的录像片段命名为 YYYY-MM-DD-HH-MM-SS-<序号>.mp4。
 			const layout = "2006-01-02-15-04-05"
 			if len(name) < len(layout) || !strings.HasPrefix(name, day+"-") || !strings.HasSuffix(name, ".mp4") {
 				continue
@@ -366,7 +366,7 @@ func (s *Service) QueryRecordings(ctx context.Context, tenantID, cameraID string
 	return out, nil
 }
 
-// StartPlaybackSession starts an on-demand GB/T 28181 NVR playback stream via ZLM and signs a PlayToken.
+// StartPlaybackSession 通过 ZLMediaKit 按需拉起 GB/T 28181 NVR 历史录像回放流并签发播放令牌。
 func (s *Service) StartPlaybackSession(ctx context.Context, tenantID, userID, cameraID string, start, end time.Time) (PlaySession, error) {
 	cam, err := s.getEnabledCamera(ctx, tenantID, cameraID)
 	if err != nil {
@@ -403,8 +403,8 @@ func (s *Service) ensureZLMRecordPath(ctx context.Context) {
 	s.mp4PathSynced.Store(true)
 }
 
-// StartAlarmClipRecord starts a short (default 30s, max 60s) MP4 clip recording on ZLM for evidence retention.
-// Concurrent requests for the same stream attach their callbacks to the active recording rather than cutting it short.
+// StartAlarmClipRecord 在 ZLMediaKit 上启动一段短时（默认 30 秒，最长 60 秒）MP4 告警取证录像。
+// 同一条流的并发请求会挂载回调到当前活跃任务，而不会中途打断正在进行的录像。
 func (s *Service) StartAlarmClipRecord(ctx context.Context, tenantID, cameraID string, seconds int, maxBytes int64, onComplete func(Camera, []byte, error)) error {
 	if seconds <= 0 {
 		seconds = 30
@@ -505,7 +505,7 @@ func (s *Service) StartAlarmClipRecord(ctx context.Context, tenantID, cameraID s
 		if !hasCallbacks {
 			return
 		}
-		// Poll briefly for ZLM to finalize and rename the temporary MP4 file.
+		// 短暂轮询等待 ZLMediaKit 完成临时 MP4 文件封口与重命名。
 		var pickedPeriod, pickedFile string
 		periods := []string{time.Now().In(model.ReportZone).Format(time.DateOnly)}
 		if periods[0] != period {

@@ -9,19 +9,17 @@ import (
 	"iot-platform/internal/ratelimit"
 )
 
-// Failed logins per account (tenant and username) within loginFailureWindow;
-// reaching loginMaxFailures locks the account for loginLockout. Accounts,
-// not client addresses, are counted because browsers usually reach the API
-// through one reverse proxy address.
+// 按账户（租户与用户名）统计 loginFailureWindow 内的登录失败次数；
+// 达到 loginMaxFailures 后锁定账户 loginLockout 时长。按账户而非客户端
+// 地址计数，是因为浏览器通常通过同一个反向代理地址访问 API。
 const (
 	loginMaxFailures   = 10
 	loginFailureWindow = 15 * time.Minute
 	loginLockout       = 15 * time.Minute
 )
 
-// loginLimiter counts failed logins per account in fixed windows of
-// loginFailureWindow; reaching loginMaxFailures locks the account until the
-// window ends (at most loginLockout).
+// loginLimiter 按 loginFailureWindow 固定窗口统计每个账户的登录失败次数；
+// 达到 loginMaxFailures 后锁定账户直至窗口结束（最长 loginLockout）。
 type loginLimiter struct {
 	limiter *ratelimit.Local
 	now     func() time.Time
@@ -39,7 +37,7 @@ func newLoginLimiter(shared *ratelimit.Local) *loginLimiter {
 
 func loginKey(account string) string { return "login\x00" + account }
 
-// retryAfter reports how long the account stays locked; zero means allowed.
+// retryAfter 返回账户剩余锁定时长；为 0 表示允许登录。
 func (l *loginLimiter) retryAfter(account string) time.Duration {
 	if l == nil {
 		return 0
@@ -64,7 +62,7 @@ func (l *loginLimiter) record(account string, success bool) {
 	l.limiter.Allow(loginKey(account), math.MaxInt32, loginFailureWindow)
 }
 
-// statusRecorder remembers the status a handler wrote.
+// statusRecorder 记录 handler 写入的 HTTP 状态码。
 type statusRecorder struct {
 	http.ResponseWriter
 	status int

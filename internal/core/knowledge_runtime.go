@@ -18,8 +18,8 @@ import (
 
 type KnowledgeFactory func(ports.EmbeddingConfig) (ports.KnowledgeBase, error)
 
-// KnowledgeRuntime keeps queries on the last completed vector space while a
-// candidate is rebuilt. The document rows are also the durable indexing queue.
+// KnowledgeRuntime 在候选索引重建期间保持查询指向最近一次已完成的向量空间，
+// 同时将文档记录表本身作为持久化索引队列使用。
 type KnowledgeRuntime struct {
 	mu           sync.RWMutex
 	config       ports.EmbeddingConfig
@@ -32,7 +32,7 @@ type KnowledgeRuntime struct {
 	jobs         ports.KnowledgeDocumentJobs
 	archive      ports.Archive
 	StatusView   *KnowledgeReindexer
-	// wake shortens the idle backoff after an upload or a configuration change.
+	// wake 用于在上传或配置变更后立即打断空闲退避。
 	wake chan struct{}
 	log  interface {
 		Info(string, ...any)
@@ -79,8 +79,7 @@ func (k *KnowledgeRuntime) Configure(ctx context.Context, cfg ports.EmbeddingCon
 	return nil
 }
 
-// Wake makes the runtime check its queue now instead of after the idle
-// backoff; upload, retry and delete handlers call it.
+// Wake 触发运行时立即检查任务队列，无需等待空闲退避；上传、重试与删除接口会调用它。
 func (k *KnowledgeRuntime) Wake() {
 	if k.wake == nil {
 		return
@@ -91,9 +90,8 @@ func (k *KnowledgeRuntime) Wake() {
 	}
 }
 
-// Knowledge work is checked every 2 seconds while there is work and backs off
-// to 30 seconds when idle, so an idle platform does not query the database
-// several times every 2 seconds on every replica.
+// 有任务时每 2 秒轮询一次，空闲时退避至 30 秒，
+// 避免平台空闲期间每个副本频繁查询数据库。
 const (
 	knowledgeTickBusy = 2 * time.Second
 	knowledgeTickIdle = 30 * time.Second
@@ -104,7 +102,7 @@ func (k *KnowledgeRuntime) Run(ctx context.Context) {
 	idle := 0
 	rebuildElsewhere := false
 	for {
-		// One read per tick gives both the saved and the active configuration.
+		// 每个周期仅需一次读取即可同时获取已保存配置与当前生效配置。
 		if k.store != nil {
 			configs, err := k.store.LoadEmbeddingConfigs(ctx)
 			if err == nil && configs.HasSaved {
@@ -123,7 +121,7 @@ func (k *KnowledgeRuntime) Run(ctx context.Context) {
 			err := k.rebuild(ctx)
 			switch {
 			case errors.Is(err, errRebuildElsewhere):
-				// Another replica is rebuilding; say so once, not every retry.
+				// 另一副本正在重建索引；仅首次打印日志，避免每次重试刷屏。
 				if !rebuildElsewhere {
 					k.log.Info("knowledge index rebuild is running on another replica")
 				}
@@ -137,10 +135,10 @@ func (k *KnowledgeRuntime) Run(ctx context.Context) {
 				rebuildElsewhere = false
 			}
 		}
-		// Work through the queue each tick instead of one document per tick.
+		// 每个周期连续消费一批队列任务，而不是每轮只处理一份文档。
 		worked := false
 		for i := range knowledgeDocumentsPerTick {
-			// The first document uses the configuration this tick just read.
+			// 第一份文档直接复用本周期刚读取的配置。
 			processed, err := k.processNextDocument(ctx, i > 0)
 			if err != nil && ctx.Err() == nil {
 				k.log.Warn("knowledge document job failed", "error", err)
@@ -161,7 +159,7 @@ func (k *KnowledgeRuntime) Run(ctx context.Context) {
 		case <-ctx.Done():
 			timer.Stop()
 			return
-		case <-k.wake: // nil (never ready) for a runtime built without NewKnowledgeRuntime
+		case <-k.wake: // 若未通过 NewKnowledgeRuntime 构造则为 nil（永不就绪）
 			timer.Stop()
 			idle = 0
 		case <-timer.C:
@@ -182,8 +180,7 @@ func (k *KnowledgeRuntime) rebuild(ctx context.Context) error {
 				return err
 			}
 			if !needed {
-				// Persist the initial environment configuration even for an empty
-				// index, so later switches can recover the last working space.
+				// 即使索引为空也持久化初始环境配置，便于后续切换失败时恢复到最近可用向量空间。
 				if atomic, ok := current.(interface {
 					ActiveEmbeddingConfigPersisted() bool
 					PersistActiveEmbeddingConfig(context.Context) error
@@ -227,8 +224,7 @@ func (k *KnowledgeRuntime) rebuild(ctx context.Context) error {
 			return err
 		}
 	}
-	// Only the completed index changes here; a newer desired configuration is
-	// retained for the next rebuild. PostgreSQL already committed index+config.
+	// 此处仅切换已完成的生效索引，较新的期望配置保留给下一轮重建；PostgreSQL 已原子提交索引与配置。
 	k.mu.Lock()
 	k.active = candidate
 	k.activeConfig = cfg
@@ -247,8 +243,7 @@ func (k *KnowledgeRuntime) syncActiveConfig(ctx context.Context) error {
 	return k.applyActiveConfig(ctx, cfg)
 }
 
-// applyActiveConfig switches to cfg, the active configuration another replica
-// recorded, once its index is complete.
+// applyActiveConfig 在目标索引已构建完成时，切换到另一副本记录的生效配置 cfg。
 func (k *KnowledgeRuntime) applyActiveConfig(ctx context.Context, cfg ports.EmbeddingConfig) error {
 	k.mu.RLock()
 	same := cfg == k.activeConfig
@@ -277,13 +272,11 @@ func (k *KnowledgeRuntime) applyActiveConfig(ctx context.Context, cfg ports.Embe
 	return nil
 }
 
-// knowledgeDocumentsPerTick bounds one tick so configuration changes and
-// rebuilds are still noticed while a long queue drains.
+// knowledgeDocumentsPerTick 限制单轮消费的文档上限，确保排空长队列时仍能及时感知配置变更与重建。
 const knowledgeDocumentsPerTick = 20
 
-// processNextDocument runs one queued document job and reports whether one was
-// claimed. Document jobs on different replicas run in parallel; the shared
-// lock only keeps them out of a running index rebuild.
+// processNextDocument 认领并处理一份队列中的文档任务，返回是否成功认领。
+// 不同副本上的文档任务可并发运行，共享锁仅用于与全量索引重建互斥。
 func (k *KnowledgeRuntime) processNextDocument(ctx context.Context, sync bool) (bool, error) {
 	if k.jobs == nil || k.locks == nil {
 		return false, nil
@@ -293,7 +286,7 @@ func (k *KnowledgeRuntime) processNextDocument(ctx context.Context, sync bool) (
 		return false, err
 	}
 	defer release()
-	// Another replica may have activated a model while this worker waited.
+	// 等待锁期间可能已有其他副本激活了新模型。
 	if sync {
 		if err := k.syncActiveConfig(ctx); err != nil {
 			return false, err
@@ -317,9 +310,8 @@ func (k *KnowledgeRuntime) indexClaimedDocument(ctx context.Context, doc model.K
 		}
 		return k.repo.DeleteResource(ctx, doc.TenantID, "knowledge", doc.ID)
 	}
-	// A large document embedded on the bundled CPU service can take far longer
-	// than with a cloud API; the lease is renewed as each batch completes, so
-	// the deadline only stops a job that stopped making progress.
+	// 在内置 CPU 服务上为大文档生成向量耗时远高于云端 API；
+	// 每完成一个批次都会续期租约，因此超时仅会终止真正停滞不前的任务。
 	jobCtx, cancel := context.WithTimeout(ctx, knowledgeJobTimeout)
 	defer cancel()
 	if doc.Metadata == nil {
@@ -350,8 +342,7 @@ func (k *KnowledgeRuntime) indexClaimedDocument(ctx context.Context, doc model.K
 	attempts := metadataInt(doc.Metadata["indexAttempts"])
 	switch {
 	case indexErr != nil && transientIndexError(indexErr) && attempts < len(knowledgeRetryDelays):
-		// The vector service was unreachable or rate limited: queue the
-		// document again later instead of failing it for a passing outage.
+		// 向量服务暂不可达或触发限流：重新入队稍后重试，而非因短暂故障直接判死。
 		doc.Status = "UPLOADED"
 		doc.Metadata["indexStage"] = "retry_wait"
 		doc.Metadata["indexError"] = indexErr.Error()
@@ -378,15 +369,13 @@ func (k *KnowledgeRuntime) indexClaimedDocument(ctx context.Context, doc model.K
 	return err
 }
 
-// knowledgeJobTimeout bounds one indexing job.
+// knowledgeJobTimeout 限制单个文档索引任务的最长执行时间。
 const knowledgeJobTimeout = 2 * time.Hour
 
-// knowledgeRetryDelays spaces automatic re-indexing after transient failures;
-// the document fails for good once they are used up.
+// knowledgeRetryDelays 控制瞬态故障后的自动重试间隔；重试耗尽后文档标记为永久失败。
 var knowledgeRetryDelays = []time.Duration{time.Minute, 5 * time.Minute, 15 * time.Minute, time.Hour}
 
-// transientIndexError: an unreachable or rate-limited vector service, or a
-// job that ran out of time while the service was slow.
+// transientIndexError 判断是否为向量服务不可达、被限流，或服务过慢导致的超时等瞬态错误。
 func transientIndexError(err error) bool {
 	var content KnowledgeContentError
 	if errors.As(err, &content) {
@@ -459,7 +448,7 @@ func (k *KnowledgeRuntime) EmbeddingModel() string {
 	return ""
 }
 
-// KnowledgeEvidence formats traceable excerpts as untrusted input data.
+// KnowledgeEvidence 将可溯源的知识摘录格式化为不受信任的输入数据块。
 func KnowledgeEvidence(hits []ports.KnowledgeHit, limit int) string {
 	out := aiprompt.KnowledgeEvidenceHeader
 	used := 0
@@ -477,8 +466,8 @@ func KnowledgeEvidence(hits []ports.KnowledgeHit, limit int) string {
 	return out + aiprompt.KnowledgeEvidenceFooter
 }
 
-// AppendKnowledgeEvidence bounds the complete runtime input, not each piece
-// separately. Whole excerpts keep citation markers and UTF-8 text valid.
+// AppendKnowledgeEvidence 对完整运行时输入整体做预算控制，而非单独截断各段；
+// 保留完整摘录以确保引用标记与 UTF-8 文本有效。
 func AppendKnowledgeEvidence(prompt string, hits []ports.KnowledgeHit, maxBytes int) (string, error) {
 	encoded, _ := json.Marshal(prompt)
 	available := maxBytes - len(encoded) - 2048
@@ -500,18 +489,16 @@ func AppendKnowledgeEvidence(prompt string, hits []ports.KnowledgeHit, maxBytes 
 	return prompt + KnowledgeEvidence(hits, low), nil
 }
 
-// ErrAIInputTooLarge marks an AI input over the character or JSON budget; the
-// caller should narrow the input rather than retry.
+// ErrAIInputTooLarge 表示 AI 输入超出字符数或 JSON 体积预算，调用方应缩小输入而非盲目重试。
 var ErrAIInputTooLarge = errors.New("AI 输入超过字符或 JSON 请求预算，请缩小范围后重试")
 
-// ValidateAIInput shares the gateway's UTF-16 character limit and leaves JSON
-// wire space for request metadata. Escaped control characters count as bytes.
+// ValidateAIInput 复用网关的 UTF-16 字符数上限，并为 JSON 请求元数据预留传输空间（转义控制字符计入字节数）。
 func ValidateAIInput(prompt string, maxBytes int) error {
 	return validateAIInput(prompt, maxBytes, 20000)
 }
 
-// WithinAIInputBudget reports whether prompt fits maxBytes of JSON and
-// maxUnits UTF-16 characters, for callers that shrink their own material.
+// WithinAIInputBudget 判断 prompt 是否同时满足 JSON 字节数上限 maxBytes 与 UTF-16 字符数上限 maxUnits，
+// 供调用方自行裁剪上下文材料时使用。
 func WithinAIInputBudget(prompt string, maxBytes, maxUnits int) bool {
 	return validateAIInput(prompt, maxBytes, maxUnits) == nil
 }

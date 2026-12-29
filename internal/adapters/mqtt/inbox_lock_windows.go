@@ -9,8 +9,7 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-// lockDirectory takes an exclusive, non-blocking lock that Windows releases
-// when the process exits.
+// lockDirectory 获取独占非阻塞锁，进程退出时由 Windows 自动释放。
 func lockDirectory(path string) (*os.File, error) {
 	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {

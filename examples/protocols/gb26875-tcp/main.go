@@ -155,9 +155,8 @@ func (c gbComponent) DisplayName() string {
 	return gbComponentTypeName(c.CompType) + " " + c.Address
 }
 
-// parseGBComponents parses GB/T 26875.3 typeFlag=2 application data.
-// Supports both 1 component per frame (incremental reporting after registration)
-// and N components per frame, in either compact 9-byte or standard 46-byte format.
+// parseGBComponents 解析 GB/T 26875.3 的 typeFlag=2 应用数据。
+// 同时支持注册后的单帧单部件增量上报与单帧 N 部件批量上报，兼容 9 字节精简格式与 46 字节标准格式。
 func parseGBComponents(app []byte) []gbComponent {
 	if len(app) < 11 || app[0] != 2 {
 		return nil
@@ -244,7 +243,7 @@ func (gb26875Protocol) Ingress(buf []byte, ctx protocolsdk.Context) (protocolsdk
 	if len(buf) < 2 {
 		return protocolsdk.Frame{NeedMore: true}, nil
 	}
-	// Resync to 0x40 0x40 start marker if stream has leading noise.
+	// 若字节流开头存在噪声，则重新同步至 0x40 0x40 启动符。
 	start := -1
 	for i := 0; i+1 < len(buf); i++ {
 		if buf[i] == 0x40 && buf[i+1] == 0x40 {

@@ -74,10 +74,10 @@ function candidate() {
   return { body, fingerprint: fingerprint.value }
 }
 
-// The vector service deployed with the platform needs no API key.
+// 随平台内置部署的向量服务无需 API 密钥。
 const bundled = computed(() => config.value?.bundled || null)
 const usingBundled = computed(() => Boolean(bundled.value) && form.baseUrl.trim().replace(/\/$/, '') === bundled.value.baseUrl)
-// Reranking is deployment configuration (IOT_RERANK_URL), shown read-only.
+// 重排服务由部署环境变量（IOT_RERANK_URL）配置，此处仅只读展示。
 const rerank = computed(() => config.value?.rerank || null)
 function useBundled() {
   if (!bundled.value) return

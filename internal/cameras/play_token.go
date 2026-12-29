@@ -13,7 +13,7 @@ const (
 	playTokenTTL    = 60 * time.Second
 )
 
-// PlayTokenClaims binds a short-lived playback token to one user, tenant, camera, and stream.
+// PlayTokenClaims 将短时效播放令牌绑定到单个用户、租户、摄像头与流标识。
 type PlayTokenClaims struct {
 	TenantID string `json:"tid"`
 	UserID   string `json:"uid"`

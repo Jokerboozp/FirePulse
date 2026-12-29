@@ -31,8 +31,8 @@ func taskOwner(r *http.Request) onboarding.TaskOwner {
 	return onboarding.TaskOwner{Username: c.Username, Managed: c.TokenUse == "user", SessionVersion: c.SessionVersion}
 }
 
-// authorizeOnboardingTask resolves the live account on each worker row and
-// credential claim. No queued job inherits a stale browser authorization map.
+// authorizeOnboardingTask 在每条工作行和凭据领取时实时解析账户权限，
+// 队列任务绝不沿用过期的浏览器权限映射。
 func (s *Server) authorizeOnboardingTask(ctx context.Context, tenant string, owner onboarding.TaskOwner) (context.Context, error) {
 	denied := &onboarding.EnrollError{Status: 403, Message: "当前账号不能登记设备或设备范围已发生变化"}
 	if !owner.Managed {
@@ -75,7 +75,7 @@ func (s *Server) authorizeTemplateDraft(ctx context.Context, tenant string, owne
 	return context.WithValue(ctx, permissionsKey{}, p), nil
 }
 
-// RunOnboardingTasks is attached to the process lifetime, not an HTTP request.
+// RunOnboardingTasks 绑定进程生命周期，而非单次 HTTP 请求。
 func (s *Server) RunOnboardingTasks(ctx context.Context) { s.onboardingTasks().Run(ctx) }
 
 func (s *Server) onboardingTaskProblem(w http.ResponseWriter, r *http.Request, err error) {
@@ -281,8 +281,8 @@ type batchVerificationSummary struct {
 	Pending              int    `json:"pending"`
 }
 
-// Batch pages join persisted acceptance snapshots. They never perform a raw
-// history scan per device; a user starts/refetches evidence on the device page.
+// 批次分页仅关联已持久化的验收快照，绝不按设备扫描原始历史；
+// 需由用户在设备详情页主动发起或刷新验收证据。
 func (s *Server) enrichOnboardingRows(ctx context.Context, tenant, productID string, rows []onboarding.BatchPublicRow) (batchVerificationSummary, error) {
 	out := batchVerificationSummary{Scope: "page", Total: len(rows)}
 	product, err := s.engine.Repo.GetProduct(ctx, tenant, productID)

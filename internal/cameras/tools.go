@@ -10,7 +10,7 @@ import (
 	"iot-platform/internal/plugin"
 )
 
-// ModulePlugin returns the ModulePlugin + JobRegistrar + ToolRegistrar wrapper for plugin.Registry.
+// ModulePlugin 返回用于注册到 plugin.Registry 的 ModulePlugin、JobRegistrar 与 ToolRegistrar 适配器。
 func (s *Service) ModulePlugin() plugin.ModulePlugin {
 	return &cameraModulePlugin{svc: s}
 }

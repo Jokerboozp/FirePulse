@@ -3,32 +3,34 @@ package postgres
 import (
 	"context"
 
+	"gorm.io/gorm/clause"
+
 	"iot-platform/internal/model"
 )
 
 func (r *Repository) EnqueueObjectCleanup(ctx context.Context, bucket, key string) error {
-	_, err := r.pool.Exec(ctx, `INSERT INTO object_cleanup(bucket,object_key) VALUES($1,$2) ON CONFLICT DO NOTHING`, bucket, key)
-	return err
+	return r.db.WithContext(ctx).Clauses(clause.OnConflict{DoNothing: true}).
+		Create(&objectCleanupRow{Bucket: bucket, ObjectKey: key}).Error
 }
 
 func (r *Repository) PendingObjectCleanups(ctx context.Context, limit int) ([]model.ObjectRef, error) {
-	rows, err := r.pool.Query(ctx, `SELECT bucket, object_key FROM object_cleanup ORDER BY created_at, bucket, object_key LIMIT $1`, limit)
-	if err != nil {
+	var rows []objectCleanupRow
+	if err := r.db.WithContext(ctx).
+		Select("bucket", "object_key").
+		Order("created_at, bucket, object_key").
+		Limit(limit).
+		Find(&rows).Error; err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-	out := []model.ObjectRef{}
-	for rows.Next() {
-		var ref model.ObjectRef
-		if err = rows.Scan(&ref.Bucket, &ref.Key); err != nil {
-			return nil, err
-		}
-		out = append(out, ref)
+	out := make([]model.ObjectRef, len(rows))
+	for i, row := range rows {
+		out[i] = model.ObjectRef{Bucket: row.Bucket, Key: row.ObjectKey}
 	}
-	return out, rows.Err()
+	return out, nil
 }
 
 func (r *Repository) FinishObjectCleanup(ctx context.Context, bucket, key string) error {
-	_, err := r.pool.Exec(ctx, `DELETE FROM object_cleanup WHERE bucket=$1 AND object_key=$2`, bucket, key)
-	return err
+	return r.db.WithContext(ctx).
+		Where("bucket = ? AND object_key = ?", bucket, key).
+		Delete(&objectCleanupRow{}).Error
 }

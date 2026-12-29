@@ -2,33 +2,46 @@ package postgres
 
 import (
 	"context"
+	"database/sql"
 	_ "embed"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
+	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
-	"github.com/jackc/pgx/v5/pgxpool"
+	gormpostgres "gorm.io/driver/postgres"
+	"gorm.io/gorm"
+	"gorm.io/gorm/logger"
 
 	"iot-platform/internal/model"
 )
 
-type pgxQuerier interface {
-	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
-	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
-	Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error)
+func quoteIdent(name string) string {
+	return `"` + strings.ReplaceAll(name, `"`, `""`) + `"`
 }
 
-func queryJSONOne[T any](ctx context.Context, q pgxQuerier, sql string, args ...any) (T, error) {
+func pgErrorCode(err error) string {
+	var pgErr interface{ SQLState() string }
+	if errors.As(err, &pgErr) {
+		return pgErr.SQLState()
+	}
+	return ""
+}
+
+func isNoRows(err error) bool {
+	return errors.Is(err, sql.ErrNoRows) || errors.Is(err, gorm.ErrRecordNotFound)
+}
+
+func queryJSONOne[T any](ctx context.Context, db *gorm.DB, query string, args ...any) (T, error) {
 	var v T
 	var b []byte
-	err := q.QueryRow(ctx, sql, args...).Scan(&b)
-	if errors.Is(err, pgx.ErrNoRows) {
+	err := db.WithContext(ctx).Raw(query, args...).Row().Scan(&b)
+	if isNoRows(err) {
 		return v, model.ErrNotFound
 	}
 	if err == nil {
@@ -37,8 +50,8 @@ func queryJSONOne[T any](ctx context.Context, q pgxQuerier, sql string, args ...
 	return v, err
 }
 
-func queryJSON[T any](ctx context.Context, q pgxQuerier, capHint int, sql string, args ...any) ([]T, error) {
-	rows, err := q.Query(ctx, sql, args...)
+func queryJSON[T any](ctx context.Context, db *gorm.DB, capHint int, query string, args ...any) ([]T, error) {
+	rows, err := db.WithContext(ctx).Raw(query, args...).Rows()
 	if err != nil {
 		return nil, err
 	}
@@ -58,8 +71,8 @@ func queryJSON[T any](ctx context.Context, q pgxQuerier, capHint int, sql string
 	return out, rows.Err()
 }
 
-func scanJSONKeyed[T any](ctx context.Context, q pgxQuerier, sql string, args []any, add func(string, T)) error {
-	rows, err := q.Query(ctx, sql, args...)
+func scanJSONKeyed[T any](ctx context.Context, db *gorm.DB, query string, args []any, add func(string, T)) error {
+	rows, err := db.WithContext(ctx).Raw(query, args...).Rows()
 	if err != nil {
 		return err
 	}
@@ -79,9 +92,9 @@ func scanJSONKeyed[T any](ctx context.Context, q pgxQuerier, sql string, args []
 	return rows.Err()
 }
 
-func queryJSONMap[T any](ctx context.Context, q pgxQuerier, capHint int, sql string, args ...any) (map[string]T, error) {
+func queryJSONMap[T any](ctx context.Context, db *gorm.DB, capHint int, query string, args ...any) (map[string]T, error) {
 	out := make(map[string]T, max(0, capHint))
-	err := scanJSONKeyed(ctx, q, sql, args, func(k string, v T) { out[k] = v })
+	err := scanJSONKeyed(ctx, db, query, args, func(k string, v T) { out[k] = v })
 	if err != nil {
 		return nil, err
 	}
@@ -91,7 +104,7 @@ func queryJSONMap[T any](ctx context.Context, q pgxQuerier, capHint int, sql str
 //go:embed schema.sql
 var schema string
 
-// PoolOptions tune the PostgreSQL connection pool.
+// PoolOptions 用于配置 PostgreSQL 连接池参数。
 type PoolOptions struct {
 	MaxConns          int32
 	MaxConnLifetime   time.Duration
@@ -99,30 +112,112 @@ type PoolOptions struct {
 	ConnectTimeout    time.Duration
 }
 
-func applyPoolOptions(config *pgxpool.Config, dsn string, o PoolOptions) {
-	if o.MaxConns > 0 && !strings.Contains(dsn, "pool_max_conns") {
-		config.MaxConns = o.MaxConns
+// sanitizeDSNForStdlib 从 URL 与键值格式的 DSN 中移除仅 pgxpool 支持的查询参数（如 pool_max_conns），
+// 并在提供 ConnectTimeout 时补充 connect_timeout，使 pgx/v5/stdlib 能够正常解析该 DSN。
+func sanitizeDSNForStdlib(dsn string, o PoolOptions) (string, int) {
+	poolMax := int(o.MaxConns)
+	trimmed := strings.TrimSpace(dsn)
+	if strings.HasPrefix(trimmed, "postgres://") || strings.HasPrefix(trimmed, "postgresql://") {
+		if u, err := url.Parse(trimmed); err == nil {
+			q := u.Query()
+			if raw := q.Get("pool_max_conns"); raw != "" {
+				if n, parseErr := strconv.Atoi(raw); parseErr == nil && n > 0 {
+					poolMax = n
+				}
+				q.Del("pool_max_conns")
+			}
+			for _, k := range []string{"pool_min_conns", "pool_max_conn_lifetime", "pool_max_conn_idle_time", "pool_health_check_period"} {
+				q.Del(k)
+			}
+			if o.ConnectTimeout > 0 && q.Get("connect_timeout") == "" {
+				secs := max(1, int(o.ConnectTimeout/time.Second))
+				q.Set("connect_timeout", strconv.Itoa(secs))
+			}
+			u.RawQuery = q.Encode()
+			return u.String(), poolMax
+		}
+	}
+	if trimmed != "" && strings.Contains(trimmed, "=") {
+		dropKeys := map[string]bool{
+			"pool_max_conns":           true,
+			"pool_min_conns":           true,
+			"pool_max_conn_lifetime":   true,
+			"pool_max_conn_idle_time":  true,
+			"pool_health_check_period": true,
+		}
+		parts := strings.Fields(trimmed)
+		kept := make([]string, 0, len(parts)+1)
+		hasConnectTimeout := false
+		for _, part := range parts {
+			k, v, ok := strings.Cut(part, "=")
+			if !ok {
+				kept = append(kept, part)
+				continue
+			}
+			if k == "pool_max_conns" {
+				if n, err := strconv.Atoi(strings.Trim(v, `"'`)); err == nil && n > 0 {
+					poolMax = n
+				}
+				continue
+			}
+			if dropKeys[k] {
+				continue
+			}
+			if k == "connect_timeout" {
+				hasConnectTimeout = true
+			}
+			kept = append(kept, part)
+		}
+		if o.ConnectTimeout > 0 && !hasConnectTimeout {
+			secs := max(1, int(o.ConnectTimeout/time.Second))
+			kept = append(kept, "connect_timeout="+strconv.Itoa(secs))
+		}
+		return strings.Join(kept, " "), poolMax
+	}
+	return dsn, poolMax
+}
+
+func openGormDB(dsn string, o PoolOptions) (*gorm.DB, error) {
+	cleanDSN, maxConns := sanitizeDSNForStdlib(dsn, o)
+	db, err := gorm.Open(gormpostgres.Open(cleanDSN), &gorm.Config{
+		Logger:                                   logger.Discard,
+		SkipDefaultTransaction:                   true,
+		DisableForeignKeyConstraintWhenMigrating: true,
+	})
+	if err != nil {
+		return nil, err
+	}
+	sqlDB, err := db.DB()
+	if err != nil {
+		return nil, err
+	}
+	if maxConns > 0 {
+		sqlDB.SetMaxOpenConns(maxConns)
+		sqlDB.SetMaxIdleConns(min(maxConns, max(4, maxConns/2)))
 	}
 	if o.MaxConnLifetime > 0 {
-		config.MaxConnLifetime = o.MaxConnLifetime
+		sqlDB.SetConnMaxLifetime(o.MaxConnLifetime)
 	}
-	if o.HealthCheckPeriod > 0 {
-		config.HealthCheckPeriod = o.HealthCheckPeriod
+	idleTime := 5 * time.Minute
+	if o.MaxConnLifetime > 0 && o.MaxConnLifetime < idleTime {
+		idleTime = o.MaxConnLifetime
 	}
-	if o.ConnectTimeout > 0 {
-		config.ConnConfig.ConnectTimeout = o.ConnectTimeout
-	}
+	sqlDB.SetConnMaxIdleTime(idleTime)
+	return db, nil
 }
 
 type Repository struct {
-	pool *pgxpool.Pool
-	// marks batches raw_archive_index bookkeeping; nil writes directly.
+	db *gorm.DB
+	// marks 用于批量刷写 raw_archive_index 的状态标记；为 nil 时直接写入数据库。
 	marks *rawMarks
-	// aiSecretKey encrypts AI provider API keys stored in ai_model_config.
+	// aiSecretKey 用于加密存储在 ai_model_config 中的 AI 模型服务 API 密钥。
 	aiSecretKey []byte
 }
 
-// standardColumns encodes the stored body, properties, event and tags.
+// DB 暴露底层 GORM 句柄，供其他 PostgreSQL 适配器（事件总线、知识库、AI 运行记录）共享。
+func (r *Repository) DB() *gorm.DB { return r.db }
+
+// standardColumns 将标准消息编码为入库所需的 body、properties、event 与 tags 列。
 func (r *Repository) standardColumns(v model.StandardMessage) (body, props, event, tags []byte, err error) {
 	if props, err = json.Marshal(v.Properties); err != nil {
 		return nil, nil, nil, nil, fmt.Errorf("marshal standard message properties: %w", err)
@@ -174,14 +269,14 @@ WHERE topic=$1 AND created_at>=$2
 ORDER BY id DESC
 LIMIT $5`
 
-// RecentUIActions reads recent rule UI actions from the durable PG event bus
-// so split worker/api processes share OPEN_PAGE linkages without extra storage.
+// RecentUIActions 从持久化 PostgreSQL 事件总线读取近期规则界面联动动作，
+// 使拆分的 worker 与 API 进程无需额外存储即可共享 OPEN_PAGE 联动记录。
 func (r *Repository) RecentUIActions(ctx context.Context, tenant string, sinceMs int64, limit int) ([]model.UIActionEvent, error) {
 	if limit <= 0 {
 		limit = 20
 	}
 	since := time.UnixMilli(sinceMs)
-	rows, err := r.pool.Query(ctx, recentUIActionsSQL, model.TopicUIAction, since, tenant, sinceMs, limit)
+	rows, err := r.db.WithContext(ctx).Raw(recentUIActionsSQL, model.TopicUIAction, since, tenant, sinceMs, limit).Rows()
 	if err != nil {
 		return nil, err
 	}
@@ -206,42 +301,49 @@ func (r *Repository) RecentUIActions(ctx context.Context, tenant string, sinceMs
 }
 
 func NewWithOptions(ctx context.Context, dsn string, o PoolOptions) (*Repository, error) {
-	config, err := pgxpool.ParseConfig(dsn)
+	db, err := openGormDB(dsn, o)
 	if err != nil {
 		return nil, err
 	}
-	applyPoolOptions(config, dsn, o)
-	pool, err := pgxpool.NewWithConfig(ctx, config)
-	if err != nil {
+	if err = waitForPostgres(ctx, db); err != nil {
+		closeGormDB(db)
 		return nil, err
 	}
-	if err = waitForPostgres(ctx, pool); err != nil {
-		pool.Close()
-		return nil, err
-	}
-	r := &Repository{pool: pool}
+	r := &Repository{db: db}
 	if err = r.Migrate(ctx); err != nil {
-		pool.Close()
+		closeGormDB(db)
 		return nil, err
 	}
 	r.marks = newRawMarks(r)
 	return r, nil
 }
 
-// Compose restarts can start the API before Postgres accepts connections.
-// Only retry startup connectivity, never credentials or migration failures.
-func waitForPostgres(ctx context.Context, pool *pgxpool.Pool) error {
+func closeGormDB(db *gorm.DB) {
+	if db == nil {
+		return
+	}
+	if sqlDB, err := db.DB(); err == nil && sqlDB != nil {
+		_ = sqlDB.Close()
+	}
+}
+
+// Compose 重启时 API 进程可能早于 PostgreSQL 就绪；
+// 仅重试启动期连通性错误，绝不重试凭据错误或迁移失败。
+func waitForPostgres(ctx context.Context, db *gorm.DB) error {
+	sqlDB, err := db.DB()
+	if err != nil {
+		return err
+	}
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	for {
-		err := pool.Ping(ctx)
+		err := sqlDB.PingContext(ctx)
 		if err == nil {
 			return nil
 		}
-		var pgErr *pgconn.PgError
-		var netErr net.Error // includes DNS while the Compose service is starting
-		if errors.As(err, &pgErr) {
-			if pgErr.Code != "57P03" {
+		var netErr net.Error // 包含 Compose 服务启动阶段的 DNS 解析错误
+		if code := pgErrorCode(err); code != "" {
+			if code != "57P03" {
 				return err
 			}
 		} else if !errors.As(err, &netErr) {

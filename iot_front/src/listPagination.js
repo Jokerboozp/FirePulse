@@ -1,9 +1,8 @@
 import { computed, watch } from 'vue'
 
-// Association selectors need the complete catalog, independently of table pages.
-// The first page gives the total; the remaining pages load a few at a time and
-// keep their order. At most MAX_CATALOG_PAGES pages are read; a larger
-// catalog returns truncated: true so the caller can say the list is partial.
+// 关联选择器需要完整目录，独立于表格分页。
+// 首页返回总条数，其余页分批并发拉取并保持顺序；最多读取 MAX_CATALOG_PAGES 页，
+// 超出时返回 truncated: true，以便调用方提示当前列表仅为部分数据。
 const CATALOG_PAGE_SIZE = 100
 const MAX_CATALOG_PAGES = 50
 const CATALOG_CONCURRENCY = 4
@@ -35,7 +34,7 @@ export async function loadAllPages(request, path, options = {}) {
     for (const batch of batches) items.push(...batch)
     return { ...first, items, total: items.length, truncated: total > items.length }
   }
-  // Without a total, read page after page until a short page.
+  // 未返回总条数时逐页拉取，直到出现不足一页的末页。
   let batch = first.items || []
   for (let page = 2; batch.length === CATALOG_PAGE_SIZE && page <= MAX_CATALOG_PAGES; page += 1) {
     batch = (await fetchPage(page)).items || []

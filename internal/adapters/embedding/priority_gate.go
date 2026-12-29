@@ -5,10 +5,9 @@ import (
 	"sync"
 )
 
-// priorityGate isolates online retrieval queries (EmbedQuery) from background
-// document indexing batches (EmbedDocument) on CPU-bound local embedding
-// services. Online queries get immediate priority while background indexing
-// yields whenever a query is waiting and is capped at 1 concurrent batch.
+// priorityGate 在 CPU 受限的本地 Embedding 服务上隔离在线检索查询（EmbedQuery）
+// 与后台文档入库批次（EmbedDocument）。在线查询优先获取槽位；后台入库在有查询等待时
+// 主动让行，且并发批次上限为 1。
 type priorityGate struct {
 	mu             sync.Mutex
 	cond           *sync.Cond
@@ -64,9 +63,8 @@ func (g *priorityGate) acquire(ctx context.Context, isQuery bool) (func(), error
 				}, nil
 			}
 		} else {
-			// Background indexing yields whenever an online query is waiting
-			// and allows at most 1 document batch in flight at a time so at
-			// least 1 parallel slot remains immediately free for queries.
+			// 后台入库在有在线查询等待时让行，且最多仅允许 1 个文档批次在途，
+			// 确保至少预留 1 个并发槽位供在线查询立即使用。
 			if g.waitingQueries == 0 && g.activeDocs < 1 && g.activeQueries+g.activeDocs < g.maxTotal {
 				g.activeDocs++
 				g.mu.Unlock()

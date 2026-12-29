@@ -1,6 +1,6 @@
 package protocolruntime
 
-// Sessions returns a tenant-scoped snapshot without exposing protocol state.
+// Sessions 返回租户作用域内的会话快照，且不暴露内部协议状态。
 func (r *Listeners) Sessions(tenant, profile string) []map[string]any {
 	r.mu.Lock()
 	h := r.hosts[listenerKey(tenant, profile)]

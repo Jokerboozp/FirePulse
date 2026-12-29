@@ -10,10 +10,9 @@ import (
 	"iot-platform/internal/model"
 )
 
-// RuleFieldDescription is deliberately kept outside the executable JSON.
-// JSON has no standard comment syntax, so the UI receives these annotations as
-// a separate, human-readable contract instead of storing _comment keys that
-// the runtime might accidentally treat as rule data.
+// RuleFieldDescription 刻意独立于可执行 JSON 之外。
+// 由于 JSON 没有标准注释语法，前端以独立的可读契约接收字段说明，
+// 避免在规则 JSON 中写入可能被运行时误当成规则数据的 _comment 键。
 type RuleFieldDescription struct {
 	Field   string `json:"field"`
 	Meaning string `json:"meaning"`
@@ -63,9 +62,8 @@ func ruleJSON(rule model.AlarmRule) map[string]any {
 	return value
 }
 
-// RenderGengine creates the alternative expression from the JSON condition
-// list. The JSON condition form stays authoritative for an AI draft; callers
-// must explicitly copy this expression into AlarmRule.Expression to enable it.
+// RenderGengine 根据 JSON 条件列表生成可选的替代 Gengine 表达式。
+// 对于 AI 草稿仍以 JSON 条件形式为准；调用方必须显式复制到 AlarmRule.Expression 才会启用。
 func RenderGengine(rule model.AlarmRule) string {
 	if expression := strings.TrimSpace(rule.Expression); expression != "" {
 		return expression

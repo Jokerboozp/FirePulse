@@ -11,6 +11,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/gin-gonic/gin"
+
 	aiadapter "iot-platform/internal/adapters/ai"
 	"iot-platform/internal/aiworkflow"
 	"iot-platform/internal/auth"
@@ -32,19 +34,23 @@ type ctxKey string
 
 const claimsKey ctxKey = "claims"
 
+func init() {
+	gin.SetMode(gin.ReleaseMode)
+}
+
 type Server struct {
 	AIPlugins *aiadapter.ProviderRegistry
-	// ai runs the business AI workflows for this server's requests.
+	// ai 负责执行当前服务端请求触发的业务 AI 工作流。
 	ai         *aiworkflow.Service
 	dashboards dashboardCache
 	cfg        config.Config
 	engine     *core.Engine
 	auth       *auth.Manager
-	// mcpAuth signs and verifies workflow MCP credentials with their own key.
+	// mcpAuth 使用独立密钥签发并校验工作流 MCP 凭据。
 	mcpAuth            *auth.Manager
 	metrics            *metrics.Registry
 	log                *slog.Logger
-	router             *routerEngine
+	router             *gin.Engine
 	routeMeta          map[string]routeMetadata
 	aiProviderRuntime  ports.AIProviderRuntime
 	embeddingRuntime   ports.EmbeddingRuntime
@@ -86,8 +92,11 @@ func NewWithPlugins(cfg config.Config, engine *core.Engine, m *metrics.Registry,
 	if _, ok := engine.Repo.(*devicescope.Repository); !ok && log != nil {
 		log.Warn("engine repository is not device-scoped; requests are not limited to granted devices")
 	}
-	router := newRouter()
+	router := gin.New()
 	router.HandleMethodNotAllowed = true
+	router.RedirectTrailingSlash = false
+	router.RedirectFixedPath = false
+	_ = router.SetTrustedProxies(nil)
 	s := &Server{
 		cfg:            cfg,
 		engine:         engine,
@@ -131,8 +140,8 @@ func newOnboardingService(cfg config.Config, engine *core.Engine) *onboarding.Se
 
 func (s *Server) Handler() http.Handler { return s.router }
 
-// mcpIssuer verifies workflow MCP credentials with the issuer the engine
-// signs them with, or with one built from the same key when none is installed.
+// mcpIssuer 使用引擎签发工作流 MCP 凭据所用的签发器进行校验；
+// 若引擎未配置，则使用相同密钥构造一个签发器。
 func mcpIssuer(cfg config.Config, engine *core.Engine) *auth.Manager {
 	if issuer := engine.MCPTokens; issuer != nil {
 		return issuer
@@ -140,8 +149,8 @@ func mcpIssuer(cfg config.Config, engine *core.Engine) *auth.Manager {
 	return auth.New(auth.MCPSecret(cfg.JWTSecret, cfg.MCPJWTSecret))
 }
 
-// Onboarding is the device registration and ingress service; the process also
-// uses it to check standard MQTT reports, so both share one rate budget.
+// Onboarding 返回设备注册与接入服务；进程同时用它校验标准 MQTT 上报，
+// 从而共享同一套速率配额。
 func (s *Server) Onboarding() *onboarding.Service { return s.onboarding }
 
 func (s *Server) SetKnowledgeJobs(jobs ports.KnowledgeDocumentJobs) { s.knowledgeJobs = jobs }
@@ -160,7 +169,7 @@ func (s *Server) SetAIWorkflowProvider(runtime ports.AIWorkflowProviderRuntime) 
 	s.aiWorkflowProvider = runtime
 }
 
-// SetAIManifestStore sets the desired AI Agent manifest store.
+// SetAIManifestStore 设置 AI 智能体清单存储。
 func (s *Server) SetAIManifestStore(manifests ports.AIWorkflowManifestStore) {
 	s.aiManifestStore = manifests
 }
@@ -186,7 +195,7 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 	if in.Username != s.cfg.AdminUser {
 		recorder := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
 		s.loginManaged(recorder, r, in.Username, in.Password, in.TenantID)
-		// Only a wrong password counts; an unavailable user store does not.
+		// 仅密码错误计入失败次数；用户存储不可用时不计入。
 		if recorder.status == http.StatusOK || recorder.status == http.StatusUnauthorized {
 			s.logins.record(account, recorder.status == http.StatusOK)
 		}
@@ -211,15 +220,15 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 	write(w, 200, map[string]any{"accessToken": token, "expiresIn": 28800, "tenantId": in.TenantID, "role": "admin", "permissions": []string{"*"}, "platformVersion": version.Version})
 }
 
-// adminSessionVersion derives the built-in administrator's session version
-// from its password: changing IOT_ADMIN_PASSWORD invalidates earlier tokens.
+// adminSessionVersion 根据内置管理员密码派生会话版本：
+// 修改 IOT_ADMIN_PASSWORD 后此前签发的令牌会自动失效。
 func (s *Server) adminSessionVersion() int64 {
 	sum := sha256.Sum256([]byte("admin-session:" + s.cfg.AdminPassword))
 	return int64(binary.BigEndian.Uint64(sum[:8]) >> 1)
 }
 
-// readinessTimeout bounds each dependency check; checks run concurrently so
-// one slow dependency cannot make the others look unavailable.
+// readinessTimeout 限制每项依赖检查的超时时间；各项检查并发执行，
+// 避免单个慢依赖拖累其他依赖被误判为不可用。
 const readinessTimeout = 3 * time.Second
 
 func (s *Server) ready(w http.ResponseWriter, r *http.Request) {

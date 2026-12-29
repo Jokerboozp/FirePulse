@@ -18,7 +18,7 @@ func (unconfiguredDeepSeek) ProviderInfo() ports.AIPluginInfo {
 	return ports.AIPluginInfo{ID: "deepseek", Name: "DeepSeek（待配置密钥）", RequiresAPIKey: true, Enabled: false}
 }
 
-// NoopAI backs the "disabled" provider with a safe fallback response.
+// NoopAI 为“未启用”提供方返回安全的兜底响应。
 type NoopAI struct{}
 
 func (NoopAI) Chat(context.Context, string, string) (string, error) {

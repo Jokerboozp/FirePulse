@@ -28,7 +28,7 @@ func TestHealthInspectionGatewayCascadeAndCriticalElevation(t *testing.T) {
 	_ = repo.SaveProduct(ctx, model.Product{ID: "p-gw", TenantID: "t1", Name: "消防网关", Category: "gateway"})
 	_ = repo.SaveProduct(ctx, model.Product{ID: "p-water", TenantID: "t1", Name: "水系统监测", Category: "water_pressure"})
 
-	// Offline gateway with 3 offline children (1 of which has an active alarm).
+	// 离线网关下挂 3 台离线子设备（其中 1 台存在活动告警）。
 	_ = repo.SaveManagedDevice(ctx, model.ManagedDevice{ID: "gw-1", TenantID: "t1", ProductID: "p-gw", Name: "1号楼网关", DeviceRole: "GATEWAY", Status: "ENABLED", AccessKey: "ak-gw-1"})
 	_ = repo.UpsertDeviceState(ctx, model.DeviceState{TenantID: "t1", ProductID: "p-gw", DeviceID: "gw-1", BusinessStatus: "OFFLINE", LastSeenAt: now - 3600_000})
 
@@ -42,7 +42,7 @@ func TestHealthInspectionGatewayCascadeAndCriticalElevation(t *testing.T) {
 		FirstTriggeredAt: now, LastTriggeredAt: now,
 	})
 
-	// Online device with low pressure_mpa + low water_level (>=2 HIGH findings -> CRITICAL).
+	// 在线设备同时触发低水压与低液位（>=2 项 HIGH 发现 → 升级为 CRITICAL）。
 	_ = repo.SaveManagedDevice(ctx, model.ManagedDevice{ID: "water-crit", TenantID: "t1", ProductID: "p-water", Name: "消防水箱水压表", DeviceRole: "DIRECT", Status: "ENABLED", AccessKey: "ak-water-crit"})
 	_ = repo.UpsertDeviceState(ctx, model.DeviceState{TenantID: "t1", ProductID: "p-water", DeviceID: "water-crit", BusinessStatus: "ONLINE", LastSeenAt: now})
 	_ = repo.SaveStandardMessage(ctx, model.StandardMessage{
@@ -51,7 +51,7 @@ func TestHealthInspectionGatewayCascadeAndCriticalElevation(t *testing.T) {
 		Properties: map[string]any{"pressure_mpa": 0.08, "water_level": 0.65},
 	})
 
-	// Online device with an active CRITICAL alarm -> CRITICAL.
+	// 在线设备存在 CRITICAL 活动告警 → 标记为 CRITICAL。
 	_ = repo.SaveManagedDevice(ctx, model.ManagedDevice{ID: "alarm-crit", TenantID: "t1", ProductID: "p-water", Name: "严重告警设备", DeviceRole: "DIRECT", Status: "ENABLED", AccessKey: "ak-alarm-crit"})
 	_ = repo.UpsertDeviceState(ctx, model.DeviceState{TenantID: "t1", ProductID: "p-water", DeviceID: "alarm-crit", BusinessStatus: "ALARM", LastSeenAt: now})
 	_, _, _ = repo.UpsertAlarm(ctx, model.Alarm{
@@ -113,12 +113,12 @@ func TestHealthInspectionPDFPaginationAndBadgeColor(t *testing.T) {
 	if !bytes.HasPrefix(pdfBytes, []byte("%PDF-1.4")) {
 		t.Fatalf("invalid PDF header")
 	}
-	// Long AIAdvice must paginate onto at least 2 overview pages plus the detail page (>=3 pages total).
+	// 较长的 AIAdvice 应至少分页到 2 页总览加明细页（总计 >=3 页）。
 	pageCount := bytes.Count(pdfBytes, []byte("/Type /Page "))
 	if pageCount < 3 {
 		t.Fatalf("expected >=3 pages for long AIAdvice + detail table, got %d", pageCount)
 	}
-	// Severity badge must use dark red foreground (0.710 0.200 0.180 rg), not light tint (1.000 0.940 0.940 rg).
+	// 严重度徽章文字必须使用深红前景色（0.710 0.200 0.180 rg），而非浅底色（1.000 0.940 0.940 rg）。
 	if bytes.Contains(pdfBytes, []byte("1.000 0.940 0.940 rg\nBT")) {
 		t.Fatalf("severity badge still draws text with light tint color")
 	}
@@ -156,9 +156,9 @@ func TestScopedInspectionPurityComponentPointsAndRepeatedFindingDiff(t *testing.
 		},
 	})
 
-	// Scoped run for ["sensor_stuck"] on building b1 must:
-	// 1. Include child-comp via its component-only site point,
-	// 2. Skip baseline offline/alarm findings and gateway cascade (so child-comp is INFO with no sensor_stuck issues).
+	// 对建筑 b1 定向运行 ["sensor_stuck"] 必须满足：
+	// 1. 通过仅绑定部件的点位纳入 child-comp；
+	// 2. 跳过基线离线/告警项与网关级联逻辑（因此无死值问题的 child-comp 应为 INFO）。
 	scoped, err := e.scanHealth(ctx, plugin.InspectionRequest{TenantID: "t1", SiteID: "u1", BuildingID: "b1", Checkers: []string{"sensor_stuck"}, Now: now}, nil)
 	if err != nil {
 		t.Fatalf("scoped scanHealth failed: %v", err)
@@ -170,7 +170,7 @@ func TestScopedInspectionPurityComponentPointsAndRepeatedFindingDiff(t *testing.
 		t.Fatalf("scoped sensor_stuck scan leaked baseline offline/alarm severity: %+v", scoped.Items[0])
 	}
 
-	// Normalized repeated-finding diff: battery reading changed from 18.5% -> 15.2%, still matched as repeated.
+	// 归一化复发比对：电量从 18.5% 变为 15.2% 时仍应判定为复发隐患。
 	_, _ = repo.CreateHealthInspectionJob(ctx, model.HealthInspectionJob{
 		ID: "prev-job", TenantID: "t1", Status: "succeeded", StartedAt: now - 3600_000, UpdatedAt: now - 3600_000,
 		Report: model.DeviceHealthReport{
@@ -231,7 +231,7 @@ func TestHealthInspectionSkipsDisabledAndMarksMaintenanceDevices(t *testing.T) {
 		t.Fatalf("maintenance device must not be flagged as attention defect: item=%+v counts=%+v", report.Items[0], report.Counts)
 	}
 
-	// Verify >512KB photo is downscaled into <=512KB JPEG instead of dropped.
+	// 验证超过 512KB 的图片会被缩放为 <=512KB 的 JPEG，而不是直接丢弃。
 	img := image.NewRGBA(image.Rect(0, 0, 1000, 800))
 	_, _ = rand.Read(img.Pix)
 	for i := 3; i < len(img.Pix); i += 4 {

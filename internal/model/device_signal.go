@@ -1,22 +1,18 @@
 package model
 
-// Device health signal types, computed from reported data without a model.
+// 设备健康信号类型常量，基于上报数据直接通过确定性规则计算，无需大模型。
 const (
-	// SignalStuckValue: a numeric property did not change across the window.
+	// SignalStuckValue：数值属性在统计窗口内无变化（死值）。
 	SignalStuckValue = "STUCK_VALUE"
-	// SignalReportDrift: the average report interval is far from the
-	// configured reporting interval.
+	// SignalReportDrift：平均上报间隔与配置的上报周期偏差过大。
 	SignalReportDrift = "REPORT_DRIFT"
-	// SignalOutOfRange: a share of values lies outside the thing model's
-	// valid range.
+	// SignalOutOfRange：一定比例的上报值超出物模型有效范围。
 	SignalOutOfRange = "OUT_OF_RANGE"
-	// SignalPeerOutlier: a property's average differs strongly from the other
-	// devices of the same template.
+	// SignalPeerOutlier：某属性均值与同模板其他设备显著偏离。
 	SignalPeerOutlier = "PEER_OUTLIER"
 )
 
-// DeviceSignal is one health signal of a device. Property is empty for
-// device-level signals such as report drift. Strength is 0..1.
+// DeviceSignal 表示设备的单条健康信号。设备级信号（如上报漂移）的 Property 为空，Strength 取值范围为 0..1。
 type DeviceSignal struct {
 	TenantID    string         `json:"tenantId"`
 	DeviceID    string         `json:"deviceId"`
@@ -30,16 +26,14 @@ type DeviceSignal struct {
 	UpdatedAt   int64          `json:"updatedAt"`
 }
 
-// PropertyRange is a thing-model valid range used when counting
-// out-of-range values; a nil bound is open.
+// PropertyRange 为物模型有效值范围，用于统计越界值；边界为 nil 表示无限制。
 type PropertyRange struct {
 	ProductID string
 	Property  string
 	Min, Max  *float64
 }
 
-// DevicePropertyStat summarises one numeric property of one device over a
-// window.
+// DevicePropertyStat 汇总单个设备某数值属性在统计窗口内的指标。
 type DevicePropertyStat struct {
 	DeviceID   string  `json:"deviceId"`
 	ProductID  string  `json:"productId"`
@@ -52,7 +46,7 @@ type DevicePropertyStat struct {
 	OutOfRange int64   `json:"outOfRange"`
 }
 
-// DeviceReportStat counts one device's reports over a window.
+// DeviceReportStat 统计单个设备在窗口内的上报次数与起止时间。
 type DeviceReportStat struct {
 	DeviceID  string `json:"deviceId"`
 	ProductID string `json:"productId"`

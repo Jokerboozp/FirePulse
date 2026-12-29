@@ -139,34 +139,34 @@ func TestCamerasAlarmLinkageSnapshotAndTenantIsolation(t *testing.T) {
 		"bindings": []map[string]any{{"targetType": "device", "targetId": "dev-smoke-1", "priority": 10, "autoPopup": true}},
 	}, http.StatusOK)
 
-	// Cross-tenant isolation
+	// 跨租户隔离
 	a.request(t, http.MethodGet, "/api/v1/cameras/"+camID, tokB, nil, http.StatusNotFound)
 
-	// Alarm linkage returns the bound camera
+	// 告警联动返回已绑定的摄像头
 	linked := a.request(t, http.MethodGet, "/api/v1/alarms/alm-cam-1/cameras", tokA, nil, http.StatusOK)
 	items, _ := linked["items"].([]any)
 	if len(items) != 1 {
 		t.Fatalf("expected 1 linked camera, got %+v", linked)
 	}
 
-	// Malformed options must not start a default recording or playback session.
+	// 参数格式错误时不得启动默认录像或播放会话。
 	a.request(t, http.MethodPost, "/api/v1/alarms/alm-cam-1/cameras/"+camID+"/record-clip", tokA, map[string]any{"seconds": "bad"}, http.StatusBadRequest)
 	a.request(t, http.MethodPost, "/api/v1/cameras/"+camID+"/play-session", tokA, map[string]any{"profile": 1}, http.StatusBadRequest)
 
-	// Play session issues signed token and URLs
+	// 播放会话签发签名令牌与播放 URL
 	session := a.request(t, http.MethodPost, "/api/v1/cameras/"+camID+"/play-session", tokA, map[string]any{"alarmId": "alm-cam-1"}, http.StatusOK)
 	if session["token"] == "" || session["webrtcUrl"] == "" || session["flvUrl"] == "" {
 		t.Fatalf("incomplete play session: %+v", session)
 	}
 
-	// Snapshot saves directly as an alarm attachment
+	// 抓拍直接保存为告警附件
 	updated := a.request(t, http.MethodPost, "/api/v1/alarms/alm-cam-1/cameras/"+camID+"/snapshot", tokA, nil, http.StatusOK)
 	atts, _ := updated["attachments"].([]any)
 	if len(atts) != 1 {
 		t.Fatalf("expected 1 snapshot attachment, got %+v", updated)
 	}
 
-	// Closed alarm rejects snapshot attachment with 422
+	// 已关闭告警拒绝抓拍附件并返回 422
 	closedAlarm := alarm
 	closedAlarm.ID = "alm-cam-closed"
 	closedAlarm.RuleID = "rule-cam-closed"
@@ -176,8 +176,8 @@ func TestCamerasAlarmLinkageSnapshotAndTenantIsolation(t *testing.T) {
 	}
 	a.request(t, http.MethodPost, "/api/v1/alarms/alm-cam-closed/cameras/"+camID+"/snapshot", tokA, nil, http.StatusUnprocessableEntity)
 
-	// Managed user with narrowed devicescope: blocked on out-of-scope camera and mutations,
-	// allowed on in-scope alarm linked camera.
+	// 设备范围受限的托管用户：禁止访问范围外摄像头及执行写操作，
+	// 但允许访问范围内告警所联动的摄像头。
 	_ = repo.SaveManagedDevice(context.Background(), model.ManagedDevice{TenantID: "tenant_a", ID: "dev-smoke-1", AccessKey: "dev-smoke-1", ProductID: "p"})
 	_ = repo.SaveManagedDevice(context.Background(), model.ManagedDevice{TenantID: "tenant_a", ID: "dev-other-2", AccessKey: "dev-other-2", ProductID: "p"})
 	otherCam := a.request(t, http.MethodPost, "/api/v1/cameras", tokA, map[string]any{
@@ -196,16 +196,16 @@ func TestCamerasAlarmLinkageSnapshotAndTenantIsolation(t *testing.T) {
 	}, http.StatusOK)
 	scopedTok := a.login(t, "scoped-op", "scoped-op-password", "tenant_a")
 
-	// Out-of-scope camera hidden (404), mutation forbidden (403)
+	// 范围外摄像头隐藏（404），写操作拒绝（403）
 	a.request(t, http.MethodGet, "/api/v1/cameras/"+otherCam, scopedTok, nil, http.StatusNotFound)
 	a.request(t, http.MethodPost, "/api/v1/cameras", scopedTok, map[string]any{
 		"name": "越权新增", "accessType": cameras.AccessTypeRTSP, "streamUrl": "rtsp://192.168.1.90:554/s",
 	}, http.StatusForbidden)
-	// In-scope camera visible & playable via alarm linkage
+	// 范围内摄像头通过告警联动可见且可播放
 	a.request(t, http.MethodGet, "/api/v1/alarms/alm-cam-1/cameras", scopedTok, nil, http.StatusOK)
 	a.request(t, http.MethodPost, "/api/v1/cameras/"+camID+"/play-session", scopedTok, map[string]any{"alarmId": "alm-cam-1"}, http.StatusOK)
 
-	// ZLM webhook rejects wrong secret and accepts valid secret
+	// ZLM Webhook 拒绝错误密钥并放行合法密钥
 	a.request(t, http.MethodPost, "/internal/zlm/hooks/on_stream_none_reader?secret=wrong", "", map[string]any{"app": "live", "stream": "x"}, http.StatusUnauthorized)
 	a.request(t, http.MethodPost, "/internal/zlm/hooks/on_stream_none_reader?secret=zlm-test-secret", "", map[string]any{"app": "live", "stream": "x"}, http.StatusOK)
 }

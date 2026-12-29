@@ -8,14 +8,13 @@ import (
 	"strings"
 )
 
-// NotifyConfig configures fire alarm notifications.
+// NotifyConfig 配置消防告警通知。
 type NotifyConfig struct {
 	Enabled bool
-	// AllowedCIDRs lists private networks notifications may reach, such as
-	// an internal SMTP relay or IM gateway; public addresses are always
-	// allowed.
+	// AllowedCIDRs 列出通知允许访问的内网网段（如内部 SMTP 中继或即时通讯网关）；
+	// 公网地址始终允许访问。
 	AllowedCIDRs []*net.IPNet
-	// WebURL is the console address put into alarm links.
+	// WebURL 是写入告警链接中的控制台访问地址。
 	WebURL  string
 	loadErr error
 }

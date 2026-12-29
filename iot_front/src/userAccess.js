@@ -1,4 +1,4 @@
-// Keep the editable contract separate from server-owned identity/session fields.
+// 将可编辑字段与服务端管理的身份/会话字段隔离。
 export function userAccessPayload(value = {}) {
   return {
     username: value.username || '',

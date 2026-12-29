@@ -2,6 +2,7 @@ package knowledge
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"sort"
@@ -9,8 +10,9 @@ import (
 	"time"
 	"unicode"
 
-	"github.com/jackc/pgx/v5"
+	"gorm.io/gorm"
 
+	"iot-platform/internal/adapters/postgres"
 	"iot-platform/internal/ports"
 )
 
@@ -44,13 +46,13 @@ func (p *Postgres) SearchKnowledge(ctx context.Context, input ports.KnowledgeSea
 	if version == "" {
 		return []ports.KnowledgeHit{}, nil
 	}
-	// Scope conditions are identical for the empty check, semantic and lexical
-	// retrieval. An empty authorized index does not need an embedding API call.
+	// 空集预检、语义检索与词法检索共用完全一致的范围过滤条件；
+	// 若授权范围内无分片则直接返回，无需调用 Embedding API。
 	versionLiteral := "'" + strings.ReplaceAll(version, "'", "''") + "'"
 	where := fmt.Sprintf(`version_id=%s AND tenant_id=$1 AND ($2='' OR workflow_id=$2) AND (cardinality($3::text[])=0 OR lower(product_id)=ANY($3::text[])) AND (cardinality($4::text[])=0 OR lower(category)=ANY($4::text[])) AND tags @> $5::text[] AND EXISTS(SELECT 1 FROM ai_knowledge_doc d WHERE d.id=ai_knowledge_chunk.document_id AND d.tenant_id=ai_knowledge_chunk.tenant_id AND d.workflow_id=ai_knowledge_chunk.workflow_id AND d.status<>'DELETING')`, versionLiteral)
-	args := []any{input.TenantID, input.WorkflowID, normalizedValues(input.ProductIDs), normalizedValues(input.Categories), normalizedValues(input.Tags)}
+	args := []any{input.TenantID, input.WorkflowID, postgres.TextArray(normalizedValues(input.ProductIDs)), postgres.TextArray(normalizedValues(input.Categories)), postgres.TextArray(normalizedValues(input.Tags))}
 	var searchable bool
-	if err = p.pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM ai_knowledge_chunk WHERE `+where+`)`, args...).Scan(&searchable); err != nil {
+	if err = p.db.WithContext(ctx).Raw(`SELECT EXISTS(SELECT 1 FROM ai_knowledge_chunk WHERE `+where+`)`, args...).Row().Scan(&searchable); err != nil {
 		return nil, err
 	}
 	if !searchable {
@@ -63,8 +65,8 @@ func (p *Postgres) SearchKnowledge(ctx context.Context, input ports.KnowledgeSea
 	poolLimit := rerankPool(limit)
 	useBigm := p.hasPGExtension(ctx, "pg_bigm")
 
-	// A slow or failing vector service must not stall or fail every AI run;
-	// retrieval then continues on pg_bigm full-text search alone.
+	// 向量服务慢或不可用时不得阻塞或导致整次 AI 运行失败，
+	// 此时自动降级为仅使用 pg_bigm 全文关键词检索。
 	if p.embedder == nil {
 		return p.keywordSearch(ctx, input.Question, where, args, poolLimit, limit, input.MinScore, useBigm)
 	}
@@ -88,26 +90,23 @@ func (p *Postgres) SearchKnowledge(ctx context.Context, input ports.KnowledgeSea
 	for _, term := range terms {
 		args = append(args, term)
 	}
-	tx, err := p.pool.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
+	var hits []ports.KnowledgeHit
+	err = p.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := tx.Exec(`SET LOCAL hnsw.iterative_scan='strict_order'`).Error; err != nil {
+			return err
+		}
+		var qErr error
+		hits, qErr = queryKnowledgeHits(ctx, tx, query, args...)
+		return qErr
+	}, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
-		return nil, err
-	}
-	defer tx.Rollback(ctx)
-	if _, err = tx.Exec(ctx, `SET LOCAL hnsw.iterative_scan='strict_order'`); err != nil {
-		return nil, err
-	}
-	hits, err := queryKnowledgeHits(ctx, tx, query, args...)
-	if err != nil {
-		return nil, err
-	}
-	if err = tx.Commit(ctx); err != nil {
 		return nil, err
 	}
 	return p.rerank(ctx, input.Question, hits, limit), nil
 }
 
 func (p *Postgres) hasPGExtension(ctx context.Context, name string) bool {
-	if p.pool == nil {
+	if p.db == nil {
 		return false
 	}
 	if name == "pg_bigm" {
@@ -119,7 +118,7 @@ func (p *Postgres) hasPGExtension(ctx context.Context, name string) bool {
 		}
 	}
 	var installed bool
-	if err := p.pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM pg_extension WHERE extname=$1)`, name).Scan(&installed); err != nil {
+	if err := p.db.WithContext(ctx).Raw(`SELECT EXISTS(SELECT 1 FROM pg_extension WHERE extname=$1)`, name).Row().Scan(&installed); err != nil {
 		return false
 	}
 	if name == "pg_bigm" {
@@ -133,10 +132,9 @@ func (p *Postgres) hasPGExtension(ctx context.Context, name string) bool {
 
 const maxLexicalSearchTerms = 12
 
-// extractSearchTerms splits a natural-language query into up to maxTerms
-// deduplicated lexical tokens. For contiguous CJK runs of >= 4 runes without
-// spaces, overlapping 2-rune and 3-rune n-grams are also emitted so Chinese
-// queries achieve strong pg_bigm lexical recall.
+// extractSearchTerms 将自然语言问题拆分为最多 maxTerms 个去重词法检索词。
+// 对长度不少于 4 个字的连续中文串，额外生成重叠的 2 字与 3 字 n-gram，
+// 以提升无空格中文查询在 pg_bigm 下的词法召回率。
 func extractSearchTerms(question string, maxTerms int) []string {
 	if maxTerms <= 0 {
 		maxTerms = maxLexicalSearchTerms
@@ -174,8 +172,7 @@ func extractSearchTerms(question string, maxTerms int) []string {
 				shortTerms = append(shortTerms, tok)
 			}
 		}
-		// Extract contiguous CJK runs (and any separate non-CJK segments in
-		// mixed tokens such as "E01消防水泵压力异常").
+		// 提取连续汉字片段（以及混合词如“E01消防水泵压力异常”中独立的非汉字片段）。
 		for i := 0; i < len(runes); {
 			isHan := unicode.Is(unicode.Han, runes[i])
 			j := i + 1
@@ -194,10 +191,10 @@ func extractSearchTerms(question string, maxTerms int) []string {
 			i = j
 		}
 	}
-	// Emit CJK n-grams in balanced passes across all long CJK runs:
-	// 1) stride-2 bigrams (full-query coverage),
-	// 2) odd-offset overlapping bigrams (catches shifted word boundaries),
-	// 3) overlapping 3-rune n-grams.
+	// 在所有长汉字片段间均衡生成 n-gram：
+	// 1) 步长为 2 的二元组（覆盖整句）；
+	// 2) 奇数偏移的重叠二元组（捕捉偏移词边界）；
+	// 3) 重叠三元组。
 	for _, run := range cjkRuns {
 		for i := 0; i+2 <= len(run) && len(terms) < maxTerms; i += 2 {
 			addTerm(string(run[i : i+2]))
@@ -230,8 +227,7 @@ func extractSearchTerms(question string, maxTerms int) []string {
 	return terms
 }
 
-// buildLexicalMatchSQL returns the WHERE predicate, score expression, and ORDER BY
-// expression for matching any of termCount parameters starting at firstParamIdx.
+// buildLexicalMatchSQL 生成从 firstParamIdx 起共 termCount 个词法参数的 WHERE 谓词、得分表达式与排序表达式。
 func buildLexicalMatchSQL(useBigm bool, fullQuestionParamIdx, firstParamIdx, termCount int) (pred, score, order string) {
 	if termCount <= 0 {
 		if useBigm {
@@ -268,9 +264,8 @@ func buildLexicalMatchSQL(useBigm bool, fullQuestionParamIdx, firstParamIdx, ter
 	return pred, score, order
 }
 
-// buildHybridRRFQuery constructs a single read-only CTE SQL query that fuses
-// pgvector HNSW semantic recall and pg_bigm full-text recall via Reciprocal
-// Rank Fusion (1/(60+r_sem) + 1/(60+r_lex)) directly inside PostgreSQL.
+// buildHybridRRFQuery 构造单条只读 CTE SQL，在 PostgreSQL 内直接通过 RRF
+// （1/(60+r_sem) + 1/(60+r_lex)）融合 pgvector HNSW 语义召回与 pg_bigm 全文召回。
 func buildHybridRRFQuery(where string, dimensions int, useBigm bool, termCount int) string {
 	vectorExpr := fmt.Sprintf(`embedding::public.vector(%d) OPERATOR(public.<=>) $6::public.vector(%d)`, dimensions, dimensions)
 	lexicalPred, lexicalScore, lexicalOrder := buildLexicalMatchSQL(useBigm, 8, 11, termCount)
@@ -321,8 +316,7 @@ LIMIT $10`,
 	)
 }
 
-// Reranking runs a cross-encoder on CPU; 600 runes covers a full 500-rune
-// semantic chunk without truncating the tail of the passage.
+// Reranker 在 CPU 上运行交叉编码器；600 字符上限可完整覆盖 500 字符语义分片且不截断尾部。
 const (
 	rerankCandidates    = 10
 	rerankMaxCandidates = 20
@@ -331,8 +325,8 @@ const (
 
 func rerankPool(limit int) int { return min(max(limit, rerankCandidates), rerankMaxCandidates) }
 
-// rerank orders hits by the cross-encoder's relevance and returns the best
-// limit; without a reranker, or when it fails, the incoming order is kept.
+// rerank 使用交叉编码器按相关性重排命中结果并返回前 limit 条；
+// 未配置 Reranker 或调用失败时保持原有排序。
 func (p *Postgres) rerank(ctx context.Context, question string, hits []ports.KnowledgeHit, limit int) []ports.KnowledgeHit {
 	if p.options.Reranker == nil || len(hits) < 2 {
 		return hits[:min(limit, len(hits))]
@@ -356,11 +350,10 @@ func (p *Postgres) rerank(ctx context.Context, question string, hits []ports.Kno
 	return ranked[:min(limit, len(ranked))]
 }
 
-// queryEmbeddingTimeout bounds the vector service call of one search.
+// queryEmbeddingTimeout 限制单次检索中向量服务的调用超时。
 const queryEmbeddingTimeout = 10 * time.Second
 
-// keywordSearch falls back to pg_bigm full-text search (or ILIKE when pg_bigm
-// is unavailable) when the embedding service is down.
+// keywordSearch 在 Embedding 服务不可用时降级为 pg_bigm 全文检索（无 pg_bigm 时使用子串匹配）。
 func (p *Postgres) keywordSearch(ctx context.Context, question, where string, args []any, poolLimit, limit int, minScore float64, useBigm bool) ([]ports.KnowledgeHit, error) {
 	fields := `document_id,chunk_id,workflow_id,product_id,category,tags,content,chunk_index,start_char,end_char,character_count,overlap_chars,(SELECT d.filename FROM ai_knowledge_doc d WHERE d.id=ai_knowledge_chunk.document_id AND d.tenant_id=ai_knowledge_chunk.tenant_id)`
 	terms := extractSearchTerms(question, maxLexicalSearchTerms)
@@ -370,7 +363,7 @@ func (p *Postgres) keywordSearch(ctx context.Context, question, where string, ar
 	for _, term := range terms {
 		args = append(args, term)
 	}
-	hits, err := queryKnowledgeHits(ctx, p.pool, query, args...)
+	hits, err := queryKnowledgeHits(ctx, p.db, query, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -380,12 +373,8 @@ func (p *Postgres) keywordSearch(ctx context.Context, question, where string, ar
 	return p.rerank(ctx, question, hits, limit), nil
 }
 
-type knowledgeQuerier interface {
-	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
-}
-
-func queryKnowledgeHits(ctx context.Context, q knowledgeQuerier, query string, args ...any) ([]ports.KnowledgeHit, error) {
-	rows, err := q.Query(ctx, query, args...)
+func queryKnowledgeHits(ctx context.Context, db *gorm.DB, query string, args ...any) ([]ports.KnowledgeHit, error) {
+	rows, err := db.WithContext(ctx).Raw(query, args...).Rows()
 	if err != nil {
 		return nil, err
 	}
@@ -393,9 +382,13 @@ func queryKnowledgeHits(ctx context.Context, q knowledgeQuerier, query string, a
 	out := []ports.KnowledgeHit{}
 	for rows.Next() {
 		var hit ports.KnowledgeHit
-		if err = rows.Scan(&hit.DocumentID, &hit.ChunkID, &hit.WorkflowID, &hit.ProductID, &hit.Category, &hit.Tags, &hit.Content, &hit.ChunkIndex, &hit.StartChar, &hit.EndChar, &hit.CharacterCount, &hit.OverlapChars, &hit.Filename, &hit.Score); err != nil {
+		var tags postgres.TextArray
+		var filename sql.NullString
+		if err = rows.Scan(&hit.DocumentID, &hit.ChunkID, &hit.WorkflowID, &hit.ProductID, &hit.Category, &tags, &hit.Content, &hit.ChunkIndex, &hit.StartChar, &hit.EndChar, &hit.CharacterCount, &hit.OverlapChars, &filename, &hit.Score); err != nil {
 			return nil, err
 		}
+		hit.Tags = []string(tags)
+		hit.Filename = filename.String
 		out = append(out, hit)
 	}
 	return out, rows.Err()

@@ -24,14 +24,14 @@ func TestNextDailyScheduleTimeCST(t *testing.T) {
 	if _, _, err := config.ParseDailyHHMM("25:00"); err == nil {
 		t.Fatal("expected invalid hour error")
 	}
-	// 2026-12-23 18:00 UTC == 2026-12-24 02:00 CST -> next 02:30 CST is same day 18:30 UTC.
+	// 2026-12-23 18:00 UTC 等同 2026-12-24 02:00 CST，下一次 02:30 CST 为当日 18:30 UTC。
 	now := time.Date(2026, 12, 23, 18, 0, 0, 0, time.UTC)
 	next := nextDailyScheduleTime(now, 2, 30, model.ReportZone)
 	want := time.Date(2026, 12, 23, 18, 30, 0, 0, time.UTC)
 	if !next.Equal(want) {
 		t.Fatalf("same-day next = %v, want %v", next.UTC(), want)
 	}
-	// 2026-12-23 18:30 UTC == 2026-12-24 02:30 CST -> rolls to next CST day.
+	// 2026-12-23 18:30 UTC 等同 2026-12-24 02:30 CST，应顺延至下一 CST 日。
 	nextDay := nextDailyScheduleTime(want, 2, 30, model.ReportZone)
 	wantNextDay := want.Add(24 * time.Hour)
 	if !nextDay.Equal(wantNextDay) {
@@ -39,8 +39,7 @@ func TestNextDailyScheduleTimeCST(t *testing.T) {
 	}
 }
 
-// The container probe passes only for a live endpoint on the configured port,
-// including the wildcard listen address used in containers.
+// 容器探针仅在配置端口上存在存活端点时返回通过（含容器内使用的通配监听地址）。
 func TestHealthcheckExitCode(t *testing.T) {
 	live := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/health/live" {
@@ -59,7 +58,7 @@ func TestHealthcheckExitCode(t *testing.T) {
 }
 
 func TestRunnerHealthcheckProbesTheSocket(t *testing.T) {
-	// Unix socket paths are limited to about 100 bytes.
+	// Unix Socket 路径长度限制约为 100 字节。
 	dir, err := os.MkdirTemp("/tmp", "runner-hc-")
 	if err != nil {
 		t.Fatal(err)

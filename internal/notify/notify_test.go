@@ -169,7 +169,7 @@ func TestEscalationStopsWhenAlarmIsAcknowledged(t *testing.T) {
 	}
 	a := fireAlarm("a1")
 	f.report(t, a)
-	f.report(t, a) // a redelivered event does not queue twice
+	f.report(t, a) // 重复投递的事件不会重复入队
 	low := fireAlarm("a2")
 	low.AlarmLevel = "LOW"
 	f.report(t, low)
@@ -190,7 +190,7 @@ func TestEscalationStopsWhenAlarmIsAcknowledged(t *testing.T) {
 	if q := body["_query"].(string); !strings.Contains(q, "access_token=tok") || !strings.Contains(q, "sign=") || !strings.Contains(q, "timestamp=") {
 		t.Fatalf("dingtalk signature missing: %s", q)
 	}
-	// After 3 minutes unacknowledged the second stage is sent and signed.
+	// 未确认超过 3 分钟后发送第 2 级升级通知并携带签名。
 	f.now = f.now.Add(181 * time.Second)
 	if err := f.svc.DeliverDue(ctx); err != nil {
 		t.Fatal(err)
@@ -204,7 +204,7 @@ func TestEscalationStopsWhenAlarmIsAcknowledged(t *testing.T) {
 	if h.Get("X-IoT-Signature") != hex.EncodeToString(mac.Sum(nil)) {
 		t.Fatal("webhook signature mismatch")
 	}
-	// Acknowledging the alarm cancels the remaining stage.
+	// 告警确认后取消剩余升级阶段。
 	f.dir.setStatus("a1", "ACKED")
 	f.now = f.now.Add(10 * time.Minute)
 	if err := f.svc.DeliverDue(ctx); err != nil {
@@ -313,7 +313,7 @@ func TestCipherBindsTenantAndChannel(t *testing.T) {
 	}
 }
 
-// fakeSMTP accepts one message and records the conversation.
+// fakeSMTP 接收一封邮件并记录 SMTP 会话内容。
 func fakeSMTP(t *testing.T) (string, chan string) {
 	t.Helper()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
@@ -461,7 +461,7 @@ func TestDuplicateRecoveryEventEnqueuesSingleTaskPerChannel(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Duplicate redelivery before delivery.
+	// 投递前重复收到恢复事件。
 	if err := f.svc.HandleRecovered(ctx, payload); err != nil {
 		t.Fatal(err)
 	}
@@ -471,7 +471,7 @@ func TestDuplicateRecoveryEventEnqueuesSingleTaskPerChannel(t *testing.T) {
 	if err := f.svc.DeliverDue(ctx); err != nil {
 		t.Fatal(err)
 	}
-	// Duplicate redelivery even after the first recovery tasks were sent.
+	// 首批恢复通知发送后再次收到重复恢复事件。
 	if err := f.svc.HandleRecovered(ctx, payload); err != nil {
 		t.Fatal(err)
 	}
@@ -520,7 +520,7 @@ func TestNotifyQuietHoursAndConcurrentDeliverDue(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Non-CRITICAL alarm during quiet hours is deferred until quiet hours end.
+	// 非 CRITICAL 告警在免打扰时段内会顺延至免打扰结束。
 	medium := fireAlarm("a-med")
 	medium.AlarmLevel = "MEDIUM"
 	f.report(t, medium)
@@ -529,7 +529,7 @@ func TestNotifyQuietHoursAndConcurrentDeliverDue(t *testing.T) {
 		t.Fatalf("non-CRITICAL alarm should be deferred to quiet hours end (%d), got %+v", wantEnd, tasks)
 	}
 
-	// A task already due that hits quiet hours during deliver() is also deferred instead of cancelled.
+	// 已到期但在 deliver() 时处于免打扰时段的任务同样顺延，而不是取消。
 	dueMed := fireAlarm("a-med-due")
 	dueMed.AlarmLevel = "MEDIUM"
 	f.dir.mu.Lock()
@@ -543,7 +543,7 @@ func TestNotifyQuietHoursAndConcurrentDeliverDue(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// CRITICAL fire alarms are NEVER suppressed by quiet hours; enqueue 6 and deliver concurrently.
+	// CRITICAL 火警绝不受免打扰抑制；入队 6 条并并发投递。
 	for i := range 6 {
 		a := fireAlarm(fmt.Sprintf("a-crit-%d", i))
 		a.AlarmLevel = "CRITICAL"
@@ -559,7 +559,7 @@ func TestNotifyQuietHoursAndConcurrentDeliverDue(t *testing.T) {
 		t.Fatalf("due non-CRITICAL task should defer to %d, got %+v", wantEnd, tasks)
 	}
 
-	// Once quiet hours end, both deferred non-CRITICAL notifications are delivered.
+	// 免打扰结束后，此前顺延的两条非 CRITICAL 通知均应发出。
 	f.now = time.Date(2026, 6, 2, 7, 1, 0, 0, model.ReportZone)
 	if err := f.svc.DeliverDue(ctx); err != nil {
 		t.Fatal(err)
@@ -619,8 +619,8 @@ func TestSMSAndVoiceTemplateChannelAndSnapshotLink(t *testing.T) {
 		t.Fatalf("unexpected rendered payload: %+v", parsed)
 	}
 
-	// Smart inspection summary must also resolve mobile recipients for SMS channels
-	// and deduplicate identical audience lookups across policies for the same device.
+	// 智能巡检汇总也须为短信渠道解析接收手机号，
+	// 且对同一设备在多条策略间复用相同的联系人查询结果。
 	f.dir.users = []Contact{{Name: "值班员", Phone: "13700137000"}}
 	_, _ = f.store.SavePolicy(ctx, Policy{
 		ID: "p-sms-u1", TenantID: "t", Name: "策略1", Enabled: true,

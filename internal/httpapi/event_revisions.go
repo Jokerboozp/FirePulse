@@ -13,14 +13,12 @@ import (
 	"iot-platform/internal/model"
 )
 
-// eventRevisions numbers every change of a tenant's alarms and device states
-// as the shared snapshot reloads, so a page that already holds the snapshot
-// receives only what changed since its cursor instead of every active alarm
-// and every device state (16 MB at 7,600 alarms and 16,700 devices).
+// eventRevisions 在共享快照每次重载时为租户的告警与设备状态变更编号，
+// 使已持有快照的页面仅接收游标之后的增量变化，而不必重复拉取全部活动告警与设备状态
+// （7,600 条告警与 16,700 台设备时全量约 16 MB）。
 //
-// Cursors are valid only in the process that issued them (epoch) and for the
-// same view of the user (access); anything else answers the full snapshot, so
-// a request routed to another replica stays correct.
+// 游标仅在签发进程（epoch）及同一用户视图（access）内有效；其余情况一律回退返回全量快照，
+// 因此请求路由到其他副本时依然保持正确。
 type eventRevisions struct {
 	epoch   string
 	mu      sync.Mutex
@@ -39,8 +37,7 @@ func newEventRevisions() *eventRevisions {
 	return &eventRevisions{epoch: hex.EncodeToString(b[:]), tenants: map[string]*tenantRevisions{}}
 }
 
-// observe records a freshly loaded snapshot and returns each row's revision,
-// aligned with alarms and states, plus the tenant's current revision.
+// observe 记录刚加载的快照，并返回与 alarms、states 对齐的行版本号及租户当前版本号。
 func (e *eventRevisions) observe(tenant string, alarms []model.Alarm, states []model.DeviceState) ([]int64, []int64, int64) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -68,8 +65,7 @@ func (e *eventRevisions) observe(tenant string, alarms []model.Alarm, states []m
 	for i, v := range states {
 		stateRevs[i] = revision("state:"+v.DeviceID, v)
 	}
-	// Rows that left the snapshot need no delta: pages only react to rows that
-	// appear or change. Forgetting them lets a returning row count as new.
+	// 离开快照的行无需下发删除增量：页面只响应新出现或变化的行；移除记录可让重新出现的行被视为新记录。
 	for key := range t.hashes {
 		if !seen[key] {
 			delete(t.hashes, key)
@@ -79,13 +75,12 @@ func (e *eventRevisions) observe(tenant string, alarms []model.Alarm, states []m
 	return alarmRevs, stateRevs, t.seq
 }
 
-// cursor encodes the process, the tenant revision and the caller's view.
+// cursor 编码进程代次、租户版本号与调用方视图标识。
 func (e *eventRevisions) cursor(seq int64, access string) string {
 	return fmt.Sprintf("%s.%d.%s", e.epoch, seq, access)
 }
 
-// since returns the revision a valid cursor stands for; ok=false asks for the
-// full snapshot.
+// since 解析有效游标对应的版本号；ok=false 表示需要回退全量快照。
 func (e *eventRevisions) since(cursor, access string) (int64, bool) {
 	parts := strings.Split(cursor, ".")
 	if len(parts) != 3 || parts[0] != e.epoch || parts[2] != access {
@@ -95,8 +90,7 @@ func (e *eventRevisions) since(cursor, access string) (int64, bool) {
 	return seq, err == nil && seq >= 0
 }
 
-// eventAccess identifies what the caller may see, so a cursor issued before a
-// permission or device-scope change is not reused.
+// eventAccess 标识调用方可见视图，确保权限或设备范围变更前签发的游标不会被复用。
 func eventAccess(accessVersion string, permissions []string) string {
 	sum := sha256.Sum256([]byte(accessVersion + "\x00" + strings.Join(permissions, ",")))
 	return hex.EncodeToString(sum[:6])

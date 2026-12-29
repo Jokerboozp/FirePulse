@@ -9,7 +9,7 @@ import (
 	"iot-platform/internal/model"
 )
 
-// DeleteProtocolRelease removes one unbound release while keeping its protocol family.
+// DeleteProtocolRelease 删除单个未绑定的协议版本，同时保留其所属协议族。
 func (r *Repository) DeleteProtocolRelease(_ context.Context, tenant, protocolID, version string) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -69,7 +69,7 @@ func (r *Repository) deleteProfile(tenant, id, detachID string) error {
 	return nil
 }
 
-// DeleteResource checks live references under the same lock as the deletion.
+// DeleteResource 在与删除相同的锁保护下校验活跃引用。
 func (r *Repository) DeleteResource(_ context.Context, tenant, kind, id string) error {
 	if kind == "profile" {
 		return r.deleteProfile(tenant, id, "")

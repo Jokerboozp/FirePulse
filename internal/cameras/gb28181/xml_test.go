@@ -115,7 +115,7 @@ func TestHandleByeRemovesDialog(t *testing.T) {
 			"stream-2": {StreamID: "stream-2", CallID: "call-2@host", FromTag: "local-2", ToTag: "remote-2"},
 		},
 	}
-	// Mismatched tags must not remove the dialog.
+	// tag 不匹配时不得移除会话。
 	badBye := sip.NewRequest(sip.BYE, sip.Uri{Scheme: "sip", User: "srv", Host: "127.0.0.1"})
 	badCall := sip.CallIDHeader("call-1@host")
 	badBye.AppendHeader(&badCall)
@@ -126,7 +126,7 @@ func TestHandleByeRemovesDialog(t *testing.T) {
 		t.Fatalf("mismatched BYE removed dialog: %+v", s.dialogs)
 	}
 
-	// Matching remote BYE removes only stream-1.
+	// 匹配的远端 BYE 仅移除 stream-1。
 	bye := sip.NewRequest(sip.BYE, sip.Uri{Scheme: "sip", User: "srv", Host: "127.0.0.1"})
 	callID := sip.CallIDHeader("call-1@host")
 	bye.AppendHeader(&callID)

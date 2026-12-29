@@ -17,16 +17,16 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/gin-gonic/gin"
+
 	"iot-platform/internal/auth"
 	"iot-platform/internal/model"
 	"iot-platform/internal/onboarding"
 )
 
-// The open API lets external systems read alarms and device data, report
-// device messages and alarms, and ask the AI assistant. Every call is made as
-// the API key's bound platform user, so that user's permissions and device
-// scope apply exactly as they do in the console; the key's capabilities can
-// only narrow them further.
+// 开放 API 允许外部系统读取告警与设备数据、上报设备消息和告警，以及调用智能助手。
+// 每次调用均以 API 密钥绑定的平台用户身份执行，因此该用户的权限和设备范围与控制台
+// 完全一致；密钥的能力集合只能在此基础上进一步收窄。
 
 const (
 	apiKeyScheme          = "tlk"
@@ -35,7 +35,7 @@ const (
 	openAPIBodyLimit      = 1 << 20
 	openAPIMessageIDLimit = 128
 	openAPIKeyRatePerSec  = 100
-	// openAPITenantRatePerSec is the combined budget of every key of a tenant.
+	// openAPITenantRatePerSec 为租户下所有密钥共享的总速率上限。
 	openAPITenantRatePerSec = 1000
 )
 
@@ -47,8 +47,7 @@ var apiCapabilityNames = map[string]string{
 	model.APICapabilityAIChat:         "智能问答",
 }
 
-// Kinds an external system may report. Command replies stay with the device
-// that received the command.
+// 外部系统允许上报的消息类型；命令回执只能由收到命令的设备自行上报。
 var openMessageKinds = map[string]bool{"property": true, "event": true, "alarm": true, "state": true}
 
 type apiKeyContextKey struct{}
@@ -60,8 +59,8 @@ func (s *Server) openAPIRoutes() {
 	s.router.DELETE("/api/v1/access/api-keys/:id", s.authorize("admin"), s.endpoint(s.deleteAPIKey, "id"))
 	s.router.POST("/api/v1/access/api-keys/:id/rotate", s.authorize("admin"), s.endpoint(s.rotateAPIKey, "id"))
 
-	// Each open route names the console route whose permission the bound user
-	// must hold; an empty route means the handler checks device access itself.
+	// 每条开放路由声明绑定用户必须持有的控制台路由权限；
+	// 为空表示由 handler 自行校验设备访问权限。
 	open := func(method, path, capability, consoleMethod, consolePath string, handler endpointHandler, params ...string) {
 		s.router.Handle(method, "/api/open/v1"+path, s.authorizeAPIKey(capability, consoleMethod, consolePath), s.endpoint(handler, params...))
 	}
@@ -80,12 +79,12 @@ func (s *Server) openAPIRoutes() {
 	}
 }
 
-// formatAPIKey embeds the tenant so a key alone identifies where it is stored.
+// formatAPIKey 将租户信息嵌入密钥中，仅凭密钥即可定位存储位置。
 func formatAPIKey(tenantID, keyID, secret string) string {
 	return apiKeyScheme + "." + base64.RawURLEncoding.EncodeToString([]byte(tenantID)) + "." + keyID + "." + secret
 }
 
-// apiKeyID matches the identifiers issued by createAPIKey ("ak" + 16 hex).
+// apiKeyID 匹配 createAPIKey 生成的标识符（"ak" + 16 位十六进制字符）。
 var apiKeyID = regexp.MustCompile(`^ak[0-9a-f]{16}$`)
 
 func parseAPIKey(value string) (tenantID, keyID, secret string, ok bool) {
@@ -100,8 +99,7 @@ func parseAPIKey(value string) (tenantID, keyID, secret string, ok bool) {
 	return string(tenant), parts[2], parts[3], true
 }
 
-// validTenantID rejects tenant strings no tenant can have, before they reach
-// rate-limit keys, storage queries or caches.
+// validTenantID 在进入限流键、存储查询或缓存前，拒绝非法的租户字符串。
 func validTenantID(tenant string) bool {
 	if tenant == "" || len(tenant) > 128 || !utf8.ValidString(tenant) {
 		return false
@@ -131,8 +129,8 @@ func requestAPIKeyRecord(ctx context.Context) (model.APIKey, bool) {
 	return key, ok
 }
 
-func (s *Server) authorizeAPIKey(capability, consoleMethod, consolePath string) routerHandler {
-	return func(c *routerContext) {
+func (s *Server) authorizeAPIKey(capability, consoleMethod, consolePath string) gin.HandlerFunc {
+	return func(c *gin.Context) {
 		fail := func(status int, detail string) {
 			ginProblem(c, status, detail)
 			c.Abort()
@@ -142,8 +140,8 @@ func (s *Server) authorizeAPIKey(capability, consoleMethod, consolePath string) 
 			fail(http.StatusUnauthorized, "missing or malformed API key")
 			return
 		}
-		// The tenant budget bounds what callers can reach by varying the key
-		// ID, since unknown IDs are only rejected after a storage lookup.
+		// 租户级速率配额用于限制调用方通过变换 key ID 发起探测，
+		// 因为未知 ID 需在查询存储后才能被拒绝。
 		if !s.onboarding.AllowRate("openapi-tenant\x00"+tenantID, openAPITenantRatePerSec) || !s.onboarding.AllowRate("openapi\x00"+tenantID+"\x00"+keyID, openAPIKeyRatePerSec) {
 			c.Header("Retry-After", "1")
 			fail(http.StatusTooManyRequests, "API key rate limit exceeded")
@@ -197,7 +195,7 @@ func (s *Server) authorizeAPIKey(capability, consoleMethod, consolePath string) 
 			_, err = s.engine.Repo.GetAlarm(c.Request.Context(), tenantID, c.Param("id"))
 			allowed, hidden = err == nil, err != nil
 		}
-		// A device or alarm outside the user's scope reads as missing.
+		// 读取超出用户设备范围的设备或告警时，按资源不存在处理。
 		if hidden && isRead(c.Request.Method) {
 			fail(http.StatusNotFound, "资源不存在或无访问权限")
 			return
@@ -244,8 +242,8 @@ type openIngestResult struct {
 	Error     string `json:"error,omitempty"`
 }
 
-// ingestOpenMessage sends one external message through the standard protocol,
-// so it is archived, parsed and evaluated by rules like any device report.
+// ingestOpenMessage 将单条外部消息送入标准协议流水线，
+// 与常规设备上报一样完成归档、解析和规则评估。
 func (s *Server) ingestOpenMessage(r *http.Request, index int, in openDeviceMessage, devicesByID map[string]model.ManagedDevice, productsByID map[string]model.Product) openIngestResult {
 	result := openIngestResult{Index: index, DeviceID: in.DeviceID, Status: "REJECTED"}
 	reject := func(code, message string) openIngestResult {
@@ -332,7 +330,7 @@ func (s *Server) openReportMessages(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	// The scoped repository hides devices outside the bound user's scope.
+	// 受范围约束的仓储会自动隐藏超出绑定用户设备范围的设备。
 	devicesByID, err := loadDevicesByIDs(ctx, s.engine.Repo, tenantID, deviceIDs)
 	if err != nil {
 		s.fail(w, r, err, "读取设备信息失败")
@@ -392,8 +390,7 @@ func (s *Server) openAlarmAction(w http.ResponseWriter, r *http.Request) {
 	}
 	key, _ := requestAPIKeyRecord(r.Context())
 	c := claims(r)
-	// External systems may acknowledge, recover or close alarms; suppression
-	// stays a console decision.
+	// 外部系统可执行确认、恢复或关闭告警；抑制操作仅限控制台决策。
 	action := strings.ToUpper(strings.TrimSpace(in.Action))
 	if action != "ACKED" && action != "RECOVERED" && action != "CLOSED" {
 		problem(w, 422, "action must be ACKED, RECOVERED or CLOSED")
@@ -453,7 +450,7 @@ func (s *Server) listAPIKeys(w http.ResponseWriter, r *http.Request) {
 	write(w, 200, map[string]any{"items": items, "capabilities": capabilities, "tenantId": claims(r).TenantID})
 }
 
-// saveAccessState commits like commitAccess but lets the caller write its own response.
+// saveAccessState 提交方式与 commitAccess 相同，但由调用方自行输出响应。
 func (s *Server) saveAccessState(w http.ResponseWriter, r *http.Request, state model.AccessState) bool {
 	store, err := s.accessStore()
 	if err != nil {
@@ -508,14 +505,14 @@ func (s *Server) createAPIKey(w http.ResponseWriter, r *http.Request) {
 	}
 	s.audit(r, "openapi.key.create", "api-key", key.ID, map[string]any{"username": key.Username, "capabilities": key.Capabilities})
 	key.SecretHash = ""
-	// The plaintext key is returned only once and is never stored.
+	// 明文密钥仅在此时返回一次，绝不落库保存。
 	write(w, 201, map[string]any{"item": key, "apiKey": formatAPIKey(c.TenantID, key.ID, secret)})
 }
 
 func apiKeyTargetWithinCaller(r *http.Request, state model.AccessState, username string) bool {
 	userIndex := slices.IndexFunc(state.Users, func(u model.PlatformUser) bool { return u.Username == username })
 	if userIndex < 0 {
-		// Only the built-in administrator may clean up orphaned keys.
+		// 仅内置管理员可清理已无绑定用户的孤立密钥。
 		return !claims(r).ManagedUser
 	}
 	targetUser := state.Users[userIndex]

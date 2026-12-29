@@ -2,8 +2,7 @@ package platformapp
 
 import "iot-platform/internal/ports"
 
-// stores are the optional capabilities of the opened repository beyond
-// ports.Repository.
+// stores 汇总已打开仓储在 ports.Repository 之外提供的可选扩展能力。
 type stores struct {
 	knowledgeStore    ports.KnowledgeReindexStore
 	aiRunStore        ports.AIRunStore
@@ -15,7 +14,7 @@ type stores struct {
 	postgresRaw       ports.RawMessageDatabase
 }
 
-// storesOf finds the capabilities of repo.
+// storesOf 从 repo 提取其实现的各项可选扩展接口。
 func storesOf(repo ports.Repository) stores {
 	var s stores
 	s.knowledgeStore, _ = repo.(ports.KnowledgeReindexStore)

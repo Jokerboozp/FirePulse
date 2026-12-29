@@ -158,8 +158,7 @@ func TestImportCreatesHierarchyAndRejectsInvalidRows(t *testing.T) {
 		t.Fatalf("import %+v %v", result, err)
 	}
 
-	// The XLSX moves the device point to another floor and refuses the
-	// device outside the importer's scope; nothing is saved.
+	// 该 XLSX 试图将设备点位迁移至另一楼层并包含无权限设备，整批导入应被拒绝且不落库。
 	data := xlsx(t, [][]string{{"单位名称", "建筑名称", "楼层名称", "楼层序号", "设备编号"}, {"示例单位", "1 号楼", "5F", "", "panel"}, {"示例单位", "", "", "", "secret"}})
 	rows, err = ParseImport("points.xlsx", data)
 	if err != nil || len(rows) != 2 || rows[0].Floor != "5F" {
@@ -186,9 +185,8 @@ func TestImportCreatesHierarchyAndRejectsInvalidRows(t *testing.T) {
 	}
 }
 
-// Instances work from their cached snapshots; a change made through another
-// instance is picked up instead of being overwritten, and a failed change
-// leaves the cached snapshot untouched.
+// 多个服务实例均基于各自缓存快照运行：其他实例的提交会被及时感知而非覆盖，
+// 失败的变更不会污染缓存快照。
 func TestInstancesShareStoreWithoutLosingChanges(t *testing.T) {
 	ctx := context.Background()
 	store := memory.NewRepository()

@@ -53,7 +53,7 @@ func TestGB28181DigestAndCatalogGB2312(t *testing.T) {
 		t.Fatal("expected mismatched nonce to fail")
 	}
 
-	// Verify GB2312 Chinese channel name decoding end-to-end.
+	// 端到端验证 GB2312 中文通道名解码。
 	utf8XML := `<?xml version="1.0" encoding="GB2312"?><Response><CmdType>Catalog</CmdType><SN>1</SN><DeviceID>34020000001320000001</DeviceID><DeviceList Num="1"><Item><DeviceID>34020000001310000001</DeviceID><Name>消控室大厅球机</Name><Manufacturer>Hikvision</Manufacturer><Status>ON</Status></Item></DeviceList></Response>`
 	gbBytes, err := simplifiedchinese.GB18030.NewEncoder().Bytes([]byte(utf8XML))
 	if err != nil {
@@ -83,12 +83,12 @@ func TestSSRFSecretMaskingPlayTokenAlarmLinkageAndSecurity(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Webhook secret fails closed when unset.
+	// 未配置 Webhook 密钥时默认拒绝。
 	if svc.VerifyWebhookSecret("") || svc.VerifyWebhookSecret("anything") {
 		t.Fatal("expected VerifyWebhookSecret to fail closed when IOT_ZLM_SECRET is empty")
 	}
 
-	// SSRF checks (including fail-closed on unresolvable hostnames).
+	// SSRF 校验（含无法解析主机名时默认拒绝）。
 	if err := svc.ValidatePullURL(AccessTypeRTSP, "rtsp://admin:pass@192.168.1.50:554/stream1"); err != nil {
 		t.Fatalf("expected allowed LAN RTSP URL to pass, got %v", err)
 	}
@@ -103,7 +103,7 @@ func TestSSRFSecretMaskingPlayTokenAlarmLinkageAndSecurity(t *testing.T) {
 		}
 	}
 
-	// Spoofed SIP MESSAGE source IP must not inject catalog channels.
+	// 伪造的 SIP MESSAGE 源 IP 不得注入目录通道。
 	gbDev, err := svc.SaveGBDevice(ctx, "t1", SaveGBDeviceInput{
 		GBDeviceID: "34020000001320000001",
 		Name:       "消控室 NVR",
@@ -126,7 +126,7 @@ func TestSSRFSecretMaskingPlayTokenAlarmLinkageAndSecurity(t *testing.T) {
 	if len(cams) != 1 || cams[0].Name != "合法通道" {
 		t.Fatalf("expected authentic catalog channel to sync, got %+v", cams)
 	}
-	// Deleting parent GB device marks its channels offline.
+	// 删除父级国标设备后应将其下属通道标记为离线。
 	if err := svc.DeleteGBDevice(ctx, "t1", gbDev.ID); err != nil {
 		t.Fatalf("DeleteGBDevice failed: %v", err)
 	}
@@ -135,7 +135,7 @@ func TestSSRFSecretMaskingPlayTokenAlarmLinkageAndSecurity(t *testing.T) {
 		t.Fatalf("expected channel to become offline after deleting parent GB device, got %+v", cams)
 	}
 
-	// Secret encryption & masking
+	// 凭据加密与脱敏。
 	camDev, err := svc.SaveCamera(ctx, "t1", SaveCameraInput{
 		Name:       "烟感直连球机",
 		AccessType: AccessTypeRTSP,
@@ -150,7 +150,7 @@ func TestSSRFSecretMaskingPlayTokenAlarmLinkageAndSecurity(t *testing.T) {
 	if strings.Contains(camDev.StreamURL, "SuperSecret") || strings.Contains(camDev.StreamURL, "abc") {
 		t.Fatalf("credentials leaked in masked URL: %s", camDev.StreamURL)
 	}
-	// Switching access type without supplying a new URL must re-validate the stored URL scheme.
+	// 切换接入方式但未提供新 URL 时，须重新校验已存储 URL 的协议方案。
 	if _, err := svc.SaveCamera(ctx, "t1", SaveCameraInput{
 		ID:         camDev.ID,
 		Name:       camDev.Name,

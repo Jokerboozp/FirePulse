@@ -15,8 +15,8 @@ import (
 	"iot-platform/internal/model"
 )
 
-// alarmContextFixture places three devices on one floor and one in another
-// building, with a rule, neighbouring alarms and verified disposition history.
+// alarmContextFixture 在同一楼层布置三台设备、另一栋建筑布置一台设备，
+// 并预置触发规则、周边告警与人工核实历史。
 func alarmContextFixture(t *testing.T) (*testEngine, model.Alarm) {
 	t.Helper()
 	e, repo, _ := newBusinessEngine(t, nil)
@@ -167,9 +167,8 @@ func TestAlarmContextIncludesDeviceSignals(t *testing.T) {
 	}
 }
 
-// With every block filled to its budget and twenty knowledge excerpts, the
-// alarm analysis input still fits: the least important blocks are dropped and
-// named, and knowledge is appended within the overall limit.
+// 当所有上下文块均填满各自预算并附带二十条知识片段时，告警研判输入仍应满足总预算：
+// 优先级最低的块会被丢弃并在 omitted 中声明，知识证据也会在总上限内截断追加。
 func TestFullAlarmContextAndKnowledgeFitTheInputBudget(t *testing.T) {
 	c := alarmContext{blocks: map[string]any{}}
 	for name, budget := range alarmContextBudgets {

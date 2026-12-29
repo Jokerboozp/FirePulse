@@ -38,13 +38,12 @@ func (s *Server) listRaw(w http.ResponseWriter, r *http.Request) {
 		filter.After = &cursor
 	}
 	extra := map[string]any{}
-	// An unfiltered listing reads only the recent partitions; device, message
-	// and time filters keep their full range.
+	// 无筛选条件时仅查询近期分区；指定设备、消息或时间筛选时保留完整范围。
 	if filter.Start == 0 && filter.End == 0 && filter.MessageID == "" && filter.DeviceID == "" {
 		filter.Start = time.Now().Add(-rawDefaultWindow).UnixMilli()
 		extra["window"] = map[string]any{"start": filter.Start, "defaulted": true}
 	}
-	// Counting stops past rawCountCap; the page shows "10000+".
+	// 计数超过 rawCountCap 即停止，页面展示为 "10000+"。
 	filter.CountLimit = rawCountCap + 1
 	var (
 		items             []model.RawArchiveIndex
@@ -87,7 +86,7 @@ func (s *Server) listRaw(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	extra["totalCapped"] = total > rawCountCap
-	// A full page hands out the cursor of the page that follows it.
+	// 当前页满页时返回下一页的游标。
 	if len(items) == pagination.PageSize && len(items) > 0 {
 		last := items[len(items)-1]
 		extra["nextCursor"] = strconv.FormatInt(last.ReceivedAt, 10) + ":" + last.MessageID
@@ -95,7 +94,7 @@ func (s *Server) listRaw(w http.ResponseWriter, r *http.Request) {
 	writeList(w, 200, items, total, pagination, extra)
 }
 
-// parseRawCursor reads "<receivedAt>:<messageId>" as returned in nextCursor.
+// parseRawCursor 解析 nextCursor 中返回的 "<receivedAt>:<messageId>" 游标。
 func parseRawCursor(text string) (ports.RawCursor, bool) {
 	at, id, ok := strings.Cut(text, ":")
 	receivedAt, err := strconv.ParseInt(at, 10, 64)
@@ -193,8 +192,8 @@ func (s *Server) downloadRawBatch(w http.ResponseWriter, r *http.Request) {
 	items := make([]fetchResult, len(ids))
 	tenantID := claims(r).TenantID
 	ctx := r.Context()
-	// Bound concurrency to 8 so batch zip exports avoid 500x2 serial round-trips
-	// while keeping DB pool and archive I/O pressure bounded.
+	// 将并发度限制为 8，避免批量 ZIP 导出产生 500x2 次串行往返，
+	// 同时控制数据库连接池与归档 I/O 压力。
 	sem := make(chan struct{}, min(8, len(ids)))
 	var wg sync.WaitGroup
 	for i, id := range ids {
@@ -308,8 +307,8 @@ func (s *Server) startReplay(w http.ResponseWriter, r *http.Request) {
 	write(w, 202, task)
 }
 
-// cancelReplay records cancellation intent in the shared repository so any API
-// replica can cancel a replay regardless of which instance started it.
+// cancelReplay 在共享仓储中记录取消意图，使任意 API 副本都能取消回放任务，
+// 无论该任务由哪个实例启动。
 func (s *Server) cancelReplay(w http.ResponseWriter, r *http.Request) {
 	if devicescope.Limited(r.Context()) {
 		problem(w, 404, "replay not found")
@@ -359,7 +358,7 @@ func (s *Server) getReplay(w http.ResponseWriter, r *http.Request) {
 		problem(w, 404, "replay not found")
 		return
 	}
-	// Only full-scope users can start a replay, so a limited user never owns one.
+	// 仅具备全部设备范围的用户可发起回放，受限用户不会拥有回放任务。
 	if v.TenantID != claims(r).TenantID || devicescope.Limited(r.Context()) {
 		problem(w, 404, "replay not found")
 		return

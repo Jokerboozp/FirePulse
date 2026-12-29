@@ -67,8 +67,8 @@ func runProtocolRunner(log *slog.Logger) {
 	fatal(log, "protocol runner", (&protocolrunner.Server{Dir: dir, Log: log}).Serve(ctx, socket))
 }
 
-// useProtocolRunner sends protocol execution to the runner; without one,
-// uploaded protocol binaries run inside this process.
+// useProtocolRunner 将协议包执行转发至独立运行器；未配置时，
+// 上传的协议包二进制在当前平台进程内运行。
 func useProtocolRunner(cfg config.Config, log *slog.Logger) {
 	if cfg.ProtocolRunnerSocket == "" {
 		log.Warn("protocol code runs inside the platform process without isolation", "devMode", cfg.DevMode)
@@ -157,9 +157,8 @@ func Run() {
 	a.serve()
 }
 
-// app holds what one platform process opened and started; Run builds it in
-// order: storage, messaging, engine, AI, knowledge, API, access, jobs, then
-// serves HTTP until a shutdown signal.
+// app 持有单个平台进程初始化并启动的全部组件；Run 按序装配：
+// 存储、消息、引擎、AI、知识库、API、接入层与后台任务，随后提供 HTTP 服务直至收到退出信号。
 type app struct {
 	ctx     context.Context
 	cancel  context.CancelFunc
@@ -195,7 +194,7 @@ type app struct {
 	bgWg              sync.WaitGroup
 }
 
-// runBg tracks a long-lived background loop in bgWg so graceful shutdown waits for it.
+// runBg 在 bgWg 中登记长生命周期后台循环，以便优雅停机时等待其退出。
 func (a *app) runBg(fn func()) {
 	a.bgWg.Add(1)
 	go func() {
@@ -204,7 +203,7 @@ func (a *app) runBg(fn func()) {
 	}()
 }
 
-// every runs fn on each tick until the process stops.
+// every 按固定周期执行 fn，直至进程停止。
 func (a *app) every(interval time.Duration, fn func()) {
 	a.bgWg.Add(1)
 	go func() {
@@ -248,7 +247,7 @@ func (a *app) openMessaging() {
 	cfg, log := a.cfg, a.log
 	a.bus = local.NewBus()
 	if a.postgresRepo != nil {
-		pgBus := postgres.NewBus(a.postgresRepo.Pool())
+		pgBus := postgres.NewBus(a.postgresRepo.DB())
 		pgBus.SetLogger(log)
 		pgBus.SetConsumerConcurrency(positiveOr(cfg.ConsumerConcurrency, 16))
 		pgBus.SetMaxBlock(cfg.ConsumerMaxBlock)
@@ -470,7 +469,7 @@ func (a *app) startAI() {
 
 	var activeRuns *einoruntime.PostgresActiveRunStore
 	if a.postgresRepo != nil {
-		activeRuns = einoruntime.NewPostgresActiveRunStore(a.postgresRepo.Pool(), cfg.InstanceID, log)
+		activeRuns = einoruntime.NewPostgresActiveRunStore(a.postgresRepo.DB(), cfg.InstanceID, log)
 	}
 	a.einoRuntime, err = einoruntime.New(einoruntime.Options{
 		Engine:            a.engine,
@@ -523,7 +522,7 @@ func (a *app) startKnowledge() {
 		if err != nil {
 			return nil, err
 		}
-		return knowledge.NewPostgres(postgresRepo.Pool(), client, knowledge.PostgresOptions{
+		return knowledge.NewPostgres(postgresRepo.DB(), client, knowledge.PostgresOptions{
 			Provider:       c.BaseURL,
 			Dimensions:     c.Dimensions,
 			Preprocessing:  client.Signature(),
@@ -748,13 +747,15 @@ func (a *app) startAccess() {
 
 func (a *app) storageStats() {
 	if a.postgresRepo != nil {
-		st := a.postgresRepo.Pool().Stat()
-		a.registry.Set("postgres_pool_max_conns", float64(st.MaxConns()))
-		a.registry.Set("postgres_pool_total_conns", float64(st.TotalConns()))
-		a.registry.Set("postgres_pool_idle_conns", float64(st.IdleConns()))
-		a.registry.Set("postgres_pool_acquired_conns", float64(st.AcquiredConns()))
-		a.registry.Set("postgres_pool_empty_acquire_total", float64(st.EmptyAcquireCount()))
-		a.registry.Set("postgres_pool_acquire_seconds_total", st.AcquireDuration().Seconds())
+		if sqlDB, err := a.postgresRepo.DB().DB(); err == nil && sqlDB != nil {
+			st := sqlDB.Stats()
+			a.registry.Set("postgres_pool_max_conns", float64(st.MaxOpenConnections))
+			a.registry.Set("postgres_pool_total_conns", float64(st.OpenConnections))
+			a.registry.Set("postgres_pool_idle_conns", float64(st.Idle))
+			a.registry.Set("postgres_pool_acquired_conns", float64(st.InUse))
+			a.registry.Set("postgres_pool_empty_acquire_total", float64(st.WaitCount))
+			a.registry.Set("postgres_pool_acquire_seconds_total", st.WaitDuration.Seconds())
+		}
 	}
 }
 
@@ -805,7 +806,7 @@ func (r appJobRunner) Go(fn func(context.Context)) {
 	r.app.runBg(func() { fn(r.app.ctx) })
 }
 
-// nextDailyScheduleTime returns the next firing instant in loc at hour:minute strictly after now.
+// nextDailyScheduleTime 返回 loc 时区下严格晚于 now 的下一次 hour:minute 触发时刻。
 func nextDailyScheduleTime(now time.Time, hour, minute int, loc *time.Location) time.Time {
 	if loc == nil {
 		loc = model.ReportZone

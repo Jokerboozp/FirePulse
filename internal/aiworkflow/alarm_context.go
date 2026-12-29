@@ -18,10 +18,8 @@ import (
 	"iot-platform/internal/ports"
 )
 
-// Alarm analysis context: one block per source, each with its own byte budget
-// so a large block cannot crowd out the others. The total stays well below
-// the 30 KiB workflow input limit, leaving room for the instructions and
-// knowledge evidence.
+// 告警研判上下文：按数据来源分块，每块设定独立字节预算，防止单个大块挤占其余块；
+// 总量远低于 30 KiB 工作流输入上限，为指令文本与知识证据预留空间。
 const (
 	alarmContextSiteWindowMs  = 2 * 60 * 60 * 1000
 	alarmContextHistoryWindow = 90 * 24 * time.Hour
@@ -43,23 +41,21 @@ var alarmContextBudgets = map[string]int{
 	"domainEvidence":     4 << 10,
 }
 
-// alarmContextOrder is the order of the blocks in the prompt.
+// alarmContextOrder 定义各上下文块在提示词中的排列顺序。
 var alarmContextOrder = []string{"alarm", "device", "propertyHistory", "location", "siteAlarms", "rule", "domainEvidence", "dispositionHistory", "similarAlarms", "deviceSignals"}
 
-// alarmContext is the verified data an alarm analysis is given.
+// alarmContext 保存传递给告警研判模型的已核实上下文数据。
 type alarmContext struct {
 	blocks    map[string]any
 	providers []model.PluginResult
-	// omitted names blocks dropped or shortened to fit their budget.
+	// omitted 记录因超出预算被截断或省略的上下文块名称。
 	omitted []string
-	// symptoms are short facts, such as "温度 85℃ 持续上升", used to search
-	// the knowledge base.
+	// symptoms 为用于知识库检索的简短事实描述（如“温度 85℃ 持续上升”）。
 	symptoms []string
 }
 
-// buildAlarmContext gathers the analysis context of alarm. Reads go through
-// the request's scoped repository, so neighbouring alarms only include devices
-// the requester may see. A failed optional read leaves its block out.
+// buildAlarmContext 收集单条告警的研判上下文。所有查询均经由带权限范围的仓储执行，
+// 因此周边告警仅包含调用方可见的设备；可选块读取失败时直接省略该块。
 func (e *Service) buildAlarmContext(ctx context.Context, alarm model.Alarm) alarmContext {
 	c := alarmContext{blocks: map[string]any{}}
 	c.blocks["alarm"] = alarmSummary(alarm, true)
@@ -196,8 +192,8 @@ type alarmWindowSnapshot struct {
 	err       error
 }
 
-// diagnosisScanCache shares bounded alarm-window scans across alarmDispositionHistory
-// and DiagnosisProviders running concurrently within one buildAlarmContext call.
+// diagnosisScanCache 在单次 buildAlarmContext 调用内，为并发执行的
+// alarmDispositionHistory 与各 DiagnosisProvider 共享有界告警窗口扫描结果。
 type diagnosisScanCache struct {
 	repo           ports.Repository
 	loadCtx        context.Context
@@ -367,7 +363,7 @@ func (e *Service) collectDomainEvidence(ctx context.Context, alarm model.Alarm, 
 	return out, statuses
 }
 
-// payload returns the context blocks in prompt order.
+// payload 按提示词顺序输出各上下文块。
 func (c alarmContext) payload() []map[string]any {
 	out := []map[string]any{}
 	for _, name := range alarmContextOrder {
@@ -381,8 +377,7 @@ func (c alarmContext) payload() []map[string]any {
 	return out
 }
 
-// fitBudgets shortens list blocks from the end and drops any other block that
-// exceeds its budget.
+// fitBudgets 对超预算的列表块从末尾截断，对其余超预算块直接丢弃。
 func (c *alarmContext) fitBudgets() {
 	for _, name := range alarmContextOrder {
 		block, ok := c.blocks[name]
@@ -396,8 +391,7 @@ func (c *alarmContext) fitBudgets() {
 		c.omitted = append(c.omitted, name)
 		switch list := block.(type) {
 		case []plugin.EvidenceBlock:
-			// Water-filling budget allocation: smaller blocks keep their exact
-			// size and remaining budget flows to larger blocks before trimming.
+			// 注水法预算分配：小块保持原始体积，剩余预算优先流向大块后再执行裁剪。
 			sizes := make([]int, len(list))
 			for i, b := range list {
 				sizes[i] = jsonSize(b)
@@ -482,8 +476,7 @@ func jsonSize(v any) int {
 	return len(b)
 }
 
-// alarmSummary keeps the facts of an alarm without its raw payloads. With
-// details, small detail values are kept for the alarm being analysed.
+// alarmSummary 保留告警核心事实而不携带原始报文；details 为 true 时为当前研判告警保留小型明细字段。
 func alarmSummary(a model.Alarm, details bool) map[string]any {
 	out := map[string]any{"alarmId": a.ID, "deviceId": a.DeviceID, "alarmType": a.AlarmType, "alarmLevel": a.AlarmLevel, "status": a.Status, "source": a.Source,
 		"firstTriggeredAt": a.FirstTriggeredAt, "lastTriggeredAt": a.LastTriggeredAt, "triggerCount": a.TriggerCount}
@@ -515,8 +508,7 @@ func alarmSummary(a model.Alarm, details bool) map[string]any {
 	return out
 }
 
-// alarmsNearby lists alarms of other devices on the same floor (or building)
-// within two hours before the alarm, newest first.
+// alarmsNearby 查询告警发生前 2 小时内同楼层（或同建筑）其他设备的告警，按时间倒序排列。
 func (e *Service) alarmsNearby(ctx context.Context, alarm model.Alarm) map[string]any {
 	locator := e.engine.Locator
 	if locator == nil {
@@ -553,8 +545,7 @@ func (e *Service) alarmsNearby(ctx context.Context, alarm model.Alarm) map[strin
 
 var errAlarmScanLimit = errors.New("alarm scan limit")
 
-// alarmDispositionHistory counts how this device's earlier alarms of the same
-// type were verified on site in the last 90 days.
+// alarmDispositionHistory 统计该设备近 90 天同类告警的现场人工核实结果。
 func (e *Service) alarmDispositionHistory(ctx context.Context, alarm model.Alarm) map[string]any {
 	results := map[string]int{}
 	total, verified := 0, 0
@@ -594,9 +585,8 @@ func (e *Service) alarmDispositionHistory(ctx context.Context, alarm model.Alarm
 	return out
 }
 
-// alarmSymptoms describes the measurements behind an alarm for the knowledge
-// search: properties beyond their thresholds or valid range first, each with
-// its latest value, unit and recent trend.
+// alarmSymptoms 提炼告警背后的关键测点现象供知识检索：越阈或超量程属性优先，
+// 每条包含最新值、单位与近期变化趋势。
 func alarmSymptoms(history []map[string]any) []string {
 	type symptom struct {
 		text     string
@@ -648,7 +638,7 @@ func alarmSymptoms(history []map[string]any) []string {
 	return out
 }
 
-// deviceSignalsContext lists a device's current signals for AI analysis.
+// deviceSignalsContext 查询设备当前的健康异常信号供 AI 研判使用。
 func (e *Service) deviceSignalsContext(ctx context.Context, tenant, device string) []map[string]any {
 	if e.engine.DeviceSignals == nil {
 		return nil
@@ -668,9 +658,8 @@ func (e *Service) deviceSignalsContext(ctx context.Context, tenant, device strin
 	return out
 }
 
-// fitPrompt renders the context with render and, while the result exceeds
-// the budget, drops whole blocks from the least important end
-// (alarmContextOrder reversed); the alarm itself is always kept.
+// fitPrompt 使用 render 渲染上下文；若超出总预算，则按 alarmContextOrder 逆序从低优先级块开始整块丢弃，
+// 始终保留 alarm 主块。
 func (c *alarmContext) fitPrompt(render func([]map[string]any) string, maxBytes, maxUnits int) string {
 	blocks := make(map[string]any, len(c.blocks))
 	for name, block := range c.blocks {

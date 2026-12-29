@@ -14,9 +14,8 @@ func (e *Engine) applyComponentAlarms(ctx context.Context, msg model.StandardMes
 	if len(components) == 0 {
 		return nil
 	}
-	// A controller reports up to hundreds of components in one message; the
-	// device name and cameras are the same for all of them, and pending
-	// outbox events are drained once after every component is stored.
+	// 控制器单条报文可能携带数百个部件；它们的设备名与联动摄像头相同，
+	// 且在全部部件落库后只需统一排空一次发件箱事件。
 	deviceName := e.alarmDeviceName(ctx, msg.TenantID, msg.DeviceID)
 	defer e.flushOutbox(ctx)
 	var alarmType, level string
@@ -57,8 +56,8 @@ func (e *Engine) applyComponentAlarms(ctx context.Context, msg model.StandardMes
 				return err
 			}
 			if event == "recovered" {
-				// TopicAlarmRecovered is committed atomically in the outbox by
-				// ApplyComponentAlarm and drained by defer e.flushOutbox(ctx).
+				// TopicAlarmRecovered 已由 ApplyComponentAlarm 原子写入发件箱，
+				// 并通过 defer e.flushOutbox(ctx) 统一排空投递。
 				e.publishRealtime(ctx, model.TopicAlarmRecovered, saved.MQTTTopic("recovered"), mustJSON(saved))
 			} else if event != "" {
 				payload := mustJSON(saved)
@@ -72,7 +71,7 @@ func (e *Engine) applyComponentAlarms(ctx context.Context, msg model.StandardMes
 	return nil
 }
 
-// componentAlarmContent names the component and where it is installed.
+// componentAlarmContent 拼接部件名称及其安装位置。
 func componentAlarmContent(component model.ComponentStatus) string {
 	name := component.Name
 	if name == "" {

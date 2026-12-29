@@ -8,8 +8,7 @@ import (
 	"iot-platform/internal/ports"
 )
 
-// ListManagedDevicesFiltered keeps the same ordering as the database adapter:
-// newest update first, then device ID.
+// ListManagedDevicesFiltered 与数据库适配器保持一致排序：按更新时间降序，再按设备 ID 降序。
 func (r *Repository) ListManagedDevicesFiltered(_ context.Context, f ports.DeviceFilter, limit, offset int) ([]model.ManagedDevice, int, error) {
 	r.mu.RLock()
 	out := []model.ManagedDevice{}

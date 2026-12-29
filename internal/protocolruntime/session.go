@@ -62,8 +62,7 @@ func (s *listenerSession) receiveTCP() {
 				consumed, needMore, frameErr := s.frame(buffer, false)
 				var transient transientFrameError
 				if errors.As(frameErr, &transient) {
-					// Keep the connection: closing every session during
-					// backpressure would turn into a reconnect storm.
+					// 保持连接不断开：在背压期间关闭所有会话会引发重连风暴。
 					s.host.owner.dropped.Add(1)
 					s.host.owner.warn("protocol TCP frame dropped, device will retransmit", frameErr)
 					buffer = consumeFrameBuffer(buffer, consumed)
@@ -119,8 +118,7 @@ func (s *listenerSession) processUDP() {
 	}
 }
 
-// prepareRelease selects the release under the session I/O lock without
-// holding s.mu across repository/coordinator lookups.
+// prepareRelease 在会话 I/O 锁保护下选择协议版本，避免在查询仓储或协调器期间持有 s.mu。
 func (s *listenerSession) prepareRelease(ctx context.Context, p model.DeviceAccessProfile) (model.ProtocolRelease, json.RawMessage, error) {
 	s.mu.Lock()
 	if s.closed || s.host.ctx.Err() != nil {
@@ -218,7 +216,7 @@ func (s *listenerSession) frame(data []byte, datagram bool) (int, bool, error) {
 		if datagram {
 			return 0, false, errors.New("protocol datagram exceeds configured frame limit")
 		}
-		// A TCP read may contain the start of the next frame.
+		// 单次 TCP 读取可能包含下一帧的起始字节。
 		data = data[:limit]
 	}
 	if sessionDeviceID != "" {
@@ -309,8 +307,8 @@ func (s *listenerSession) frame(data []byte, datagram bool) (int, bool, error) {
 	}
 	payload, _ := json.Marshal(strings.ToUpper(hex.EncodeToString(data[:response.Consumed])))
 	raw := model.RawMessage{Source: "go-protocol-" + p.Network + "-listener", TenantID: p.TenantID, ProductID: p.ProductID, DeviceID: device.ID, DeviceName: device.Name, Protocol: release.ProtocolID, Transport: strings.ToUpper(p.Network), PayloadFormat: "hex", Payload: payload, RemoteAddress: s.remote, ProtocolID: release.ProtocolID, ProtocolVersion: release.Version, PointTableVersion: release.PointTableVersion, CollectorID: p.CollectorID, Metadata: map[string]any{"profileId": p.ID, "profileFingerprint": p.ConfigurationFingerprint()}}
-	// Decode runs in a fresh process, possibly asynchronously or during replay.
-	// Preserve the state from before this frame instead of consulting a live session.
+	// 解码会在独立进程中执行，且可能是异步或历史回放；
+	// 须保存本帧处理前的会话状态快照，而不是去读取实时会话。
 	if len(stateSnapshot) > 0 {
 		raw.Metadata["protocolState"] = append(json.RawMessage(nil), stateSnapshot...)
 	}
@@ -403,7 +401,7 @@ func (s *listenerSession) replyAndAck(release model.ProtocolRelease, response pr
 	return nil
 }
 
-// write is serialized by the session lock with ingress and command encoding.
+// write 由会话锁与入站处理及命令编码串行化。
 func (s *listenerSession) write(data []byte) error {
 	if s.conn != nil {
 		_ = s.conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
@@ -427,13 +425,11 @@ func (s *listenerSession) write(data []byte) error {
 	return err
 }
 
-// ErrListenerNotLocal means this process does not run the access profile's
-// listener, so it holds none of its device sessions.
+// ErrListenerNotLocal 表示当前进程未运行该接入配置的监听器，因此不持有其任何设备会话。
 var ErrListenerNotLocal = errors.New("protocol listener is not running")
 
-// Command dispatches through the package that owns the online session. A
-// nonempty correlationId waits for matching, successfully ingested ingress;
-// packages without correlation support return an explicit sent status.
+// Command 通过持有在线会话的协议包下发命令。
+// correlationId 非空时会等待匹配且成功摄入的上行帧；不支持关联的协议包直接返回明确的已发送状态。
 func (r *Listeners) Command(ctx context.Context, tenant, profileID, deviceID string, command map[string]any) (map[string]any, error) {
 	r.mu.Lock()
 	h := r.hosts[listenerKey(tenant, profileID)]
@@ -499,8 +495,7 @@ func (r *Listeners) sendSessionCommand(ctx context.Context, s *listenerSession, 
 	if err != nil {
 		return true, nil, err
 	}
-	// s.mu is unlocked before registering clearBusy, so a panic inside
-	// encodeCommand or write never self-deadlocks on s.mu.
+	// 注册清理回调前已释放 s.mu，因此 encodeCommand 或 write 内部发生 panic 时不会在 s.mu 上自死锁。
 	defer func() {
 		s.mu.Lock()
 		s.commandBusy = false
@@ -584,7 +579,7 @@ func (r *Listeners) sendSessionCommand(ctx context.Context, s *listenerSession, 
 	case result := <-ch:
 		return true, result.value, result.err
 	case <-waitCtx.Done():
-		s.close() // Late responses must never satisfy a later query on this connection.
+		s.close() // 迟到的响应绝不能匹配到该连接上的后续查询。
 		return true, nil, fmt.Errorf("wait protocol command reply: %w", waitCtx.Err())
 	}
 }

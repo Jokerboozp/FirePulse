@@ -14,13 +14,13 @@ import (
 	"time"
 )
 
-// Admin uses dedicated EMQX API credentials. Errors never include response bodies
-// or authentication material. Ban first, then kick, so stale JWTs cannot reconnect.
+// Admin 使用专用的 EMQX API 凭据；错误信息不包含响应体或认证信息。
+// 先封禁再踢下线，确保过期的 JWT 无法重新连接。
 type Admin struct {
 	URL, Key, Secret string
 	Client           *http.Client
-	// ToolUsername is the only password-database identity that may coexist
-	// with JWT topic consumers. Its namespace must not overlap those consumers.
+	// ToolUsername 是唯一允许与 JWT 主题消费者共存的密码库账号，
+	// 其命名空间不得与这些消费者重叠。
 	ToolUsername string
 }
 
@@ -123,10 +123,8 @@ func (a *Admin) RevokeUsername(ctx context.Context, username string) error {
 	return errors.New("EMQX client cleanup limit reached")
 }
 
-// SessionQueue returns the broker-side queue length of a client session and
-// how many messages the broker dropped because that queue was full. For the
-// platform's own inbox session a growing drop count means devices received
-// PUBACK for messages the platform never got.
+// SessionQueue 返回客户端会话在 Broker 侧的队列长度，以及因队列已满而丢弃的消息数。
+// 对于平台自身的收件箱会话，丢弃数持续增长意味着设备收到了 PUBACK，但平台并未收到对应消息。
 func (a *Admin) SessionQueue(ctx context.Context, clientID string) (queued, dropped int64, err error) {
 	if a.Key == "" || a.Secret == "" {
 		return 0, 0, errors.New("EMQX API credentials unavailable")
@@ -141,9 +139,8 @@ func (a *Admin) SessionQueue(ctx context.Context, clientID string) (queued, drop
 	return info.MqueueLen, info.MqueueDropped, nil
 }
 
-// CheckTopicAuthorization verifies the running broker rather than inferring
-// authorization from environment settings. It never returns broker secrets.
-// Consumer tokens must also end their exact allow-list with explicit deny rules.
+// CheckTopicAuthorization 直接校验运行中的 Broker，而不根据环境变量推断授权状态，
+// 且永不返回 Broker 密钥。消费者令牌还必须在精确白名单末尾附带显式拒绝规则。
 func (a *Admin) CheckTopicAuthorization(ctx context.Context) error {
 	if a.Key == "" || a.Secret == "" {
 		return errors.New("EMQX API credentials unavailable")
@@ -180,9 +177,9 @@ func (a *Admin) CheckTopicAuthorization(ctx context.Context) error {
 		if !source.Enable {
 			continue
 		}
-		// File rules may retain dashboard/loopback allowances for the broker.
-		// Our JWT has explicit final deny rules and never falls through to them.
-		// Dynamic sources have additional failure semantics and are not verified.
+		// 文件规则可能保留了 Broker 自身的 Dashboard/回环放行项。
+		// 平台签发的 JWT 末尾包含显式拒绝规则，不会穿透到文件规则。
+		// 动态授权源具有额外的失败语义，因此不予校验。
 		if source.Type != "file" {
 			return errors.New("MQTT topic authorization cannot verify the configured fallback authorization source")
 		}
@@ -243,9 +240,8 @@ type topicJWTAuthenticator struct {
 	} `json:"verify_claims"`
 }
 
-// A username database before JWT permits the one operator tool account, while
-// unknown usernames continue to the JWT authenticator. Enumerating its users
-// prevents an extra password identity from impersonating a managed consumer.
+// 在 JWT 之前配置用户名密码库仅用于放行单个运维工具账号，
+// 未知用户名会继续进入 JWT 认证器。枚举该库中的用户可防止额外密码账号冒充受管消费者。
 func (a *Admin) checkTopicAuthentication(ctx context.Context, path string, chain []topicJWTAuthenticator) error {
 	jwtChain := make([]topicJWTAuthenticator, 0, 1)
 	hasTools := false

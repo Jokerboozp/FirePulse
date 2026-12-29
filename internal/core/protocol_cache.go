@@ -7,9 +7,8 @@ import (
 	"iot-platform/internal/model"
 )
 
-// protocolCacheTTL bounds how long another replica may keep using a product's
-// previous protocol binding or a release's previous status; changes made
-// through this process take effect immediately via ProtocolsChanged.
+// protocolCacheTTL 限制其他副本继续使用产品旧协议绑定或旧版本状态的时长；
+// 本进程内的变更会通过 ProtocolsChanged 立即生效。
 const protocolCacheTTL = 2 * time.Second
 
 type protocolCache struct {
@@ -19,8 +18,7 @@ type protocolCache struct {
 	packages lookupCache[model.ProtocolPackage]
 }
 
-// Missing bindings, products and packages are cached briefly; other repository
-// failures are retried. Releases only cache successful lookups.
+// 缺失的绑定、产品与协议包会短暂缓存，其他仓储错误则重试；协议版本仅缓存查询成功的结果。
 func (e *Engine) productBinding(ctx context.Context, tenantID, productID string) (model.ProductProtocolBinding, error) {
 	return e.protocols.bindings.get(ctx, tenantID, productID, protocolCacheTTL, true, func(ctx context.Context) (model.ProductProtocolBinding, error) {
 		return e.Repo.GetProductProtocolBinding(ctx, tenantID, productID)
@@ -45,8 +43,7 @@ func (e *Engine) cachedProtocolPackage(ctx context.Context, tenantID, packageID 
 	})
 }
 
-// ProtocolsChanged must be called after a tenant's product bindings or protocol
-// releases are switched, published, revoked or deleted.
+// ProtocolsChanged 必须在租户的产品协议绑定或协议版本发生切换、发布、吊销或删除后调用。
 func (e *Engine) ProtocolsChanged(tenantID string) {
 	e.protocols.bindings.invalidate(tenantID)
 	e.protocols.releases.invalidate(tenantID)

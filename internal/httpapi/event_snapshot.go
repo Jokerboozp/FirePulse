@@ -13,22 +13,20 @@ import (
 	"iot-platform/internal/ports"
 )
 
-// eventSnapshotTTL bounds how stale polled alarms and device states can be.
-// Every signed-in page polls /api/v1/events, so tenant data is read once per
-// window per user/access version. Authorization is applied before pagination.
+// eventSnapshotTTL 限制轮询告警与设备状态的最大陈旧时间。
+// 每个已登录页面都会轮询 /api/v1/events，因此租户数据在窗口内按用户/访问版本只读一次；
+// 鉴权过滤在分页之前生效。
 const eventSnapshotTTL = 2 * time.Second
 const eventSnapshotLimit = 100
 
-// eventSnapshotViews bounds retained snapshots: one per tenant for users who
-// see every device, plus one per restricted user view.
+// eventSnapshotViews 限制常驻快照视图上限：每个租户全设备用户共享一份，其余每个受限用户视图各占一份。
 const eventSnapshotViews = 1024
 
 type eventSnapshot struct {
 	alarms     []model.Alarm
 	states     []model.DeviceState
 	stateTotal int
-	// alarmRevs and stateRevs hold each row's revision; seq is the tenant's
-	// revision when the snapshot loaded.
+	// alarmRevs 与 stateRevs 保存各行版本号；seq 为快照加载时的租户版本号。
 	alarmRevs []int64
 	stateRevs []int64
 	seq       int64
@@ -48,13 +46,13 @@ func newEventSnapshots() *eventSnapshots {
 	return &eventSnapshots{tenants: map[string]*eventSnapshot{}, now: time.Now, revisions: newEventRevisions()}
 }
 
-// eventSnapshotStore reads the alarms and states of an event snapshot.
+// eventSnapshotStore 读取事件快照所需的告警与设备状态。
 type eventSnapshotStore interface {
 	ports.AlarmStore
 	ports.DeviceStateStore
 }
 
-// snapshot returns the tenant's shared snapshot with row revisions.
+// snapshot 返回带行版本号的租户共享事件快照。
 func (c *eventSnapshots) snapshot(ctx context.Context, repo eventSnapshotStore, tenant string, view ...string) (*eventSnapshot, error) {
 	key := tenant
 	if len(view) > 0 {
@@ -75,8 +73,7 @@ func (c *eventSnapshots) snapshot(ctx context.Context, repo eventSnapshotStore, 
 	}
 	if entry == nil {
 		entry = &eventSnapshot{ready: make(chan struct{})}
-		// Bound retained views and their revision maps; the least recently
-		// loaded finished views go first.
+		// 限制常驻视图及其版本映射规模，优先淘汰最早加载完成的视图。
 		for len(c.tenants) >= eventSnapshotViews {
 			oldest, found := "", false
 			var oldestAt time.Time
@@ -100,7 +97,7 @@ func (c *eventSnapshots) snapshot(ctx context.Context, repo eventSnapshotStore, 
 		}
 		c.tenants[key] = entry
 		c.mu.Unlock()
-		// The load is shared, so it must not be cancelled with the first caller.
+		// 该加载过程被多个请求共享，不得随首个调用方取消而中断。
 		loadCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 		entry.alarms, entry.states, entry.stateTotal, entry.err = loadEventSnapshot(loadCtx, repo, tenant)
 		cancel()
@@ -129,8 +126,7 @@ func loadEventSnapshot(ctx context.Context, repo eventSnapshotStore, tenant stri
 	if err != nil {
 		return nil, nil, 0, err
 	}
-	// Event payloads are notifications; full details remain behind the existing
-	// permission-checked detail and paginated list endpoints.
+	// 事件负载仅作通知使用；完整详情仍由带权限校验的详情与分页列表接口提供。
 	for i := range alarms {
 		alarms[i].Details = nil
 	}

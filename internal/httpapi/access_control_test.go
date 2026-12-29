@@ -48,13 +48,13 @@ func TestAccessControlLifecycleAndIsolation(t *testing.T) {
 	api.request(t, "POST", "/api/v1/access/users", root, user, 200)
 	session := login("demo_user", "initial-password-test", "tenant_a", 200)
 	token := session["accessToken"].(string)
-	// The header shows the user's own roles; every managed token says "operator".
+	// 顶栏显示用户自身的业务角色名；所有托管令牌的角色字段均为 "operator"。
 	if fmt.Sprint(session["roleNames"]) != "[设备查看]" || fmt.Sprint(api.request(t, "GET", "/api/v1/auth/me", token, nil, 200)["roleNames"]) != "[设备查看]" {
 		t.Fatalf("role names missing: %v", session["roleNames"])
 	}
 	login("demo_user", "initial-password-test", "tenant_b", 401)
 	api.request(t, "GET", "/api/v1/device-registry", token, nil, 200)
-	api.request(t, "GET", "/api/v1/products", token, nil, 200) // Read-only lookup for device editor.
+	api.request(t, "GET", "/api/v1/products", token, nil, 200) // 设备编辑页所需的只读查询。
 	api.request(t, "POST", "/api/v1/device-registry", token, map[string]string{}, 403)
 	api.request(t, "GET", "/api/v1/access/users", token, nil, 403)
 	api.request(t, "GET", "/api/v2/protocols/test/releases/v1/package", token, nil, 403)
@@ -69,7 +69,7 @@ func TestAccessControlLifecycleAndIsolation(t *testing.T) {
 			t.Fatal("password hash exposed")
 		}
 	}
-	// Permissions are loaded on every request, so existing tokens reflect role edits.
+	// 每次请求都会重新加载权限，因此已有令牌会立即反映角色编辑结果。
 	role["permissions"] = []string{"menu:devices", "POST /api/v1/device-registry"}
 	api.request(t, "PUT", "/api/v1/access/roles/device_reader", root, role, 200)
 	api.request(t, "POST", "/api/v1/device-registry", token, map[string]string{}, 422)
@@ -102,7 +102,7 @@ func TestAccessControlLifecycleAndIsolation(t *testing.T) {
 	user["enabled"] = true
 	api.request(t, "POST", "/api/v1/access/users", root, user, 200)
 	api.request(t, "GET", "/api/v1/auth/me", token, nil, 401)
-	// Old revisions may not overwrite concurrent changes.
+	// 旧版本号不得覆盖并发写入的新状态。
 	if ok, err := repo.SaveAccessState(context.Background(), "tenant_a", state); err != nil || ok {
 		t.Fatal("stale access state was accepted")
 	}
@@ -111,9 +111,8 @@ func TestAccessControlLifecycleAndIsolation(t *testing.T) {
 		t.Fatal(err)
 	}
 	api.request(t, "GET", "/api/v1/device-registry", broker, nil, 403)
-	// Console broker credentials never collide with broker built-in accounts
-	// (the MQTT tool account defaults to the admin name) and never work as
-	// console tokens, for the built-in administrator either.
+	// 控制台 Broker 凭据不会与 Broker 内置账号冲突（MQTT 工具账号默认使用管理员名称），
+	// 且绝不能当作控制台令牌使用，内置管理员亦如此。
 	grant := api.request(t, "POST", "/api/v1/mqtt/token", root, nil, 200)
 	if grant["username"] != "web:root" {
 		t.Fatalf("broker username = %v", grant["username"])
@@ -173,7 +172,7 @@ func TestRoleDeviceScopeResolution(t *testing.T) {
 			}
 		})
 	}
-	// Tenant-wide menus require the resolved all-device scope, not the raw inherit value.
+	// 租户级菜单要求解析后的全设备范围，而非原始的 inherit 取值。
 	user := model.PlatformUser{DeviceScope: "inherit", RoleIDs: []string{"admin"}, Permissions: []string{"menu:devices", "menu:access"}}
 	if !effectivePermissions(state, user)["menu:access"] {
 		t.Fatal("inherited all-device menu lost")
@@ -251,7 +250,7 @@ func checkDeviceScopeHTTPIsolation(t *testing.T, repo ports.Repository) {
 	token := login("scope-user")
 	preview := map[string]any{"deviceId": "device-00", "rule": model.AlarmRule{TenantID: "tenant_b", Name: "试算", AlarmType: "FIRE", Level: "HIGH", Conditions: []model.RuleCondition{{Field: "temperature", Operator: ">", Value: 60}}}}
 	req("POST", "/api/v1/rules/preview", root, preview, 200)
-	// The rules menu requires all-device access even with a separate preview grant.
+	// 规则菜单即使单独授予了试算权限，仍要求具备全设备访问范围。
 	for _, id := range []string{"device-00", "device-01", "foreign-device"} {
 		preview["deviceId"] = id
 		req("POST", "/api/v1/rules/preview", token, preview, 403)
@@ -274,13 +273,13 @@ func checkDeviceScopeHTTPIsolation(t *testing.T, repo ports.Repository) {
 			t.Fatalf("%s total=%v", path, v["total"])
 		}
 	}
-	// A device outside the scope reads exactly like a missing one.
+	// 范围外的设备读取表现须与不存在的设备完全一致。
 	if v := req("GET", "/api/v1/device-registry/device-01/connection", token, nil, 404); v["code"] != nil {
 		t.Fatalf("a hidden device must not be disclosed: %v", v)
 	}
 	req("GET", "/api/v1/devices/device-01/properties/history?property=x", token, nil, 404)
 	req("GET", "/api/v1/alarms/alarm-device-01", token, nil, 404)
-	// Changes to out-of-scope resources are refused with a distinguishable code.
+	// 对范围外资源的写操作须以可区分的错误码拒绝。
 	if v := req("POST", "/api/v1/alarms/alarm-device-01/actions", token, map[string]string{"action": "ACK"}, 403); v["code"] != "DEVICE_SCOPE_DENIED" {
 		t.Fatalf("scope denial of a change must be distinguishable: %v", v)
 	}
@@ -303,9 +302,9 @@ func checkDeviceScopeHTTPIsolation(t *testing.T, repo ports.Repository) {
 		t.Fatalf("permission denial must be distinguishable: %v", v)
 	}
 	req("POST", "/api/v1/ai/chat", token, map[string]string{"question": "列出所有设备"}, 403)
-	// Conversations follow the assistant permission, not the menu alone.
+	// 对话接口跟随智能助手权限，而非仅凭菜单权限放行。
 	req("GET", "/api/v1/ai/conversations?workflowId=ops-assistant", token, nil, 403)
-	// Even a broad dashboard/alarms grant cannot replace device access.
+	// 即使授予了概览与告警菜单权限，也不能替代设备访问权限。
 	u["permissions"] = []string{"menu:alarms", "menu:dashboard"}
 	u["deviceScope"] = "all"
 	req("PUT", "/api/v1/access/users/scope-user", root, u, 200)
@@ -319,11 +318,11 @@ func checkDeviceScopeHTTPIsolation(t *testing.T, repo ports.Repository) {
 	if v["devices"].(float64) != 0 || v["activeAlarms"].(float64) != 0 {
 		t.Fatal("dashboard ignores device menu")
 	}
-	// Cross-tenant grants rejected by storage lookup, not only the picker.
+	// 跨租户设备授权须在存储查询层拦截，不能仅靠前端选择器限制。
 	u["deviceScope"] = "selected"
 	u["deviceIds"] = []string{"foreign-device"}
 	req("PUT", "/api/v1/access/users/scope-user", root, u, 422)
-	// Existing users with no explicit data grant fail closed.
+	// 未显式配置数据范围的已有用户默认按安全收口（无设备）处理。
 	u["permissions"] = perms
 	delete(u, "deviceScope")
 	delete(u, "deviceIds")
@@ -375,7 +374,7 @@ func TestOnboardingFollowsDevicePermissions(t *testing.T) {
 	req("POST", "/api/v1/access/users", root, user, 200)
 	token := login("installer", "installer-password")
 
-	// Adding a device uses the ordinary add-device permission.
+	// 新增设备使用常规的新增设备权限。
 	req("POST", "/api/v1/onboarding", token, enroll("published-1", false), 201)
 	req("GET", "/api/v1/onboarding/preflight?productId=product", token, nil, 200)
 	req("POST", "/api/v1/onboarding", token, enroll("device-1", false), 201)
@@ -391,7 +390,7 @@ func TestOnboardingFollowsDevicePermissions(t *testing.T) {
 	req("PUT", "/api/v1/access/roles/installer", root, role, 200)
 	req("POST", "/api/v1/onboarding", token, enroll("device-4", false), 403)
 
-	// Users limited to selected devices cannot add devices or inspect templates here.
+	// 仅授权部分设备的用户不能在此新增设备或查看模板。
 	role["permissions"] = []string{"menu:devices", "POST /api/v1/device-registry"}
 	req("PUT", "/api/v1/access/roles/installer", root, role, 200)
 	user["deviceScope"], user["deviceIds"] = "selected", []string{"device-1"}
@@ -403,7 +402,7 @@ func TestOnboardingFollowsDevicePermissions(t *testing.T) {
 		t.Fatal("limited user added a device")
 	}
 
-	// The wizard has no separate grant, and removed routes are hidden from saved roles.
+	// 接入向导不设独立权限项，已移除的路由也会从已保存角色中隐藏。
 	for _, item := range api.permissionCatalog() {
 		if strings.Contains(item.ID, "/onboarding") {
 			t.Fatalf("catalog lists %s", item.ID)
@@ -513,7 +512,7 @@ func testAssistantDeviceScope(t *testing.T, inherited bool) {
 		return content[0].(map[string]any)["text"].(string)
 	}
 	first := chat(token)
-	// Verify the MCP handshake before calling scoped tools.
+	// 调用受范围约束的工具前先验证 MCP 握手流程。
 	handshake := req("POST", "/mcp/workflow", first.MCPToken, map[string]any{"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": map[string]any{"protocolVersion": "2025-03-26", "capabilities": map[string]any{}, "clientInfo": map[string]any{"name": "runtime-test", "version": "1"}}}, 200)
 	if info, _ := handshake["result"].(map[string]any)["serverInfo"].(map[string]any); info == nil {
 		t.Fatalf("invalid MCP initialize reply: %v", handshake)
@@ -596,7 +595,7 @@ func testAssistantDeviceScope(t *testing.T, inherited bool) {
 	req("POST", "/api/v1/ai/reports", token, nil, 403)
 	req("GET", "/api/v1/rules", token, nil, 403)
 	if inherited {
-		// Same browser and MCP tokens must observe a role's device change immediately.
+		// 同一个浏览器令牌与 MCP 令牌须立即感知角色设备范围变更。
 		role["deviceIds"] = []string{"hidden"}
 		req("PUT", "/api/v1/access/roles/reader", root, role, 200)
 		tool(first.MCPToken, "query_device_latest", map[string]any{"deviceId": "allowed"}, true)
@@ -615,7 +614,7 @@ func testAssistantDeviceScope(t *testing.T, inherited bool) {
 		req("PUT", "/api/v1/access/roles/reader", root, role, 200)
 	}
 
-	// A role edit applies to already issued MCP credentials and starts fresh context.
+	// 角色编辑会立即作用于已签发的 MCP 凭据，并开启新的对话上下文。
 	role["permissions"] = base
 	req("PUT", "/api/v1/access/roles/reader", root, role, 200)
 	tool(first.MCPToken, "query_alarm_list", nil, true)
@@ -628,7 +627,7 @@ func testAssistantDeviceScope(t *testing.T, inherited bool) {
 	if req("GET", "/api/v1/auth/me", token, nil, 200)["accessVersion"] == identity["accessVersion"] {
 		t.Fatal("browser history authorization unchanged")
 	}
-	// All-device access still does not grant alarm or knowledge menus.
+	// 拥有全设备访问范围仍不自动授予告警或知识库菜单权限。
 	user["deviceScope"] = "all"
 	req("PUT", "/api/v1/access/users/reader", root, user, 200)
 	req("POST", "/mcp/workflow", first.MCPToken, map[string]any{}, 401)
@@ -636,7 +635,7 @@ func testAssistantDeviceScope(t *testing.T, inherited bool) {
 	all := chat(token)
 	tool(all.MCPToken, "query_device_latest", map[string]any{"deviceId": "hidden"}, false)
 	tool(all.MCPToken, "query_alarm_list", nil, true)
-	// No device grant remains empty even when the dashboard is assigned.
+	// 无设备授权时即使分配了概览菜单，数据结果仍为空。
 	role["permissions"] = append(append([]string{}, base...), "menu:dashboard")
 	req("PUT", "/api/v1/access/roles/reader", root, role, 200)
 	user["deviceScope"] = "none"
@@ -648,28 +647,28 @@ func testAssistantDeviceScope(t *testing.T, inherited bool) {
 	}
 	tool(none.MCPToken, "query_device_latest", map[string]any{"deviceId": "allowed"}, true)
 
-	// AI-only users may chat, but cannot invoke any data tool.
+	// 仅拥有 AI 权限的用户可对话，但不可调用任何业务数据工具。
 	role["permissions"] = []string{"menu:ai", "POST /api/v1/ai/chat", "POST /api/v1/ai/chat/stream"}
 	req("PUT", "/api/v1/access/roles/reader", root, role, 200)
 	aiOnly := chat(token)
 	tool(aiOnly.MCPToken, "query_device_latest", map[string]any{"deviceId": "allowed"}, true)
 	tool(aiOnly.MCPToken, "query_alarm_list", nil, true)
-	// Required knowledge evidence must not trigger an unauthorized prefetch.
+	// 要求知识证据的策略不得触发越权预取。
 	must(repo.SaveWorkflowKnowledgeBinding(ctx, model.WorkflowKnowledgeBinding{TenantID: "tenant-a", WorkflowID: "required-kb", RetrievalMode: "always", NoMatchPolicy: "require-evidence", TopK: 5}))
-	// The refusal is the user's missing grant, reported as such (not a gateway error).
+	// 缺失权限导致的拒绝应如实上报为用户权限不足（而非网关错误）。
 	if v := req("POST", "/api/v1/ai/chat", token, map[string]any{"question": "查询知识", "workflowId": "required-kb"}, 403); v["code"] != "AI_REQUEST_REJECTED" {
 		t.Fatalf("missing knowledge grant must be a rejected request: %v", v)
 	}
-	// Disabling a user invalidates the already issued MCP credential.
+	// 停用用户会立即使已签发的 MCP 凭据失效。
 	user["enabled"] = false
 	req("PUT", "/api/v1/access/users/reader", root, user, 200)
 	req("POST", "/mcp/workflow", aiOnly.MCPToken, map[string]any{}, 401)
-	// Neither user requests nor the MCP bridge contaminate administrators/background work.
+	// 普通用户请求与 MCP 桥接均不得污染管理员或后台任务上下文。
 	admin := chat(root)
 	if text := tool(admin.MCPToken, "query_alarm_list", nil, false); !strings.Contains(text, "hidden") || strings.Contains(text, "foreign") {
 		t.Fatal("administrator tenant scope", text)
 	}
-	// Managed users cannot fall back to the legacy, tenant-wide knowledge path.
+	// 托管用户不得回退到旧版租户级知识库路径。
 	engine.AIWorkflows = nil
 	user["enabled"] = true
 	req("PUT", "/api/v1/access/users/reader", root, user, 200)
@@ -682,8 +681,8 @@ func testAssistantDeviceScope(t *testing.T, inherited bool) {
 	}
 }
 
-// Alarm analysis follows the caller's role: knowledge-based results are stored
-// beside the knowledge-free one and only roles with knowledge access read them.
+// 告警研判遵循调用方角色权限：含知识库的结果与不含知识库的结果分开保存，
+// 仅具备知识库权限的角色可读取含知识库的研判结果。
 func TestAlarmAnalysisKnowledgeVariantFollowsRole(t *testing.T) {
 	ctx := context.Background()
 	repo := memory.NewRepository()
@@ -730,8 +729,7 @@ func TestAlarmAnalysisKnowledgeVariantFollowsRole(t *testing.T) {
 	}
 	plain, expert := login("plain", "plain-scope-password"), login("expert", "expert-scope-password")
 
-	// Without a workflow runtime the chat list stays empty, but the knowledge page can still
-	// manage documents for the alarm analysis Agent.
+	// 未配置工作流运行时对话列表保持为空，但知识库页面仍可管理告警研判智能体的文档。
 	if items := req("GET", "/api/v1/ai/workflows", root, nil, 200)["items"].([]any); len(items) != 0 {
 		t.Fatalf("chat workbench must not list business Agents: %v", items)
 	}
@@ -740,8 +738,7 @@ func TestAlarmAnalysisKnowledgeVariantFollowsRole(t *testing.T) {
 		t.Fatalf("knowledge page must offer the alarm analysis Agent: %v", items)
 	}
 
-	// AI business runs are authorised by the feature's permission, not by
-	// the chat assistant permission this role does not have.
+	// AI 业务运行按对应功能权限鉴权，而不要求该角色并不具备的智能助手对话权限。
 	plainClaims, err := api.auth.Parse(plain)
 	must(err)
 	identity := ports.AIRunIdentity{TenantID: plainClaims.TenantID, Username: "plain", ManagedUser: true, SessionVersion: plainClaims.SessionVersion, Scopes: []string{auth.ScopeQueryAlarmList}}
@@ -752,7 +749,7 @@ func TestAlarmAnalysisKnowledgeVariantFollowsRole(t *testing.T) {
 	businessToken, err := api.mcpAuth.IssueBusinessRunToken("tenant-a", identity, "run-business", aiworkflow.WorkflowAlarmAnalysis, identity.Scopes, nil, time.Minute)
 	must(err)
 	callTool(businessToken, 200)
-	// Run credentials use their own key: one signed with the session key fails.
+	// 运行凭据使用独立密钥签发：用会话密钥签发的令牌会被拒绝。
 	sessionSigned, err := api.auth.IssueBusinessRunToken("tenant-a", identity, "run-session-key", aiworkflow.WorkflowAlarmAnalysis, identity.Scopes, nil, time.Minute)
 	must(err)
 	callTool(sessionSigned, 401)
@@ -763,7 +760,7 @@ func TestAlarmAnalysisKnowledgeVariantFollowsRole(t *testing.T) {
 	must(err)
 	callTool(draftToken, 403)
 
-	// A knowledge-based result alone is invisible to a role without knowledge access.
+	// 仅存在含知识库的研判结果时，无知识库权限的角色不可见。
 	deviceAudience := devicescope.Audience(devicescope.With(ctx, devicescope.Scope{Tenant: "tenant-a", IDs: map[string]bool{"device-a": true}}))
 	must(repo.SaveAIAnalysis(ctx, model.AIAnalysis{TenantID: "tenant-a", AlarmID: "alarm-a", Summary: "引用知识", KnowledgeScope: model.AlarmAnalysisWorkflowID, DeviceAudience: deviceAudience, CreatedAt: 2000}))
 	req("GET", "/api/v1/ai/alarm-analysis/alarm-a", plain, nil, 404)
@@ -774,7 +771,7 @@ func TestAlarmAnalysisKnowledgeVariantFollowsRole(t *testing.T) {
 	if got := req("GET", "/api/v1/ai/alarm-analysis/alarm-a", plain, nil, 200)["summary"]; got != "未引用知识" {
 		t.Fatalf("plain role must read the knowledge-free variant, got %v", got)
 	}
-	// Results stored before scoped retrieval may hold tenant-wide knowledge.
+	// 引入分范围检索前保存的历史结果可能包含全租户知识。
 	must(repo.SaveAIAnalysis(ctx, model.AIAnalysis{TenantID: "tenant-a", AlarmID: "alarm-a", Summary: "历史结果", KnowledgeScope: model.AIAnalysisScopeLegacyTenant, DeviceAudience: deviceAudience, CreatedAt: 3000}))
 	if got := req("GET", "/api/v1/ai/alarm-analysis/alarm-a", plain, nil, 200)["summary"]; got != "未引用知识" {
 		t.Fatalf("legacy tenant-knowledge results must stay hidden from plain roles, got %v", got)
@@ -837,8 +834,7 @@ func TestScopedChildCountsStayInStorage(t *testing.T) {
 	}
 }
 
-// Children and state counts of a limited user are paged and counted by the
-// store over the grant, without reading the tenant's registry.
+// 受限用户的子设备分页与状态计数由存储层在授权范围内直接完成，无需读取全租户设备台账。
 func TestScopedChildrenAndStateCountsStayInStorage(t *testing.T) {
 	base := &noFullRegistryRepo{Repository: memory.NewRepository()}
 	ctx := devicescope.With(context.Background(), devicescope.Scope{Tenant: "t", IDs: map[string]bool{"g": true, "c1": true, "c3": true}})
@@ -860,8 +856,7 @@ func TestScopedChildrenAndStateCountsStayInStorage(t *testing.T) {
 	}
 }
 
-// Overview counts for a limited user cover only granted devices and their
-// alarms, and are computed by the store.
+// 受限用户的概览计数仅覆盖已授权设备及其告警，并由存储层直接计算。
 func TestScopedOverviewCountsStayInStorage(t *testing.T) {
 	base := &noFullRegistryRepo{Repository: memory.NewRepository()}
 	ctx := devicescope.With(context.Background(), devicescope.Scope{Tenant: "t", IDs: map[string]bool{"a": true}})
@@ -948,7 +943,7 @@ func TestAIRejectsPermissionChangesDuringKnowledgePrefetch(t *testing.T) {
 			if err == nil || len(workflows.Requests()) != 0 {
 				t.Fatalf("stale evidence sent to model: err=%v requests=%d", err, len(workflows.Requests()))
 			}
-			// A queued business run must also be rejected before any prefetch.
+			// 排队等待执行的业务运行在预取前同样须校验并拒绝过期权限。
 			if _, err = api.AuthorizeRun(aiRunContext(requestCtx, c), "tenant-a", aiworkflow.WorkflowOpsReport); err == nil {
 				t.Fatal("queued stale permission snapshot accepted")
 			}
@@ -1045,8 +1040,7 @@ func TestAIConfigurationIsPlatformOnly(t *testing.T) {
 	req("DELETE", "/api/v1/ai/workflows/x", legacy, nil, 403)
 }
 
-// An account administrator cannot hand out permissions they do not hold,
-// neither directly nor through a role.
+// 账号管理员不得直接或通过角色授予自己并不持有的权限。
 func TestAccountAdministratorsGrantOnlyWhatTheyHold(t *testing.T) {
 	repo := memory.NewRepository()
 	cfg := config.Load()
@@ -1106,17 +1100,17 @@ func TestManagedUserMustChangePasswordBeforeAccess(t *testing.T) {
 	session := req("POST", "/api/v1/auth/password", change, map[string]any{"currentPassword": "initial-password", "newPassword": "new-password-1"}, 200)
 	token := session["accessToken"].(string)
 	req("GET", "/api/v1/auth/me", token, nil, 200)
-	// The change token is single-use: the session version moved on.
+	// 改密令牌仅限单次使用：会话版本已递增。
 	req("POST", "/api/v1/auth/password", change, map[string]any{"currentPassword": "new-password-1", "newPassword": "new-password-2"}, 401)
 	login("duty", "initial-password", 401)
 	if login("duty", "new-password-1", 200)["accessToken"] == nil {
 		t.Fatal("normal login after the change")
 	}
-	// A logged-in user changes the password; other sessions end.
+	// 已登录用户修改密码后，其余会话全部失效。
 	again := req("POST", "/api/v1/auth/password", token, map[string]any{"currentPassword": "new-password-1", "newPassword": "new-password-2"}, 200)["accessToken"].(string)
 	req("GET", "/api/v1/auth/me", token, nil, 401)
 	req("GET", "/api/v1/auth/me", again, nil, 200)
-	// A reset can require another change.
+	// 管理员重置密码可再次要求用户首次登录改密。
 	req("POST", "/api/v1/access/users/duty/password", root, map[string]any{"password": "reset-password-1", "mustChangePassword": true}, 200)
 	if login("duty", "reset-password-1", 200)["passwordChangeRequired"] != true {
 		t.Fatal("reset must require a change")
@@ -1130,10 +1124,10 @@ func TestCachedAuthorizationFollowsAccessChanges(t *testing.T) {
 	user := map[string]any{"username": "viewer", "password": "viewer-password-1", "enabled": true, "permissions": []string{"menu:dashboard", "menu:rules"}, "deviceScope": "all"}
 	api.request(t, "POST", "/api/v1/access/users", root, user, 200)
 	token := api.request(t, "POST", "/api/v1/auth/login", "", map[string]any{"username": "viewer", "password": "viewer-password-1", "tenantId": "tenant_a"}, 200)["accessToken"].(string)
-	for i := 0; i < 3; i++ { // served from the cache
+	for i := 0; i < 3; i++ { // 命中缓存返回
 		api.request(t, "GET", "/api/v1/auth/me", token, nil, 200)
 	}
-	// Narrowing permissions applies to the next request.
+	// 收窄权限后在紧接着的下一次请求立即生效。
 	user["permissions"] = []string{"menu:dashboard"}
 	api.request(t, "PUT", "/api/v1/access/users/viewer", root, user, 200)
 	api.request(t, "GET", "/api/v1/auth/me", token, nil, 401)
@@ -1152,9 +1146,8 @@ func toStrings(v any) []string {
 	return out
 }
 
-// Every repository read that returns device data must be narrowed by
-// devicescope.Repository, or be listed here with the reason it cannot leak
-// devices outside the caller's scope. A new method fails until it is decided.
+// 所有返回设备数据的仓储读取方法都必须经 devicescope.Repository 收窄范围，
+// 或在此登记其不会泄露越权设备的原因；新增方法未审定前测试自动失败。
 func TestRepositoryDeviceReadsFollowDeviceScope(t *testing.T) {
 	reviewed := map[string]string{
 		"ApplyComponentAlarm":           "后台写入：组件告警",
@@ -1182,7 +1175,7 @@ func TestRepositoryDeviceReadsFollowDeviceScope(t *testing.T) {
 		"LoadMessageTopicConfig":        "消息主题服务按主题绑定用户的范围过滤",
 		"LoadSiteState":                 "单位建筑接口逐个点位按设备范围过滤",
 	}
-	// The scope wrapper lives in internal/devicescope; collect the methods it declares.
+	// 范围包装器位于 internal/devicescope，收集其声明的所有方法。
 	sources, err := filepath.Glob("../devicescope/*.go")
 	if err != nil {
 		t.Fatal(err)
@@ -1252,10 +1245,10 @@ func TestAccessAuditsFilterPaginationAndTenantIsolation(t *testing.T) {
 	adminA, _ := api.auth.IssueWithACL("admin", "tenant_a", "admin", nil, nil, time.Hour)
 	viewerA, _ := api.auth.IssueWithACL("viewer", "tenant_a", "viewer", nil, nil, time.Hour)
 
-	// Non-admin cannot read audit logs.
+	// 非管理员不可查看审计日志。
 	requestJSON(t, server.Client(), http.MethodGet, server.URL+"/api/v1/access/audits", viewerA, nil, 403)
 
-	// Admin only sees own tenant's logs, newest first.
+	// 管理员仅能看到所属租户的审计日志，按最新优先排序。
 	body := requestJSON(t, server.Client(), http.MethodGet, server.URL+"/api/v1/access/audits?page=1&pageSize=1", adminA, nil, 200)
 	if int(body["total"].(float64)) != 2 {
 		t.Fatalf("expected total=2 for tenant_a, got %v", body["total"])
@@ -1265,7 +1258,7 @@ func TestAccessAuditsFilterPaginationAndTenantIsolation(t *testing.T) {
 		t.Fatalf("expected newest audit aud_2 first, got %#v", items)
 	}
 
-	// Filtering by actor and targetType narrows results accurately.
+	// 按 actor 与 targetType 筛选可准确缩小结果范围。
 	filtered := requestJSON(t, server.Client(), http.MethodGet, server.URL+"/api/v1/access/audits?actor=alice&targetType=alarm", adminA, nil, 200)
 	if int(filtered["total"].(float64)) != 1 {
 		t.Fatalf("expected total=1 after filter, got %v", filtered["total"])
@@ -1286,12 +1279,12 @@ func TestManagedUserCannotEscalateViaPasswordResetOrAPIKey(t *testing.T) {
 		"username": api.cfg.AdminUser, "password": api.cfg.AdminPassword, "tenantId": "tenant_a",
 	}, 200)["accessToken"].(string)
 
-	// High-privileged user holds menu:rules + POST /api/v1/rules in addition to access management.
+	// 高权限用户除权限管理外还持有 menu:rules 与 POST /api/v1/rules。
 	requestJSON(t, server.Client(), http.MethodPost, server.URL+"/api/v1/access/users", root, map[string]any{
 		"username": "high-user", "password": "high-password-123", "enabled": true, "deviceScope": "all",
 		"permissions": []string{"menu:devices", "menu:rules", "POST /api/v1/rules"},
 	}, 200)
-	// Lower-privileged access admin can reset passwords and manage API keys, but lacks menu:rules.
+	// 较低权限的访问管理员可重置密码和管理 API Key，但不具备 menu:rules。
 	requestJSON(t, server.Client(), http.MethodPost, server.URL+"/api/v1/access/users", root, map[string]any{
 		"username": "low-admin", "password": "low-password-123", "enabled": true, "deviceScope": "all",
 		"permissions": []string{
@@ -1315,17 +1308,17 @@ func TestManagedUserCannotEscalateViaPasswordResetOrAPIKey(t *testing.T) {
 	requestJSON(t, server.Client(), http.MethodPost, server.URL+"/api/v1/access/roles", root, map[string]any{
 		"id": "rule-editors", "name": "规则编辑", "permissions": []string{"menu:rules"},
 	}, 200)
-	// An empty replacement grant cannot be used to modify a more privileged target.
+	// 不得使用空的替换权限集去修改更高权限的目标。
 	requestJSON(t, server.Client(), http.MethodPut, server.URL+"/api/v1/access/users/high-user", lowToken, map[string]any{"enabled": false}, 403)
 	requestJSON(t, server.Client(), http.MethodPut, server.URL+"/api/v1/access/roles/rule-editors", lowToken, map[string]any{"name": "空角色"}, 403)
 	requestJSON(t, server.Client(), http.MethodDelete, server.URL+"/api/v1/access/roles/rule-editors", lowToken, nil, 403)
 	requestJSON(t, server.Client(), http.MethodDelete, server.URL+"/api/v1/access/api-keys/"+highKey, lowToken, nil, 403)
 	requestJSON(t, server.Client(), http.MethodDelete, server.URL+"/api/v1/access/users/high-user", lowToken, nil, 403)
-	// Resetting a higher-privileged user's password must be denied with 403.
+	// 重置更高权限用户的密码必须返回 403 拒绝。
 	requestJSON(t, server.Client(), http.MethodPost, server.URL+"/api/v1/access/users/high-user/password", lowToken, map[string]any{
 		"password": "hijacked-password-123",
 	}, 403)
-	// Creating, updating or rotating an API key bound to a higher-privileged user must be denied with 403.
+	// 创建、更新或轮换绑定到更高权限用户的 API Key 必须返回 403 拒绝。
 	requestJSON(t, server.Client(), http.MethodPost, server.URL+"/api/v1/access/api-keys", lowToken, map[string]any{
 		"name": "esc-key", "username": "high-user", "capabilities": []string{model.APICapabilityAlarmsRead},
 	}, 403)
@@ -1333,7 +1326,7 @@ func TestManagedUserCannotEscalateViaPasswordResetOrAPIKey(t *testing.T) {
 		"name": "widened", "capabilities": []string{model.APICapabilityAlarmsRead, model.APICapabilityAlarmsHandle}, "enabled": true,
 	}, 403)
 	requestJSON(t, server.Client(), http.MethodPost, server.URL+"/api/v1/access/api-keys/"+highKey+"/rotate", lowToken, nil, 403)
-	// Managing an API key bound to a user within the caller's own permissions still succeeds.
+	// 管理绑定到自身权限范围内用户的 API Key 仍可正常成功。
 	ownKey := requestJSON(t, server.Client(), http.MethodPost, server.URL+"/api/v1/access/api-keys", lowToken, map[string]any{
 		"name": "own-key", "username": "low-admin", "capabilities": []string{model.APICapabilityAlarmsRead},
 	}, 201)["item"].(map[string]any)["id"].(string)
@@ -1341,7 +1334,7 @@ func TestManagedUserCannotEscalateViaPasswordResetOrAPIKey(t *testing.T) {
 		"name": "own-key-v2", "capabilities": []string{model.APICapabilityAlarmsRead}, "enabled": true,
 	}, 200)
 	requestJSON(t, server.Client(), http.MethodPost, server.URL+"/api/v1/access/api-keys/"+ownKey+"/rotate", lowToken, nil, 200)
-	// Audit logs recorded the user creations by root.
+	// 审计日志已记录 root 创建用户的操作。
 	audits := requestJSON(t, server.Client(), http.MethodGet, server.URL+"/api/v1/access/audits?action=access.user.create", root, nil, 200)
 	if int(audits["total"].(float64)) != 2 {
 		t.Fatalf("expected 2 access.user.create audit records, got %v", audits["total"])

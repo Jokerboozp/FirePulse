@@ -6,12 +6,12 @@ FirePulse（烽哨）是一套面向消防与园区场景的**独立、轻底座
 
 | 能力域 | 说明 |
 |---|---|
-| **类 JetLinks Go 协议包接入** | 基于零依赖 [`pkg/protocolsdk`](pkg/protocolsdk) 编写协议、[`cmd/proto-pack`](cmd/proto-pack) 本地打包预编译 `.zip` 上传，自动校验 SHA256 与内置样例，支持常驻 Worker 池、自描述物模型/消防品类/故障码词典自动继承与版本一键回滚，内置标准 JSON 协议包、GB/T 26875 / 消防 Modbus TCP 样例协议包及模板级 TCP/UDP 监听 |
+| **类 JetLinks Go 协议包接入** | 基于零依赖 [`pkg/protocolsdk`](pkg/protocolsdk) 编写协议、[`cmd/proto-pack`](cmd/proto-pack) 本地打包预编译 `.zip` 上传，自动校验 SHA256 与内置样例，支持常驻 Worker 池、自描述物模型/消防品类/故障码词典自动继承与版本一键回滚，内置标准 JSON 协议包、GB/T 26875 主机与子设备自动发现协议包（`gb26875-tcp` / `gb26875-component-hex`）、消防 Modbus TCP 样例协议包及模板级 TCP/UDP 监听 |
 | **云端 AI 告警原因归因** | 基于 CloudWeGo Eino 进程内运行；**7 类可插拔 `DiagnosisProvider`** 并发采集协议故障码、历史人工核实真实根因记忆、烟感误报特征、消防水系统跨设备联动、电气火灾基线漂移、同楼层/建筑空间风暴并发关联与**可选云端多模态现场图视觉复核（`supportsVision`）**，结合知识库 RAG 输出带证据的归因与处置建议，并将人工核实的真实根因沉淀复用 |
 | **两段式智能巡检** | 第一段由可插拔 `InspectionChecker` 对全量设备执行确定性扫描（离线静默/频繁抖动、传感器死值/越界/跳变、电池/水压/漏电 7 天劣化趋势、高频误报与滞留告警）；第二段将全量分组聚合结果交由云端 AI 归纳共性根因与整改清单，支持固定时刻/周期定时巡检、按单位/建筑筛选、近 10 次健康趋势切换、PDF 报告导出 |
 | **消控室大屏与多渠道触达** | `/wallboard` 支持楼层定位、实时接警、核实处置与视频联动；告警通知支持 Webhook、邮件、企微/钉钉/飞书（附抓拍链接）及**短信 / 语音外呼 HTTP 模板网关**；适配移动端现场卡片处置与后置摄像头直拍上传 |
 | **视频监控与国标联动（可选）** | 内置 GB/T 28181 SIP 信令（注册、保活、目录同步、按需点播、**PTZ 8 方向/变焦云台控制**与 **`RecordInfo` 历史录像检索回放**），同时支持 RTSP/RTMP/HLS/HTTP-FLV 与可选 `ZLMediaKit`（`--profile video`）；支持多宫格 WebRTC/WS-FLV 监看、**楼层平面图摄像头标点与点击即播**、精确设备/同楼层/同建筑三级报警联动、规则自动抓拍（`CAPTURE_CAMERA_SNAPSHOT`）与告警触发 30 秒 MP4 短录像留证 |
-| **双重可插拔与安全运维** | 默认只需 `PostgreSQL (pgvector + pg_bigm + PG Bus) + 单二进制 (+ 可选 EMQX / ZLMediaKit / Embedding / protocol-runner)`；通过 `IOT_ENABLED_PLUGINS` 动态裁剪前后端能力；强制租户与用户级设备范围（`devicescope`）隔离、只读受控 AI 工具与 `/mcp` 端点，保留独立**原始报文**（回放留痕与 7 天自动清理）与**模拟设备测试**菜单 |
+| **双重可插拔与安全运维** | 后端基于 Go + Gin + GORM，默认只需 `PostgreSQL (pgvector + pg_bigm + PG Bus) + 单二进制 (+ 可选 EMQX / ZLMediaKit / Embedding / protocol-runner)`；通过 `IOT_ENABLED_PLUGINS` 动态裁剪前后端能力；强制租户与用户级设备范围（`devicescope`）隔离、只读受控 AI 工具与 `/mcp` 端点，保留独立**原始报文**（回放留痕与 7 天自动清理）与**模拟设备测试**菜单 |
 
 ## 功能预览
 

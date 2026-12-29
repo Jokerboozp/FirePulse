@@ -12,10 +12,8 @@ type permissionItem struct {
 	Kind string `json:"kind"`
 }
 
-// routeMetadata is the precomputed authorization and routing metadata for one
-// registered canonical route ("METHOD /path"). Built once when routes finish
-// registering so catalog generation, gateway routing checks and tests share
-// a single source of truth.
+// routeMetadata 是单条已注册规范路由（"METHOD /path"）的预计算鉴权与路由元数据。
+// 在所有路由注册完成后一次性构建，供权限目录生成、网关路由校验和测试共用同一数据源。
 type routeMetadata struct {
 	Method        string
 	Pattern       string
@@ -46,7 +44,7 @@ var menuNames = map[string]string{
 	"cameras":       "视频监控",
 }
 
-// Read-only lookups needed by related pages without granting mutation rights.
+// 关联页面所需的只读查询路由，不授予任何修改权限。
 var readLookupMenus = map[string][]string{
 	"/api/v1/alarms":                         {"dashboard", "integration", "floorplan"},
 	"/api/v1/alarms/:id":                     {"dashboard", "floorplan"},
@@ -186,7 +184,7 @@ var protectedReadExact = map[string]bool{
 	alarmMonthlyPath:          true,
 }
 
-// Route permissions use the router's canonical pattern, never a caller-supplied URL.
+// 路由权限始终基于路由器的规范模式匹配，绝不直接使用调用方传入的 URL。
 func routeMenu(path string) string {
 	if strings.HasPrefix(path, "/api/v1/notifications") {
 		return "notifications"
@@ -314,7 +312,7 @@ func isCatalogActionExcluded(path string) bool {
 		path == "/api/v1/cameras/:id/play-session"
 }
 
-// buildRouteMeta indexes all registered routes once at startup.
+// buildRouteMeta 在启动时一次性索引所有已注册路由。
 func (s *Server) buildRouteMeta() {
 	registered := s.router.Routes()
 	index := make(map[string]routeMetadata, len(registered))

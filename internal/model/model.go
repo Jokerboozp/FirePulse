@@ -16,27 +16,25 @@ const (
 	TopicParseFailed     = "iot.parse.failed"
 	TopicPropertyReport  = "iot.property.report"
 	TopicDeviceState     = "iot.device.state"
-	TopicAlarmReported   = "iot.alarm.reported" // Every accepted alarm report, including repeated active alarms.
+	TopicAlarmReported   = "iot.alarm.reported" // 每条已受理的告警上报（包含重复触发的活动告警）。
 	TopicAlarmRaised     = "iot.alarm.raised"
 	TopicAlarmRecovered  = "iot.alarm.recovered"
 	TopicAlarmConfirmed  = "iot.alarm.confirmed"
 	TopicAlarmAIAnalysis = "iot.alarm.ai-analysis"
 	TopicUIAction        = "iot.ui-action"
-	// TopicDeviceBusiness is the internal, device-partitioned stream of parsed
-	// messages. One processor handles a device's messages in stream order.
+	// TopicDeviceBusiness 是按设备分区的内部标准消息流，同一设备的消息由单个处理器按流序消费。
 	TopicDeviceBusiness = "iot.device.business"
 )
 
-// DeviceKey is the partition key of device-ordered topics. The tenant length
-// prefix keeps ("a","bc") and ("ab","c") distinct.
+// DeviceKey 生成按设备保序主题的分区键，租户长度前缀避免 ("a","bc") 与 ("ab","c") 碰撞。
 func DeviceKey(tenant, device string) string {
 	return strconv.Itoa(len(tenant)) + ":" + tenant + device
 }
 
-// DLQTopic is the dead-letter topic of a consumer group.
+// DLQTopic 返回指定消费者组的死信主题名称。
 func DLQTopic(group string) string { return "iot.dlq." + group }
 
-// Platform consumer group names (event bus groups are prefixed with "iot-platform-").
+// 平台消费者组名称（事件总线组名带 "iot-platform-" 前缀）。
 const (
 	GroupParser                     = "parser"
 	GroupProcessor                  = "processor"
@@ -45,16 +43,14 @@ const (
 	GroupAlarmRecoveryNotifications = "alarm-recovery-notifications"
 )
 
-// ConsumerGroupSpec defines one platform event bus consumer group, its source
-// topic, and its dead-letter topic. DeadLetterGroups derives from
-// ConsumerGroupSpecs so they cannot drift.
+// ConsumerGroupSpec 定义单个平台事件总线消费者组、源主题及其对应死信主题。
+// DeadLetterGroups 由 ConsumerGroupSpecs 派生，避免配置漂移。
 type ConsumerGroupSpec struct {
 	Group       string
 	SourceTopic string
 }
 
-// ConsumerGroupSpecs is the single authoritative inventory of platform
-// consumer groups.
+// ConsumerGroupSpecs 是平台所有消费者组的唯一权威清单。
 var ConsumerGroupSpecs = []ConsumerGroupSpec{
 	{Group: GroupParser, SourceTopic: TopicRaw},
 	{Group: GroupProcessor, SourceTopic: TopicDeviceBusiness},
@@ -63,8 +59,7 @@ var ConsumerGroupSpecs = []ConsumerGroupSpec{
 	{Group: GroupAlarmRecoveryNotifications, SourceTopic: TopicAlarmRecovered},
 }
 
-// DeadLetterGroups are the consumer groups whose dead letters can be viewed
-// and replayed, with the only topic each may be replayed to.
+// DeadLetterGroups 映射允许查看与重放死信的消费者组及其唯一允许重放的目标主题。
 var DeadLetterGroups = func() map[string]string {
 	groups := make(map[string]string, len(ConsumerGroupSpecs))
 	for _, spec := range ConsumerGroupSpecs {
@@ -73,7 +68,7 @@ var DeadLetterGroups = func() map[string]string {
 	return groups
 }()
 
-// ErrRawConflict indicates reuse of a message identity with different content.
+// ErrRawConflict 表示同一消息 ID 被复用于不同内容的原始报文。
 var ErrRawConflict error = Conflict("message id already exists with different content")
 
 type RawMessage struct {
@@ -144,10 +139,8 @@ func (m RawMessage) PayloadHash() string {
 	return hex.EncodeToString(h[:])
 }
 
-// MaxRawPublishAttempts bounds the automatic queue retries of one archived
-// message. Retries back off exponentially from 30 seconds, so the last one
-// happens about a day after archiving; afterwards the message stays archived
-// and counted as stalled (raw_publish_stalled) until replayed.
+// MaxRawPublishAttempts 限制单条已归档原始报文的自动入队重试上限。
+// 重试从 30 秒起按指数退避，末次重试约在归档一天后；超限后保持归档并计为停滞（raw_publish_stalled），等待人工回放。
 const MaxRawPublishAttempts = 12
 
 type RawArchiveIndex struct {
@@ -169,8 +162,7 @@ type RawArchiveIndex struct {
 	LastPublishError string `json:"lastPublishError,omitempty"`
 	ParseAttemptedAt int64  `json:"parseAttemptedAt,omitempty"`
 	ParseError       string `json:"parseError,omitempty"`
-	// Parsed and parsedMessageType are response metadata populated by the API;
-	// they are not persisted in the archive index table.
+	// Parsed 和 ParsedMessageType 为 API 层补充的响应元数据，不持久化在归档索引表中。
 	Parsed            bool   `json:"parsed,omitempty"`
 	ParsedMessageType string `json:"parsedMessageType,omitempty"`
 	Parser            string `json:"parser,omitempty"`
@@ -204,8 +196,7 @@ type StandardMessage struct {
 }
 
 type DeviceState struct {
-	// Version is the optimistic-concurrency version of the stored row; it is
-	// not part of the API or cached JSON (repositories read it from storage).
+	// Version 为持久化记录的乐观并发版本号，不出现在 API 或缓存 JSON 中（由仓储直接从存储读取）。
 	Version             int64  `json:"-"`
 	TenantID            string `json:"tenantId"`
 	ProductID           string `json:"productId"`
@@ -226,13 +217,12 @@ type DeviceState struct {
 	Reason              string `json:"reason,omitempty"`
 }
 
-// OfflineDeadline is when a device that keeps silent becomes offline.
+// OfflineDeadline 返回设备持续静默后判定为离线的截止时间戳。
 func (s DeviceState) OfflineDeadline() int64 {
 	return s.LastSeenAt + (s.ReportIntervalSec+s.OfflineToleranceSec)*1000
 }
 
-// OfflineStatus is the business status of a silent device: a still-open
-// connection is only suspected offline.
+// OfflineStatus 返回静默设备的业务状态：若底层连接仍保持打开，则仅标为疑似离线。
 func (s DeviceState) OfflineStatus() string {
 	if s.ConnectionStatus == "CONNECTED" {
 		return "SUSPECTED_OFFLINE"
@@ -240,10 +230,8 @@ func (s DeviceState) OfflineStatus() string {
 	return "OFFLINE"
 }
 
-// OfflineCheckAt is when the offline scan must look at this state, or 0
-// when nothing would change: never seen, or already marked offline for the
-// current deadline and connection status. Stores index it so the scan reads
-// only the devices that are due.
+// OfflineCheckAt 返回离线扫描任务下次需检查该状态的时间戳；返回 0 表示无需变更（从未上报，或已按当前截止时间与连接状态标记为离线）。
+// 存储层对其建索引，使离线扫描仅读取到期设备。
 func (s DeviceState) OfflineCheckAt() int64 {
 	if s.LastSeenAt == 0 {
 		return 0

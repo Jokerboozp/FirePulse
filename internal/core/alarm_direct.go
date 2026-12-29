@@ -141,12 +141,11 @@ func normalizeAlarmToken(value any) string {
 	return normalized
 }
 
-// maxAlarmContent bounds the description copied from a device report.
+// maxAlarmContent 限制从设备上报中复制的告警描述最大长度。
 const maxAlarmContent = 500
 
-// alarmContent is the description a device reported with the alarm; when the
-// report has none, the first non-empty fallback (such as the rule
-// description or name) is used.
+// alarmContent 提取设备随告警上报的描述文本；若上报中未提供，则回退使用
+// 第一个非空兜底值（例如规则描述或规则名称）。
 func alarmContent(msg model.StandardMessage, fallbacks ...string) string {
 	for _, key := range []string{"content", "alarmContent", "alarm_content", "description", "alarmDesc", "alarm_desc"} {
 		value, ok := messageValue(msg, key)
@@ -190,7 +189,7 @@ func directAlarmMetadata(msg model.StandardMessage) (string, string) {
 	return alarmType, level
 }
 
-// A normal flag clears only its own category. Missing flags carry no recovery evidence.
+// 正常标志仅清除其所属类别；缺失标志不构成恢复证据。
 var directRecoveryFlags = []struct {
 	alarmType string
 	keys      []string
@@ -219,7 +218,7 @@ func clearedDirectAlarmTypes(msg model.StandardMessage) []string {
 	if msg.MessageType != model.PropertyReport && msg.MessageType != model.StateChange {
 		return nil
 	}
-	// Older protocol releases expose aggregate objects without safe component identities.
+	// 旧版协议仅上报聚合对象，不含可靠的部件标识。
 	if _, legacy := msg.Event["objects"]; legacy && msg.Event["type"] == "COMPONENT_STATUS" {
 		return nil
 	}

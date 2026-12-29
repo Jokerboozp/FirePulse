@@ -166,7 +166,7 @@ func TestPostgresBusPreservesPerKeyOrderCommitsContiguouslyAndHandlesDLQ(t *test
 			Seq string `json:"seq"`
 		}
 		if text[0] == '{' {
-			// quick split for test payload {"key":"d1","seq":"1"}
+			// 快速解析测试载荷 {"key":"d1","seq":"1"}
 			fmt.Sscanf(text, `{"key":%q,"seq":%q}`, &obj.Key, &obj.Seq)
 		}
 		mu.Lock()
@@ -226,7 +226,7 @@ func TestPostgresBusPreservesPerKeyOrderCommitsContiguouslyAndHandlesDLQ(t *test
 		t.Fatalf("unexpected dlq item: %+v", items[0])
 	}
 
-	// ReplayDeadLetter republishes to TopicRaw (which fails permanently again -> 2nd DLQ entry).
+	// ReplayDeadLetter 将载荷重新发布至 TopicRaw（再次永久失败并生成第 2 条死信）。
 	replayed, err := bus.ReplayDeadLetter(ctx, model.GroupParser, 0, items[0].Offset)
 	if err != nil || replayed.Offset != items[0].Offset {
 		t.Fatalf("replay=%+v err=%v", replayed, err)
@@ -247,8 +247,7 @@ func TestPostgresBusPreservesPerKeyOrderCommitsContiguouslyAndHandlesDLQ(t *test
 func TestPostgresBusWakesAllConsumerGroupsOnSameTopicAndClosesCleanly(t *testing.T) {
 	store := newMemoryBusStore()
 	bus := newBusWithStore(store)
-	// Use a very long poll interval so delivery can only succeed quickly if
-	// Publish wakes every consumer group subscribed to the same topic.
+	// 设置极长的轮询间隔，确保只有在 Publish 唤醒同主题全部消费组时投递才能快速成功。
 	bus.pollInterval = 10 * time.Second
 	bus.SetConsumerConcurrency(2)
 
@@ -268,7 +267,7 @@ func TestPostgresBusWakesAllConsumerGroupsOnSameTopicAndClosesCleanly(t *testing
 		t.Fatal(err)
 	}
 
-	// Give consumers a brief moment to enter the idle wait before publishing.
+	// 留出短暂时间让消费者在发布前进入空闲等待状态。
 	time.Sleep(30 * time.Millisecond)
 	if err := bus.Publish(ctx, model.TopicDeviceBusiness, "dev-1", []byte(`{"ok":true}`)); err != nil {
 		t.Fatal(err)
@@ -292,8 +291,7 @@ func TestPostgresBusWakesAllConsumerGroupsOnSameTopicAndClosesCleanly(t *testing
 		}
 	}
 
-	// Close must stop all subscribers cleanly even when their parent ctx is not cancelled,
-	// and flush final offsets before returning.
+	// 即使父 ctx 未取消，Close 也必须干净地停止所有订阅并在返回前刷写最终位点。
 	closed := make(chan error, 1)
 	go func() { closed <- bus.Close() }()
 	select {
@@ -312,40 +310,43 @@ func TestPostgresBusWakesAllConsumerGroupsOnSameTopicAndClosesCleanly(t *testing
 	}
 }
 
-// Use the real database here: the in-memory store publishes atomically and
-// cannot reproduce sequence allocation preceding transaction commit.
+// 此处使用真实数据库：内存存储以原子方式发布，无法复现“序列分配早于事务提交”的场景。
 func TestPostgresBusPublicationCommitOrder(t *testing.T) {
-	pool := testPool(t)
+	db := testDB(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	schema, err := migrationFiles.ReadFile("migrations/0024_event_bus.sql")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err = pool.Exec(ctx, string(schema)); err != nil {
+	if err = db.WithContext(ctx).Exec(string(schema)).Error; err != nil {
 		t.Fatal(err)
 	}
-	_, err = pool.Exec(ctx, `CREATE FUNCTION delay_publication() RETURNS trigger LANGUAGE plpgsql AS $$
+	err = db.WithContext(ctx).Exec(`CREATE FUNCTION delay_publication() RETURNS trigger LANGUAGE plpgsql AS $$
  BEGIN IF NEW.message_key = 'slow' THEN PERFORM pg_advisory_xact_lock(789123); END IF; RETURN NEW; END $$;
- CREATE TRIGGER delay_publication BEFORE INSERT ON event_bus_message FOR EACH ROW EXECUTE FUNCTION delay_publication();`)
+ CREATE TRIGGER delay_publication BEFORE INSERT ON event_bus_message FOR EACH ROW EXECUTE FUNCTION delay_publication();`).Error
 	if err != nil {
 		t.Fatal(err)
 	}
-	lock, err := pool.Acquire(ctx)
+	sqlDB, err := db.DB()
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer lock.Release()
-	if _, err = lock.Exec(ctx, `SELECT pg_advisory_lock(789123)`); err != nil {
+	lock, err := sqlDB.Conn(ctx)
+	if err != nil {
 		t.Fatal(err)
 	}
-	defer lock.Exec(context.Background(), `SELECT pg_advisory_unlock_all()`)
-	store := &pgBusStore{pool: pool}
+	defer lock.Close()
+	if _, err = lock.ExecContext(ctx, `SELECT pg_advisory_lock(789123)`); err != nil {
+		t.Fatal(err)
+	}
+	defer lock.ExecContext(context.Background(), `SELECT pg_advisory_unlock_all()`)
+	store := &pgBusStore{db: db}
 	slow := make(chan error, 1)
 	go func() { slow <- store.insertMessage(ctx, "ordered", "slow", []byte("first")) }()
 	for {
 		var allocated bool
-		if err = pool.QueryRow(ctx, `SELECT is_called FROM event_bus_message_id_seq`).Scan(&allocated); err != nil {
+		if err = db.WithContext(ctx).Raw(`SELECT is_called FROM event_bus_message_id_seq`).Row().Scan(&allocated); err != nil {
 			t.Fatal(err)
 		}
 		if allocated {
@@ -353,11 +354,11 @@ func TestPostgresBusPublicationCommitOrder(t *testing.T) {
 		}
 		time.Sleep(time.Millisecond)
 	}
-	// A different topic can still publish while the first one waits.
+	// 第一个主题等待期间，其他主题仍可正常发布。
 	if err = store.insertMessage(ctx, "other", "fast", []byte("independent")); err != nil {
 		t.Fatal(err)
 	}
-	// A canceled publisher must not allocate a later ID and overtake the first.
+	// 被取消的发布者不得分配更大的 ID 从而越过第一条未提交消息。
 	waitCtx, stop := context.WithTimeout(ctx, 100*time.Millisecond)
 	err = store.insertMessage(waitCtx, "ordered", "fast", []byte("canceled"))
 	stop()
@@ -368,7 +369,7 @@ func TestPostgresBusPublicationCommitOrder(t *testing.T) {
 	if err != nil || len(batch) != 0 {
 		t.Fatalf("uncommitted topic visible: %v %v", batch, err)
 	}
-	if _, err = lock.Exec(ctx, `SELECT pg_advisory_unlock(789123)`); err != nil {
+	if _, err = lock.ExecContext(ctx, `SELECT pg_advisory_unlock(789123)`); err != nil {
 		t.Fatal(err)
 	}
 	if err = <-slow; err != nil {
@@ -394,16 +395,16 @@ func TestPostgresBusPublicationCommitOrder(t *testing.T) {
 }
 
 func TestPostgresBusCompactionDrainsMultipleBatchesAndPreservesUnread(t *testing.T) {
-	pool := testPool(t)
+	db := testDB(t)
 	ctx := context.Background()
 	schema, err := migrationFiles.ReadFile("migrations/0024_event_bus.sql")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err = pool.Exec(ctx, string(schema)); err != nil {
+	if err = db.WithContext(ctx).Exec(string(schema)).Error; err != nil {
 		t.Fatal(err)
 	}
-	_, err = pool.Exec(ctx, `
+	err = db.WithContext(ctx).Exec(`
  INSERT INTO event_bus_message(topic, payload, created_at)
  SELECT topic, ''::bytea, now() - interval '2 hours'
  FROM unnest(ARRAY['subscribed','unsubscribed','test.dlq','unread']) topic, generate_series(1, 6001);
@@ -417,17 +418,16 @@ func TestPostgresBusCompactionDrainsMultipleBatchesAndPreservesUnread(t *testing
    ('fast','unread',100000,now()),
    ('dlq-reader','iot.dlq.subscribed',1000000,now()),
    ('dlq-reader','subscribed.dlq',1000000,now());
- INSERT INTO event_bus_message(topic,payload) VALUES ('subscribed',''), ('unsubscribed','');`)
+ INSERT INTO event_bus_message(topic,payload) VALUES ('subscribed',''), ('unsubscribed','');`).Error
 	if err != nil {
 		t.Fatal(err)
 	}
-	// compactRemainingSQL must count only eligible non-DLQ rows, excluding both
-	// iot.dlq.% and %.dlq whether subscribed or unsubscribed.
+	// compactRemainingSQL 只能统计符合清理条件的非 DLQ 行，无论是否订阅都须排除 iot.dlq.% 与 %.dlq。
 	var remainingBefore int64
-	if err = pool.QueryRow(ctx, compactRemainingSQL).Scan(&remainingBefore); err != nil || remainingBefore != 12002 {
+	if err = db.WithContext(ctx).Raw(compactRemainingSQL).Row().Scan(&remainingBefore); err != nil || remainingBefore != 12002 {
 		t.Fatalf("remaining before compaction=%d want=12002 err=%v", remainingBefore, err)
 	}
-	bus := newBusWithStore(&pgBusStore{pool: pool})
+	bus := newBusWithStore(&pgBusStore{db: db})
 	registry := metrics.New()
 	bus.SetMetrics(registry)
 	if err = bus.compact(ctx); err != nil {
@@ -443,12 +443,12 @@ func TestPostgresBusCompactionDrainsMultipleBatchesAndPreservesUnread(t *testing
 		"unread":             6001,
 	} {
 		var count int
-		if err = pool.QueryRow(ctx, `SELECT count(*) FROM event_bus_message WHERE topic=$1`, topic).Scan(&count); err != nil || count != want {
+		if err = db.WithContext(ctx).Raw(`SELECT count(*) FROM event_bus_message WHERE topic=$1`, topic).Row().Scan(&count); err != nil || count != want {
 			t.Fatalf("topic %s remaining=%d want=%d err=%v", topic, count, want, err)
 		}
 	}
 	var remainingAfter int64
-	if err = pool.QueryRow(ctx, compactRemainingSQL).Scan(&remainingAfter); err != nil || remainingAfter != 0 {
+	if err = db.WithContext(ctx).Raw(compactRemainingSQL).Row().Scan(&remainingAfter); err != nil || remainingAfter != 0 {
 		t.Fatalf("remaining after compaction=%d want=0 err=%v", remainingAfter, err)
 	}
 	if !strings.Contains(registry.Prometheus(), "postgres_bus_compaction_pending 0") {
@@ -497,7 +497,7 @@ func TestPostgresBusCancelSubscriptionDrainsInFlightAndDedupesLag(t *testing.T) 
 	<-entered
 	cancel()
 
-	// Wait for the cancelled subscription to finish draining its buffered lane.
+	// 等待已取消的订阅排空其缓冲通道。
 	deadline := time.Now().Add(2 * time.Second)
 	for time.Now().Before(deadline) {
 		if p, ok := bus.state.Progress("alarm-snapshots"); ok && p.InFlight == 0 {
@@ -513,7 +513,7 @@ func TestPostgresBusCancelSubscriptionDrainsInFlightAndDedupesLag(t *testing.T) 
 		t.Fatalf("Health reported false stall after cancel: %v", err)
 	}
 
-	// Re-subscribing multiple times for the same topic/group must not multiply ConsumerLag.
+	// 对同一 topic/group 多次重复订阅不得使 ConsumerLag 成倍放大。
 	for range 3 {
 		sCtx, sCancel := context.WithCancel(ctx)
 		if err := bus.Subscribe(sCtx, "t.snap", "alarm-snapshots", func(context.Context, []byte) error {

@@ -37,7 +37,7 @@ func (r *Repository) ListDeviceMessages(_ context.Context, t, d string, kind mod
 	return page(out, offset, limit), len(out), nil
 }
 
-// The credential change and its broker revocation intent share the same lock.
+// 凭据变更与对应的 Broker 吊销意图在同一把锁下完成。
 func (r *Repository) ChangeDeviceCredential(_ context.Context, t, id, access, hash string, now int64) (model.ManagedDevice, model.CredentialRevocation, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()

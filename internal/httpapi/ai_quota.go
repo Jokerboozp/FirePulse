@@ -10,11 +10,9 @@ import (
 	"iot-platform/internal/ports"
 )
 
-// aiQuota admits AI runs against the tenant's per-minute run budget and daily
-// token budget (IOT_AI_RUNS_PER_MINUTE, IOT_AI_DAILY_TOKEN_BUDGET). Both are
-// off when zero. The run budget is shared across replicas through the
-// cluster limiter; the token total is read from AI run records and cached
-// briefly, so a tenant may overshoot by the runs started within that window.
+// aiQuota 按租户每分钟运行次数配额与每日词元配额（IOT_AI_RUNS_PER_MINUTE、IOT_AI_DAILY_TOKEN_BUDGET）准入 AI 任务；
+// 任一配置为 0 时关闭对应限额。次数配额通过集群限流器跨副本共享；
+// 词元总量从 AI 运行记录汇总并短时缓存，因此窗口内已启动的任务可能轻微超出配额。
 type aiQuota struct {
 	server *Server
 	mu     sync.Mutex
@@ -43,8 +41,7 @@ func (q *aiQuota) AdmitAIRun(ctx context.Context, tenantID string) error {
 	}
 	used, err := q.tokensToday(ctx, tenantID)
 	if err != nil {
-		// Without usage records the budget cannot be judged; do not block
-		// the feature on a reporting outage.
+		// 无法获取用量记录时不做配额判定，避免因统计查询故障阻断功能。
 		return nil
 	}
 	if used >= cfg.AIDailyTokenBudget {

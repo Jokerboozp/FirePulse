@@ -13,16 +13,15 @@ import (
 	"time"
 )
 
-// Reranker scores passages against a question with a cross-encoder behind a
-// /v1/rerank endpoint (the bundled llama.cpp reranker, or a Jina / Cohere
-// compatible API).
+// Reranker 通过 /v1/rerank 接口（随装 llama.cpp Reranker 或 Jina/Cohere 兼容 API）
+// 调用交叉编码器对候选片段按问题相关性打分。
 type Reranker struct {
 	baseURL string
 	apiKey  string
 	http    *http.Client
 }
 
-// NewReranker accepts the bundled service (IOT_LOCAL_AI_HOSTS) or an HTTPS API.
+// NewReranker 仅接受随装服务（IOT_LOCAL_AI_HOSTS）或外部 HTTPS API。
 func NewReranker(baseURL string, timeout time.Duration) (*Reranker, error) {
 	baseURL, _, transport, ok := resolveServiceEndpoint(baseURL)
 	if !ok {
@@ -36,12 +35,12 @@ func NewReranker(baseURL string, timeout time.Duration) (*Reranker, error) {
 	}}}, nil
 }
 
-// SetAPIKey configures an optional Bearer token sent to external rerank APIs.
+// SetAPIKey 为外部重排 API 配置可选 Bearer 令牌。
 func (r *Reranker) SetAPIKey(apiKey string) {
 	r.apiKey = strings.TrimSpace(apiKey)
 }
 
-// Rerank returns one relevance in [0, 1] per document, in document order.
+// Rerank 按输入文档顺序返回每篇文档在 [0, 1] 区间内的相关性得分。
 func (r *Reranker) Rerank(ctx context.Context, query string, documents []string) ([]float64, error) {
 	body, err := json.Marshal(map[string]any{"model": "reranker", "query": query, "documents": documents})
 	if err != nil {
@@ -91,9 +90,8 @@ func (r *Reranker) Rerank(ctx context.Context, query string, documents []string)
 		}
 	}
 	if needsSigmoid {
-		// Cross-encoders that return raw logits are normalized batch-wide so
-		// relative ordering is preserved without distorting already-normalized
-		// [0, 1] probabilities from Jina/Cohere/SiliconFlow/BGE APIs.
+		// 对返回原始 logits 的交叉编码器整批做 Sigmoid 归一化，既保留相对顺序，
+		// 又不扭曲 Jina/Cohere/SiliconFlow/BGE 等 API 已归一化到 [0, 1] 的概率值。
 		for i, score := range scores {
 			scores[i] = 1 / (1 + math.Exp(-score))
 		}

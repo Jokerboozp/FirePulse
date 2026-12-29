@@ -5,7 +5,7 @@ import { pinia } from './stores/index.ts'
 import { useRealtimeStore } from './stores/realtime.ts'
 import type { MqttClient } from 'mqtt'
 
-/** Receives each changed alarm or device state as an MQTT-style topic and JSON body. */
+/** 以类 MQTT 主题和 JSON 字符串形式接收每条变更的告警或设备状态。 */
 export type RealtimeHandler = (topic: string, body: string, meta?: { added: boolean }) => void
 
 // 轮询间隔：页面可见 3 秒，后台 15 秒；连续失败按倍数退避，最长 60 秒。
@@ -55,7 +55,7 @@ function isAlarmRaisedUpdate(prevPayload: string | undefined, next: any): boolea
       const nextAt = Number(next?.lastTriggeredAt || 0)
       if (prevStatus === 'ACTIVE' && nextCount <= prevCount && nextAt <= prevAt) return false
     } catch {
-      /* ignore malformed cached snapshot */
+      /* 忽略格式异常的缓存快照 */
     }
     return true
   }
@@ -96,15 +96,14 @@ export async function startRealtime(onMessage?: RealtimeHandler) {
         while (brokerDelivered.size > 1000) brokerDelivered.delete(brokerDelivered.keys().next().value as string)
       }
     } catch {
-      /* Other MQTT topics do not use the event snapshot. */
+      /* 其他 MQTT 主题不使用事件快照。 */
     }
     onMessage?.(topic, body)
   }
-  // All accounts receive authoritative alarms over the authenticated API.
-  // Broker availability and token renewal must not reset this snapshot.
+  // 所有账户均通过鉴权 API 接收权威告警。
+  // Broker 可用性波动或令牌续签不得重置该快照。
   let etag = ''
-  // The server answers only rows changed since this cursor (delta) and falls
-  // back to the full snapshot when it cannot use the cursor.
+  // 服务端仅返回自该游标以来发生变更的记录（delta）；游标不可用时回退为全量快照。
   let cursor = ''
   let polls = 0
   let overflow = false
@@ -127,8 +126,7 @@ export async function startRealtime(onMessage?: RealtimeHandler) {
   const poll = async () => {
     polling = true
     try {
-      // Deltas never list rows that left the snapshot; a periodic full
-      // snapshot drops them so the comparison map stays bounded.
+      // 增量响应不会列出移出快照的记录；定期拉取全量快照以清理旧项，确保对比映射表大小受控。
       if (++polls % 100 === 0) cursor = ''
       const path = cursor ? `/api/v1/events?since=${encodeURIComponent(cursor)}` : '/api/v1/events'
       const result = await apiIfChanged<EventSnapshot>(path, etag)
@@ -136,7 +134,7 @@ export async function startRealtime(onMessage?: RealtimeHandler) {
       failures = 0
       Object.assign(realtimeStatus, { state: 'ok', failures: 0, lastOk: Date.now() })
       if (!result.changed) {
-        // Changes outside the bounded window still require occasional list invalidation.
+        // 有限窗口之外的变更仍需周期性触发列表刷新失效。
         if (overflow && polls % 10 === 0) onMessage?.(`/iot/snapshot/refresh/${session.tenant}`, '{}')
       } else {
         etag = result.etag
@@ -145,8 +143,7 @@ export async function startRealtime(onMessage?: RealtimeHandler) {
         overflow = Boolean(data.truncated)
         applyAccessVersion(String(data.accessVersion ?? ''))
         permissionState.setPermissions(data.permissions || [])
-        // Count comes from the same scoped page query. Window rotation is not a
-        // new device, but population growth must still notify a large registry.
+        // 总数来自同一权限范围的分页查询；窗口轮转不代表新增设备，但大规模设备库增长时仍需通知。
         if (data.truncated && deviceTotal !== undefined && data.deviceTotal > deviceTotal) {
           onMessage?.(`/iot/device/added/${session.tenant}`, JSON.stringify({ total: data.deviceTotal }))
         }
@@ -162,7 +159,7 @@ export async function startRealtime(onMessage?: RealtimeHandler) {
             next.set(key, payload)
             if (previous && previous.get(key) !== payload) {
               const delivered = brokerDelivered.get(key)
-              // Only an untruncated snapshot proves that an absent row is new.
+              // 只有在未截断的快照中，缺失记录才能确认为新增。
               const added = kind === 'state' && !previous.has(key) && !data.truncated
               if (added || delivered?.payload !== payload || delivered!.expiresAt <= Date.now()) {
                 const topic =
@@ -187,8 +184,7 @@ export async function startRealtime(onMessage?: RealtimeHandler) {
             }
           }
         }
-        // The snapshot is a bounded notification window. Lists remain the source
-        // of truth; overflow invalidates them instead of inventing missing rows.
+        // 快照只是有界通知窗口，列表数据仍是权威来源；窗口溢出时通知列表刷新，而非凭空补全缺失行。
         if (data.truncated && previous) onMessage?.(`/iot/snapshot/refresh/${session.tenant}`, '{}')
         while (next.size > 1000) next.delete(next.keys().next().value as string)
         previous = next
@@ -198,11 +194,9 @@ export async function startRealtime(onMessage?: RealtimeHandler) {
       }
     } catch (error: any) {
       if (run !== generation) return
-      // Keep the last successful snapshot across transient network failures.
-      // 403 usually means the account's permissions just changed. Refresh them
-      // and keep polling with backoff: the shell stops this loop when the
-      // account no longer has any realtime menu, so a stall here would
-      // silently drop alarm popups for the rest of the session.
+      // 瞬时网络失败期间保留上次成功的快照。
+      // 403 通常表示账户权限刚发生变更：先刷新权限再按退避间隔继续轮询；
+      // 当账户不再拥有任何实时菜单时，由外壳停止本轮询，避免在此卡死导致后续会话漏弹告警。
       if (error.status === 403) await refreshPermissions().catch(() => {})
       if (run !== generation) return
       else if (error.status === 401) {
@@ -219,7 +213,7 @@ export async function startRealtime(onMessage?: RealtimeHandler) {
   void poll()
   if (session.role !== 'admin') return
 
-  // Administrators also retain parsed events and rule UI actions via MQTT.
+  // 管理员额外通过 MQTT 接收解析事件与规则界面联动动作。
   let brokerFailures = 0
   const connectBroker = async () => {
     try {
@@ -229,8 +223,8 @@ export async function startRealtime(onMessage?: RealtimeHandler) {
       const { default: mqttLib } = await import('mqtt')
       if (run !== generation) return
       client?.end(true)
-      // A client ID is only a connection identifier, not a credential.
-      // randomUUID is unavailable on HTTP origins other than localhost.
+      // clientId 仅作为连接标识，并非凭据；
+      // 非 localhost 的 HTTP 源上 randomUUID 不可用，需提供降级生成方式。
       const id = globalThis.crypto?.randomUUID?.() || `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`
       const connection = mqttLib.connect(auth.websocketUrl, {
         username: auth.username,
@@ -247,14 +241,13 @@ export async function startRealtime(onMessage?: RealtimeHandler) {
       connection.on('message', (topic: string, payload: { toString(): string }) => {
         if (run === generation && client === connection) brokerMessage(topic, payload)
       })
-      // Connection errors do not interrupt HTTP alarm delivery; MQTT retries itself.
+      // 连接错误不影响 HTTP 告警送达；MQTT 自行重连。
       connection.on('error', () => {})
       brokerFailures = 0
       brokerTimer = setTimeout(connectBroker, Math.max(60000, ((auth.expiresIn || 900) - 90) * 1000))
     } catch (error: any) {
       if (run !== generation) return
-      // The old credential expires soon; a client kept on it would only be
-      // disconnected by the broker and retry with a stale token.
+      // 旧凭据即将过期；继续保留旧连接只会被 Broker 断开并用失效令牌反复重连。
       client?.end(true)
       client = undefined
       const status = Number(error?.status || 0)

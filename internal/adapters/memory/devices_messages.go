@@ -49,7 +49,7 @@ func (r *Repository) ListManagedDevices(_ context.Context, tenant string) ([]mod
 			out = append(out, cloneManaged(v))
 		}
 	}
-	// Same order as PostgreSQL: newest first, then by ID, so pages never overlap.
+	// 与 PostgreSQL 排序一致：按更新时间降序，再按 ID 降序，保证分页不重叠。
 	sort.Slice(out, func(i, j int) bool {
 		return out[i].UpdatedAt > out[j].UpdatedAt || out[i].UpdatedAt == out[j].UpdatedAt && out[i].ID > out[j].ID
 	})
@@ -246,14 +246,12 @@ func (r *Repository) CountRawIndexes(_ context.Context, f ports.RawFilter) (int,
 	return count, nil
 }
 
-// newerFirst orders by update time, newest first, then by ID ascending, as
-// PostgreSQL's "ORDER BY updated_at DESC,id" does.
+// newerFirst 按更新时间降序、ID 升序比较，与 PostgreSQL 的 "ORDER BY updated_at DESC,id" 一致。
 func newerFirst(a, b int64, idA, idB string) bool {
 	return a > b || a == b && idA < idB
 }
 
-// normalizePage applies the device list page bounds of the PostgreSQL store:
-// 20 rows by default and at most 1000.
+// normalizePage 沿用 PostgreSQL 存储的设备列表分页边界：默认 20 条，最大 1000 条。
 func normalizePage(limit, offset int) (int, int) {
 	if limit <= 0 {
 		limit = 20

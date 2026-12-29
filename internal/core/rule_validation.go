@@ -69,7 +69,7 @@ func (e *Engine) ValidateRuleDraftWithExisting(ctx context.Context, rule model.A
 				return nil, nil, fmt.Errorf("%s action deviceId is too long", actType)
 			}
 		case "TRIGGER_AI_DIAGNOSIS", "CAPTURE_CAMERA_SNAPSHOT":
-			// No extra parameters required; operates on the triggered alarm.
+			// 无需额外参数，直接作用于触发的告警。
 		case "RECORD_CAMERA_CLIP":
 			if action.DurationSeconds < 0 || action.DurationSeconds > 60 {
 				return nil, nil, fmt.Errorf("RECORD_CAMERA_CLIP action durationSeconds must be between 0 and 60")
@@ -121,7 +121,7 @@ func (e *Engine) ValidateRuleDraftWithExisting(ctx context.Context, rule model.A
 		fields := productFields(product)
 		if len(fields) > 0 {
 			for _, c := range append(append([]model.RuleCondition{}, rule.Conditions...), rule.Recovery...) {
-				// Tags come from the platform and the protocol, not the thing model.
+				// 标签字段来自平台与协议层，不属于物模型声明。
 				if strings.HasPrefix(c.Field, "tags.") {
 					continue
 				}
@@ -188,8 +188,7 @@ func productFields(product model.Product) map[string]bool {
 	return out
 }
 
-// RuleField is a field a rule condition may use, from the product's thing
-// model: properties, events and event fields.
+// RuleField 表示产品物模型中可供规则条件使用的字段：属性、事件及事件字段。
 type RuleField struct {
 	Field     string   `json:"field"`
 	Name      string   `json:"name,omitempty"`
@@ -202,7 +201,7 @@ type RuleField struct {
 	AlarmHigh *float64 `json:"alarmHigh,omitempty"`
 }
 
-// RuleFields lists the thing-model fields of product for the rule editor.
+// RuleFields 列出产品物模型中的全部规则可选字段，供规则编辑器使用。
 func RuleFields(product model.Product) []RuleField {
 	out := []RuleField{}
 	if product.ThingModel == nil {

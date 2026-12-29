@@ -10,11 +10,11 @@ import (
 	mqtt "github.com/eclipse/paho.mqtt.golang"
 )
 
-// ErrAuthentication reports credentials rejected by the MQTT broker.
+// ErrAuthentication 表示 MQTT Broker 拒绝了当前凭据。
 var ErrAuthentication = errors.New("MQTT broker rejected credentials")
 
-// Probe verifies current platform credentials with an independent clean session.
-// It neither replaces the live subscription client nor publishes device data.
+// Probe 使用独立的 Clean Session 校验当前平台凭据，
+// 既不会替换正在运行的订阅客户端，也不会发布设备数据。
 func (c *Client) Probe(ctx context.Context) error {
 	if err := ctx.Err(); err != nil {
 		return err

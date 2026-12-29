@@ -19,13 +19,12 @@ import (
 	"iot-platform/internal/model"
 )
 
-// ImportColumns are the template headers; 单位名称 is required on every
-// row, 设备编号 only when the row places a device.
+// ImportColumns 为导入模板表头；每行均须填写“单位名称”，仅当行内配置设备点位时须填写“设备编号”。
 var ImportColumns = []string{"单位名称", "单位编码", "单位地址", "建筑名称", "楼层名称", "楼层序号", "设备编号", "部件编号", "点位名称"}
 
 const maxImportRows = 5000
 
-// ImportRow is one spreadsheet line.
+// ImportRow 表示电子表格中的一行导入数据。
 type ImportRow struct {
 	Line                                         int
 	Unit, UnitCode, UnitAddress, Building, Floor string
@@ -48,8 +47,7 @@ type ImportResult struct {
 	Errors        []RowError `json:"errors,omitempty"`
 }
 
-// ParseImport reads a CSV (UTF-8, or GB18030 as saved by Chinese Excel) or
-// an XLSX workbook's first sheet.
+// ParseImport 解析 CSV（支持 UTF-8 或中文 Excel 保存的 GB18030）或 XLSX 工作簿的首个工作表。
 func ParseImport(filename string, data []byte) ([]ImportRow, error) {
 	var table [][]string
 	var err error
@@ -110,9 +108,8 @@ func ParseImport(filename string, data []byte) ([]ImportRow, error) {
 	return rows, nil
 }
 
-// Import creates missing units, buildings and floors by name and creates or
-// moves points. deviceAllowed rejects devices the importer may not place.
-// Nothing is saved when any row is invalid.
+// Import 按名称创建缺失的单位、建筑与楼层，并创建或迁移设备点位；
+// deviceAllowed 用于拒绝导入者无权操作的设备。任意行无效时不保存任何数据。
 func (s *Service) Import(ctx context.Context, tenant, actor string, rows []ImportRow, deviceAllowed func(string) bool) (ImportResult, error) {
 	result := ImportResult{Rows: len(rows)}
 	_, err := s.apply(ctx, tenant, func(state *model.SiteState, now int64) (any, error) {
@@ -250,7 +247,7 @@ func (s *Service) Import(ctx context.Context, tenant, actor string, rows []Impor
 	return result, err
 }
 
-// readXLSX returns the cell text of the workbook's first worksheet.
+// readXLSX 读取工作簿首个工作表的单元格文本。
 func readXLSX(data []byte) ([][]string, error) {
 	archive, err := zip.NewReader(bytes.NewReader(data), int64(len(data)))
 	if err != nil {

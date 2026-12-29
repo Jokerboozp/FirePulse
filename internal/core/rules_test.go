@@ -88,8 +88,7 @@ func (r *failFirstStateRepository) UpsertDeviceStateIf(ctx context.Context, stat
 	return r.Repository.UpsertDeviceStateIf(ctx, state)
 }
 
-// The final state of a processed message is written together with its
-// processed mark; failing that write must leave the message to be retried.
+// 已处理消息的最终状态与已处理标记一并原子提交；该写入失败时必须保留消息以便重试。
 func (r *failFirstStateRepository) CompleteStandardMessage(ctx context.Context, state *model.DeviceState, tenant, messageID string, token int64) (bool, error) {
 	if r.fail {
 		r.fail = false
@@ -294,8 +293,7 @@ func (r *ruleQueryCountingRepository) ListAlarms(ctx context.Context, f ports.Al
 	return r.Repository.ListAlarms(ctx, f)
 }
 
-// A message pays no rule queries for other products' rules or for pending
-// durations that only duration rules create.
+// 消息处理不为其他产品的规则产生查询，也不为非持续时长规则查询待触发记录。
 func TestRulesOfOtherProductsCostNoQueries(t *testing.T) {
 	ctx := context.Background()
 	repo := &ruleQueryCountingRepository{Repository: memory.NewRepository()}
@@ -309,7 +307,7 @@ func TestRulesOfOtherProductsCostNoQueries(t *testing.T) {
 	if err := e.handleStandard(ctx, standardRuleMessage("message-1", 1000000)); err != nil {
 		t.Fatal(err)
 	}
-	// Business-state reconciliation uses EXISTS; unrelated rules load no alarm rows.
+	// 业务状态校准使用 EXISTS；无关规则不加载任何告警行。
 	if repo.pendingDeletes != 0 || repo.alarmLists-baseline != 0 {
 		t.Fatalf("unexpected rule queries: pendingDeletes=%d alarmLists=%d", repo.pendingDeletes, repo.alarmLists-baseline)
 	}
@@ -372,8 +370,7 @@ func TestGeneratedGengineSpecialOperatorsValidateAndEvaluate(t *testing.T) {
 		{Field: "temperature", Operator: "in", Value: []any{70, 80}},
 		{Field: "properties.temperature", Operator: "exists"},
 	}}
-	// Validate each generated condition separately so the test also documents
-	// the supported expression snippets exposed by the rule editor.
+	// 逐条校验生成的表达式条件，同时用于记录规则编辑器支持的表达式片段。
 	for _, condition := range rule.Conditions {
 		expression := RenderGengine(model.AlarmRule{Conditions: []model.RuleCondition{condition}})
 		if err := ValidateGengineExpression(expression); err != nil {
@@ -432,8 +429,7 @@ func TestGengineFieldNamesAndStringLiterals(t *testing.T) {
 		}
 	}
 
-	// Missing fields must not default to 0 and trigger false alarms on low-threshold
-	// or inequality rules when partial payloads (such as heartbeats) arrive.
+	// 收到局部载荷（如心跳报文）时，缺失字段不得默认按 0 计算，避免低阈值或不等式规则误报。
 	heartbeat := model.StandardMessage{TenantID: "t", Properties: map[string]any{"battery": 95.0}, Tags: map[string]string{}, Event: map[string]any{}}
 	for _, tc := range []struct {
 		expression string
@@ -455,11 +451,10 @@ func TestGengineFieldNamesAndStringLiterals(t *testing.T) {
 	}
 }
 
-// A rule expression is parsed once and its rule tree is shared by concurrent
-// messages; each evaluation still sees only its own message.
+// 规则表达式仅解析一次，其语法树在并发消息间只读共享，每次求值仍仅读取各自消息。
 func TestGengineExpressionCompiledOnceAndSharedConcurrently(t *testing.T) {
 	expression := `Properties["cache-test-temperature"] > 80 && Tags["zone"] == "A"`
-	// Start from an empty cache: repeated test runs share the package cache.
+	// 从空缓存开始：重复运行测试会共享包级缓存。
 	compiledExpressions.Lock()
 	compiledExpressions.items = map[string]*expressionCacheEntry{}
 	compiledExpressions.Unlock()
@@ -493,7 +488,7 @@ func TestGengineExpressionCompiledOnceAndSharedConcurrently(t *testing.T) {
 	if compiles := expressionCompiles.Load() - before; compiles != 1 {
 		t.Fatalf("expression compiled %d times for 10000 messages, want 1", compiles)
 	}
-	// An invalid expression is rejected from cache without reparsing.
+	// 非法表达式命中缓存直接拒绝，不再重复解析。
 	broken := `Properties["cache-test"] >`
 	_ = ValidateGengineExpression(broken)
 	before = expressionCompiles.Load()
@@ -608,7 +603,7 @@ func TestOfflineAutoAlarmMaintenanceAndCooldown(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	// 1. Online report -> timeout offline auto-alarm -> report again auto-recovers.
+	// 1. 正常上报 -> 超时离线自动告警 -> 再次上报后自动恢复。
 	send("m1", 0, 25)
 	clock.now = time.Unix(2200, 0)
 	if err := eng.ScanOffline(ctx); err != nil {
@@ -631,7 +626,7 @@ func TestOfflineAutoAlarmMaintenanceAndCooldown(t *testing.T) {
 		t.Fatalf("expected offline auto-alarm recovered on fresh message, got %+v", alarms)
 	}
 
-	// 2. Cooldown prevents immediate re-trigger after recovery.
+	// 2. 冷却期阻止告警恢复后立即再次触发。
 	send("m3", 300, 90)
 	send("m4", 610, 30)
 	send("m5", 611, 95)
@@ -640,7 +635,7 @@ func TestOfflineAutoAlarmMaintenanceAndCooldown(t *testing.T) {
 		t.Fatalf("expected cooldown to suppress re-trigger at t=611, got %+v", ruleAlarms)
 	}
 
-	// 3. Maintenance window silences new rule alarms after cooldown expires.
+	// 3. 冷却期过后，维护静默窗口继续抑制新的规则告警。
 	dev, _ := repo.GetManagedDevice(ctx, "t1", "d1")
 	dev.MaintenanceUntil = time.Unix(2000+1100, 0).UnixMilli()
 	_ = repo.SaveManagedDevice(ctx, dev)
@@ -663,7 +658,7 @@ func TestOfflineAutoAlarmMaintenanceAndCooldown(t *testing.T) {
 func TestRuleActiveWindowAndDurationPendingReset(t *testing.T) {
 	ctx := context.Background()
 	repo := memory.NewRepository()
-	// ReportZone (CST) 03:00 is outside [08:00, 18:00], 10:00 is inside.
+	// ReportZone（北京时间）03:00 位于 [08:00, 18:00] 之外，10:00 位于时段内。
 	outside := time.Date(2026, 6, 1, 3, 0, 0, 0, model.ReportZone)
 	inside := time.Date(2026, 6, 1, 10, 0, 0, 0, model.ReportZone)
 	clk := &ruleTestClock{now: outside}
@@ -689,14 +684,14 @@ func TestRuleActiveWindowAndDurationPendingReset(t *testing.T) {
 		}
 	}
 
-	// Outside active window: skipped.
+	// 生效时段外：跳过触发。
 	send("out-1", outside.UnixMilli())
 	send("out-2", outside.Add(20*time.Second).UnixMilli())
 	if alarms, _ := repo.ListAlarms(ctx, ports.AlarmFilter{TenantID: "t", DeviceID: "d1"}); len(alarms) != 0 {
 		t.Fatalf("rule fired outside active window: %+v", alarms)
 	}
 
-	// Inside active window: duration uses msg.Timestamp (even while clock is fixed) and clears pending on fire.
+	// 生效时段内：持续时长按 msg.Timestamp 计算（即使系统时钟固定），触发后清除待触发记录。
 	clk.now = inside
 	send("in-1", inside.UnixMilli())
 	if _, found, err := repo.GetRulePending(ctx, "t", "r-window", "d1"); err != nil || !found {
@@ -710,7 +705,7 @@ func TestRuleActiveWindowAndDurationPendingReset(t *testing.T) {
 		t.Fatalf("expected pending duration cleared after firing, found=%v err=%v", found, err)
 	}
 
-	// Maintenance clears pending duration state.
+	// 进入维护期后清除待触发的持续时长状态。
 	send("in-3", inside.Add(20*time.Second).UnixMilli())
 	if _, found, _ := repo.GetRulePending(ctx, "t", "r-window", "d1"); !found {
 		t.Fatal("expected pending duration before maintenance")

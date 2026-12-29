@@ -102,19 +102,19 @@ test('AI answers render safe Markdown in chat and health inspection', async () =
   assert.match(html, /<h1>标题<\/h1>/)
   assert.match(html, /<ul>[\s\S]*<strong>重点<\/strong>[\s\S]*<\/ul>/)
   assert.match(html, /<code>code<\/code>/)
-  // Deeply nested quotes stop recursing and keep the rest as escaped text.
+  // 深层嵌套引用会停止递归，剩余内容保留为转义文本。
   const nested = markdown.renderMarkdown('>'.repeat(5000) + ' <b>深层</b>')
   assert.equal((nested.match(/<blockquote>/g) || []).length, 33)
   assert.match(nested, /&lt;b&gt;深层&lt;\/b&gt;/)
   const unsafeHtml = markdown.renderMarkdown('<script>alert(1)</script>')
   assert.match(unsafeHtml, /&lt;script&gt;alert\(1\)&lt;\/script&gt;/)
   assert.doesNotMatch(unsafeHtml, /<script>/)
-  // Only http(s) and mailto links become anchors; quotes cannot leave the href.
+  // 仅 http(s) 与 mailto 链接会渲染为超链接，且引号无法逃逸出 href 属性。
   for (const source of ['[x](javascript:alert(1))', '[x](data:text/html,<b>)', '| a |\n| --- |\n| [y](javascript:1) |'])
     assert.doesNotMatch(markdown.renderMarkdown(source), /<a /)
   assert.doesNotMatch(markdown.renderMarkdown('[a](https://x.com/"onmouseover="alert(1))'), /href="[^"]*"onmouseover/)
   assert.doesNotMatch(markdown.renderMarkdown('<img src=x onerror=alert(1)>'), /<img/)
-  // Text cannot forge the internal placeholders to duplicate another link.
+  // 普通文本无法伪造内部占位符来复制其他链接。
   assert.equal(markdown.renderMarkdown('a \u00000\u0000 b [l](https://e.com)').match(/<a /g).length, 1)
 })
 
@@ -276,7 +276,7 @@ function memoryStorage() {
   return { getItem: key => values.get(key) ?? null, setItem: (key, value) => values.set(key, value), removeItem: key => values.delete(key) }
 }
 
-// Each call is one browser AI stream; the test pushes its SSE events by hand.
+// 每次调用代表一条浏览器 AI 流；由测试手动推送 SSE 事件。
 function manualAIStream() {
   const calls = []
   const stream = (_path, options, onEvent) =>
@@ -287,7 +287,7 @@ function manualAIStream() {
   return { stream, calls }
 }
 
-// Runs the real AiView setup code with a component-like effect scope and lifecycle hooks.
+// 在类组件的 effect 作用域与生命周期钩子中运行真实的 AiView setup 代码。
 const aiViewSetup = setupScript(new URL('../src/views/AiView.vue', import.meta.url))
 const aiViewApi = async path =>
   path.startsWith('/api/v1/ai/workflows') ? { items: [{ id: 'ops-assistant', name: '运维助手', enabled: true }], healthy: true } : {}
@@ -654,7 +654,7 @@ test('logout-style resetAIConversation({ persist: false }) clears timer and skip
   resetAIConversation({ persist: false })
   clearAIHistory(storage, alice)
   await run
-  // Wait longer than schedulePersist debounce (150ms) to confirm disposed timer never fires.
+  // 等待超过 schedulePersist 防抖时间（150ms），确认已销毁的定时器不会再触发。
   await new Promise(resolve => setTimeout(resolve, 200))
   assert.equal(loadAIHistory(storage, alice), null)
 })
@@ -809,18 +809,18 @@ test('wallboard helpers compute online rate, SLA breaches, alarm order, trend ge
     saveWallboardPrefs
   } = await import('../src/wallboard.js')
 
-  // Matches /api/v1/dashboard shape (devices/online/states) without needing legacy summary
+  // 匹配 /api/v1/dashboard 返回结构（devices/online/states），无需旧版 summary 字段
   const stats = wallboardOnlineStats({ devices: 40, online: 37, states: { ONLINE: 37, OFFLINE: 2, SUSPECTED_OFFLINE: 1 } })
   assert.equal(stats.onlineRateText, '92.5%')
   assert.equal(stats.offline, 2)
   assert.equal(wallboardOnlineStats({ devices: 0, online: 0 }).onlineRateText, '—')
 
-  // Device rings drop zero UNKNOWN and fold unknown future keys into OTHER
+  // 设备环形图过滤数量为 0 的 UNKNOWN，并将未来新增的未知状态归入 OTHER
   const rings = wallboardDeviceRings({ ONLINE: 8, OFFLINE: 2, UNKNOWN: 0, MAINTENANCE: 2 })
   assert.equal(rings.some(r => r.key === 'UNKNOWN'), false)
   assert.equal(rings.find(r => r.key === 'OTHER')?.count, 2)
 
-  // Active before ACKED, CRITICAL before HIGH before MEDIUM, newest first on ties
+  // 排序规则：ACTIVE 优先于 ACKED，CRITICAL > HIGH > MEDIUM，同级按最新触发时间倒序
   const ordered = sortWallboardAlarms([
     { alarmId: 'a1', status: 'ACKED', alarmLevel: 'CRITICAL', lastTriggeredAt: 500 },
     { alarmId: 'a2', status: 'ACTIVE', alarmLevel: 'MEDIUM', lastTriggeredAt: 900 },
@@ -832,7 +832,7 @@ test('wallboard helpers compute online rate, SLA breaches, alarm order, trend ge
     ['a4', 'a3', 'a2', 'a1']
   )
 
-  // Alarm reconciliation preserves previous alarms on outage instead of wiping to false-calm state
+  // 服务不可用时告警合并保留此前状态，避免被清空成“假正常”
   const prev = [
     { alarmId: 'a1', status: 'ACTIVE', alarmLevel: 'CRITICAL', lastTriggeredAt: 900 },
     { alarmId: 'a2', status: 'ACTIVE', alarmLevel: 'HIGH', lastTriggeredAt: 800 },
@@ -849,7 +849,7 @@ test('wallboard helpers compute online rate, SLA breaches, alarm order, trend ge
     ['a1', 'a2', 'a3']
   )
 
-  // Partial failure: fresh ACKED state overrides stale ACTIVE for same alarmId while keeping other ACTIVE alarms
+  // 部分接口失败时：同 alarmId 的最新 ACKED 状态覆盖旧 ACTIVE，同时保留其余 ACTIVE 告警
   const partial = reconcileWallboardAlarms(
     prev,
     { status: 'rejected', reason: outageErr },
@@ -864,7 +864,7 @@ test('wallboard helpers compute online rate, SLA breaches, alarm order, trend ge
     ['a2:ACTIVE', 'a1:ACKED']
   )
 
-  // Healthy sync preserves exact server totals even when list page is truncated
+  // 正常同步时，即使列表页被截断也保留服务端返回的准确总数
   const synced = reconcileWallboardAlarms(
     prev,
     { status: 'fulfilled', value: { items: [{ alarmId: 'a9', status: 'ACTIVE', alarmLevel: 'HIGH', lastTriggeredAt: 1000 }], total: 42 } },
@@ -893,7 +893,7 @@ test('wallboard helpers compute online rate, SLA breaches, alarm order, trend ge
   assert.equal(trend.avg, 5)
   assert.ok(trend.line.length > 0 && trend.area.length > 0)
 
-  // Empty and single-point trend geometry edge cases
+  // 空数据与单点数据的趋势图几何边界场景
   const emptyTrend = wallboardTrendModel([])
   assert.equal(emptyTrend.points.length, 0)
   assert.equal(emptyTrend.area, '')
@@ -902,7 +902,7 @@ test('wallboard helpers compute online rate, SLA breaches, alarm order, trend ge
   assert.equal(singleTrend.points[0].x, 50)
   assert.equal(singleTrend.area, '')
 
-  // Merges unknown alarm types that collapse to the same localized label and formats duration edge cases
+  // 合并映射到相同中文标签的未知告警类型，并覆盖持续时长格式化边界场景
   const types = wallboardTopAlarmTypes({ FIRE: 2, CUSTOM_A: 3, CUSTOM_B: 1 }, 5)
   assert.deepEqual(
     types.map(t => [t.name, t.count]),
@@ -914,7 +914,7 @@ test('wallboard helpers compute online rate, SLA breaches, alarm order, trend ge
   assert.equal(formatElapsedMs(-1000), '00:00')
   assert.equal(formatElapsedMs(90_061_000), '1天 01:01')
 
-  // Tenant & user isolated preferences
+  // 偏好设置按租户与用户隔离
   const storage = enumerableStorage()
   saveWallboardPrefs(storage, { tenant: 't1', user: 'alice' }, { autoPopup: false, soundEnabled: false, autoCycle: true, blueprintMode: false })
   assert.deepEqual(loadWallboardPrefs(storage, { tenant: 't1', user: 'alice' }), {

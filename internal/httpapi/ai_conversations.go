@@ -12,9 +12,8 @@ import (
 	"iot-platform/internal/ports"
 )
 
-// Assistant conversations belong to the signed-in user: every request is
-// scoped to its tenant, username and current access version, so another
-// user's conversation or one started under an earlier grant reads as absent.
+// 助手对话归属当前登录用户：所有请求均按租户、用户名与当前访问版本隔离，
+// 其他用户的对话或旧权限版本下发起的对话均视为不存在。
 
 func (s *Server) conversationRoutes() {
 	s.router.GET("/api/v1/ai/conversations", s.authorize("viewer"), s.endpoint(s.listAIConversations))
@@ -22,8 +21,7 @@ func (s *Server) conversationRoutes() {
 	s.router.DELETE("/api/v1/ai/conversations/:id", s.authorize("viewer"), s.endpoint(s.deleteAIConversation, "id"))
 }
 
-// aiConversationRoute reports routes that follow the assistant permission
-// instead of a separately granted action: users only reach their own data.
+// aiConversationRoute 判断跟随智能助手权限而非单独授权的路由：用户仅能访问自身对话数据。
 func aiConversationRoute(path string) bool {
 	return path == "/api/v1/ai/conversations" || strings.HasPrefix(path, "/api/v1/ai/conversations/")
 }
@@ -67,8 +65,7 @@ func (s *Server) getAIConversation(w http.ResponseWriter, r *http.Request) {
 	write(w, http.StatusOK, map[string]any{"conversation": conversation, "messages": messages, "runs": runs})
 }
 
-// conversationRuns returns finished run metadata for assistant turns in this
-// conversation only, scoped to the signed-in tenant and user.
+// conversationRuns 仅返回当前对话中助手轮次的已完成运行元数据，严格限定在当前租户与登录用户范围内。
 func (s *Server) conversationRuns(ctx context.Context, c auth.Claims, workflowID string, messages []model.AIConversationMessage) []model.AIRunRecord {
 	if s.engine.AIRuns == nil || len(messages) == 0 {
 		return []model.AIRunRecord{}

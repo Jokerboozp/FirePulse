@@ -5,9 +5,8 @@ import (
 	"strings"
 )
 
-// UsesPlatformCredentials distinguishes authenticated HTTP/MQTT ingress from
-// protocol connections. A device's explicit connector takes precedence over
-// the product transport. Inventory without either uses the managed HTTP API.
+// UsesPlatformCredentials 区分需鉴权的 HTTP/MQTT 接入与协议直连。
+// 设备显式指定的连接器优先于产品传输方式；两者均未指定时默认使用托管 HTTP API。
 func (d ManagedDevice) UsesPlatformCredentials(product Product) bool {
 	if d.IsChild() {
 		return false
@@ -24,8 +23,7 @@ func (d ManagedDevice) UsesPlatformCredentials(product Product) bool {
 	}
 }
 
-// Public keeps the repository's unique internal key out of protocol-device UI
-// and onboarding exports. The stored key is not a protocol authentication secret.
+// Public 在协议设备的界面展示与接入导出中隐藏仓储内部的唯一密钥；该密钥并非协议鉴权密钥。
 func (d ManagedDevice) Public(product Product) ManagedDevice {
 	if !d.UsesPlatformCredentials(product) {
 		d.AccessKey, d.SecretHash, d.SecretHint = "", "", ""
@@ -34,11 +32,10 @@ func (d ManagedDevice) Public(product Product) ManagedDevice {
 	return d
 }
 
-// systemTagKeys were stored in Tags before the fields became structured. They
-// cannot be used as user labels.
+// systemTagKeys 是字段结构化前保存在 Tags 中的系统键，不可用作用户自定义标签。
 var systemTagKeys = []string{"connector", "connectorProfileId", "childAddress", "childType", "onboardingRequestHash"}
 
-// SystemTag reports whether a label key is reserved for a platform field.
+// SystemTag 判断标签键是否为平台保留字段。
 func SystemTag(key string) bool {
 	for _, v := range systemTagKeys {
 		if v == key {
@@ -48,8 +45,7 @@ func SystemTag(key string) bool {
 	return false
 }
 
-// UnmarshalJSON also reads bodies written before the structured fields existed,
-// such as unmigrated rows, caches and backups, and removes the old keys from Tags.
+// UnmarshalJSON 同时兼容字段结构化之前写入的报文（如未迁移记录、缓存和备份），并将旧系统键从 Tags 中移除。
 func (d *ManagedDevice) UnmarshalJSON(data []byte) error {
 	type plain ManagedDevice
 	if err := json.Unmarshal(data, (*plain)(d)); err != nil {
@@ -59,8 +55,7 @@ func (d *ManagedDevice) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
-// NormalizeConnectionTags preserves the historical tag representation when a
-// request wraps a device with additional fields and cannot use UnmarshalJSON.
+// NormalizeConnectionTags 在请求包装了额外字段而无法直接触发 UnmarshalJSON 时，兼容还原历史标签表示。
 func (d *ManagedDevice) NormalizeConnectionTags() {
 	for key, field := range map[string]*string{"connector": &d.Connector, "connectorProfileId": &d.ConnectorProfileID, "childAddress": &d.ChildAddress, "childType": &d.ChildType, "onboardingRequestHash": &d.OnboardingRequestHash} {
 		if value, ok := d.Tags[key]; ok {
@@ -72,10 +67,8 @@ func (d *ManagedDevice) NormalizeConnectionTags() {
 	}
 }
 
-// IsChild reports whether the device is reached through a gateway: it has the
-// child role or is attached to a gateway.
+// IsChild 判断设备是否通过网关接入（角色为子设备或已挂载到网关）。
 func (d ManagedDevice) IsChild() bool { return d.DeviceRole == "CHILD" || d.GatewayID != "" }
 
-// IsGateway reports whether the device is a top-level gateway that may own
-// child devices.
+// IsGateway 判断设备是否为可挂载子设备的顶级网关。
 func (d ManagedDevice) IsGateway() bool { return d.DeviceRole == "GATEWAY" && d.GatewayID == "" }

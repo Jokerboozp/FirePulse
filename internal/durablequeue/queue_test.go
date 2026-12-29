@@ -51,7 +51,7 @@ func TestQueueRestartRetryAndCapacity(t *testing.T) {
 	if err != nil || !ok || saved.MessageID != raw.MessageID || saved.ReceivedAt <= 0 {
 		t.Fatal("restart lost pending message", err)
 	}
-	// Simulated response loss leaves the same message available for retry.
+	// 模拟响应丢失后，同一条消息仍可继续重试。
 	repeated, ok, err := recovered.Next()
 	if err != nil || !ok || repeated.MessageID != saved.MessageID {
 		t.Fatal("unacknowledged data removed", err)
@@ -159,8 +159,7 @@ func TestCorruptQueueEntryDoesNotBlockValidData(t *testing.T) {
 	}
 }
 
-// A backlog drains in first-reception order, not file-name (hash) order, so
-// one device's reports are processed in the order they arrived.
+// 积压消息按首次接收顺序而非文件名（哈希）顺序消费，保证单台设备的上报按到达顺序处理。
 func TestNextServesFirstReceptionOrderAcrossRestart(t *testing.T) {
 	root := t.TempDir()
 	q, err := OpenQueue(root, 1<<20, 100)
@@ -175,7 +174,7 @@ func TestNextServesFirstReceptionOrderAcrossRestart(t *testing.T) {
 		}
 		sent = append(sent, raw.MessageID)
 	}
-	// An identical retransmission keeps its original position.
+	// 内容完全一致的重传保留其原有队列位置。
 	if err := q.PutReceived(model.RawMessage{TenantID: "t", MessageID: "m00", Payload: json.RawMessage(`1`)}); err != nil {
 		t.Fatal(err)
 	}
@@ -196,7 +195,7 @@ func TestNextServesFirstReceptionOrderAcrossRestart(t *testing.T) {
 	if got := drain(q, 5); !slices.Equal(got, sent[:5]) {
 		t.Fatalf("drain order %v, want %v", got, sent[:5])
 	}
-	// After a restart the order comes from each entry's write time.
+	// 重启后依据各条目的写入时间恢复顺序。
 	base := time.Now().Add(-time.Hour)
 	for i, id := range sent[5:] {
 		path := filepath.Join(root, queueName(model.RawMessage{TenantID: "t", MessageID: id}))
@@ -216,7 +215,7 @@ func TestNextServesFirstReceptionOrderAcrossRestart(t *testing.T) {
 
 func TestQueueRejectedAndCorruptCountersStayConsistentWithoutDirRescan(t *testing.T) {
 	root := t.TempDir()
-	// Pre-populate disk with one rejected and one corrupt entry before OpenQueue.
+	// 在调用 OpenQueue 前预先在磁盘写入一条已拒绝条目和一条损坏条目。
 	if err := os.WriteFile(filepath.Join(root, "pre.json.rejected"), []byte("{}"), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -242,7 +241,7 @@ func TestQueueRejectedAndCorruptCountersStayConsistentWithoutDirRescan(t *testin
 		t.Fatalf("after Reject rejected=%d depth=%d", q.Rejected(), q.Depth())
 	}
 
-	// Corrupt one entry during Next().
+	// 在 Next() 执行前破坏其中一条记录。
 	bad := model.RawMessage{TenantID: "t", MessageID: "bad1", DeviceID: "fixture", Payload: json.RawMessage(`1`)}
 	if err := q.PutReceived(bad); err != nil {
 		t.Fatal(err)

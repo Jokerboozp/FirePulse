@@ -15,7 +15,7 @@ import (
 	"iot-platform/internal/ports"
 )
 
-// Tool permissions are derived from the same routes used by the browser.
+// 工具权限由与浏览器一致的路由权限推导得出。
 func workflowScopes(ctx context.Context) []string {
 	p, managed := ctx.Value(permissionsKey{}).(map[string]bool)
 	reg, _ := ctx.Value(pluginContextKey{}).(*plugin.Registry)
@@ -44,9 +44,8 @@ func workflowScopes(ctx context.Context) []string {
 	return out
 }
 
-// aiRunContext makes the caller the identity of an AI business run. The
-// MCP endpoint re-checks managed users' permissions and device scope on every
-// tool call, so the run can never read more than the caller.
+// aiRunContext 将当前调用方绑定为 AI 业务运行的身份。
+// MCP 端点在每次工具调用时都会重新校验托管用户的权限与设备范围，确保运行过程不会越权读取数据。
 func aiRunContext(ctx context.Context, c auth.Claims) context.Context {
 	return ports.WithAIRunIdentity(ctx, aiRunIdentity(ctx, c))
 }
@@ -67,7 +66,7 @@ func aiRunIdentity(ctx context.Context, c auth.Claims) ports.AIRunIdentity {
 	}
 }
 
-// AuthorizeRun refreshes permissions before a business workflow reads or sends data.
+// AuthorizeRun 在业务工作流读写数据前刷新并校验调用方权限。
 func (s *Server) AuthorizeRun(ctx context.Context, tenantID, workflowID string) (context.Context, error) {
 	identity, ok := ports.AIRunIdentityFrom(ctx)
 	if !ok || identity.TenantID != tenantID {
@@ -99,8 +98,7 @@ func (s *Server) AuthorizeRun(ctx context.Context, tenantID, workflowID string) 
 	return ports.WithAIRunIdentity(ctx, identity), nil
 }
 
-// businessWorkflowAllowed checks the feature permission behind a business run
-// token; chat tokens keep requiring the assistant permission instead.
+// businessWorkflowAllowed 校验业务运行令牌对应的功能权限；聊天令牌仍要求具备智能助手权限。
 func businessWorkflowAllowed(p map[string]bool, workflow string) bool {
 	switch workflow {
 	case aiworkflow.WorkflowAlarmAnalysis:
@@ -115,18 +113,17 @@ func businessWorkflowAllowed(p map[string]bool, workflow string) bool {
 	return false
 }
 
-// chatAllowed checks the assistant permission behind a chat run token.
+// chatAllowed 校验聊天运行令牌对应的智能助手权限。
 func chatAllowed(p map[string]bool) bool {
 	return p["menu:ai"] && (p["POST /api/v1/ai/chat"] || p["POST /api/v1/ai/chat/stream"])
 }
 
-// canQueryKnowledge applies the same role rule as Agent chat: only roles that
-// may use the knowledge-base tool receive knowledge-based answers.
+// canQueryKnowledge 复用智能体对话的角色规则：仅允许调用知识库工具的角色才可获得基于知识库的回答。
 func canQueryKnowledge(ctx context.Context) bool {
 	return len(intersectScopes(workflowScopes(ctx), []string{auth.ScopeQueryKnowledgeBase})) > 0
 }
 
-// alarmAnalysisRunScope is the variant produced when the caller runs analysis.
+// alarmAnalysisRunScope 返回调用方发起告警研判时产出的知识范围变体。
 func alarmAnalysisRunScope(ctx context.Context) string {
 	if canQueryKnowledge(ctx) {
 		return model.AlarmAnalysisWorkflowID
@@ -134,7 +131,7 @@ func alarmAnalysisRunScope(ctx context.Context) string {
 	return model.AIAnalysisScopeNone
 }
 
-// alarmAnalysisViewScopes lists the stored variants the caller's role may read.
+// alarmAnalysisViewScopes 列出调用方角色可读的已存储研判结果变体。
 func alarmAnalysisViewScopes(ctx context.Context) []string {
 	if canQueryKnowledge(ctx) {
 		return []string{model.AIAnalysisScopeNone, model.AlarmAnalysisWorkflowID, model.AIAnalysisScopeLegacyTenant}
@@ -165,8 +162,7 @@ func requestAccessVersion(ctx context.Context, claims auth.Claims) string {
 }
 
 func scopeAccessVersion(scope devicescope.Scope, permissions map[string]bool, version int64) string {
-	// The expanded device list keeps the version unchanged by site edits
-	// that do not change which devices the user may use.
+	// 基于展开后的设备列表计算版本，避免不影响可见设备集合的站点编辑导致版本变化。
 	payload, _ := json.Marshal([]any{scope.Tenant, scope.All, scope.DeviceIDs(), permissionList(permissions), version})
 	sum := sha256.Sum256(payload)
 	return hex.EncodeToString(sum[:])

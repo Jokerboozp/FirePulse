@@ -17,10 +17,9 @@ import (
 
 const maxAIProviderResponseBytes = endpoint.MaxProviderResponseBytes
 
-// OpenAICompatible wraps CloudWeGo Eino's OpenAI-compatible ChatModel
-// component (supporting DeepSeek and generic OpenAI-compatible endpoints)
-// behind the shared bounded netguard HTTP client for model management health
-// checks and connection tests.
+// OpenAICompatible 封装 CloudWeGo Eino 的 OpenAI 兼容 ChatModel 组件
+// （支持 DeepSeek 及通用 OpenAI 兼容接口），并通过共享的受限 netguard HTTP 客户端
+// 提供模型管理健康检查与连通性测试能力。
 type OpenAICompatible struct {
 	providerID, providerName, baseURL, model, apiKey string
 	http                                             *http.Client

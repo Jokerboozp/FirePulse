@@ -45,14 +45,14 @@ var (
 	gbCodePattern = regexp.MustCompile(`^[0-9]{10,20}$`)
 )
 
-// ValidationError marks caller input errors mapped to HTTP 422.
+// ValidationError 标识调用方输入校验错误，映射为 HTTP 422。
 type ValidationError struct{ Msg string }
 
 func (e ValidationError) Error() string { return e.Msg }
 
 func Invalid(msg string) error { return ValidationError{Msg: msg} }
 
-// GBDevice represents a GB/T 28181 SIP-registered IPC or NVR device.
+// GBDevice 表示通过 GB/T 28181 SIP 注册的 IPC 或 NVR 设备。
 type GBDevice struct {
 	ID              string `json:"id"`
 	TenantID        string `json:"tenantId"`
@@ -73,7 +73,7 @@ type GBDevice struct {
 	UpdatedAt       int64  `json:"updatedAt"`
 }
 
-// Camera represents a single video channel (GB/T 28181 channel or RTSP/RTMP/HLS/FLV camera).
+// Camera 表示单个视频通道（GB/T 28181 通道或 RTSP/RTMP/HLS/FLV 摄像头）。
 type Camera struct {
 	ID              string   `json:"id"`
 	TenantID        string   `json:"tenantId"`
@@ -84,8 +84,8 @@ type Camera struct {
 	GBChannelID     string   `json:"gbChannelId,omitempty"`
 	StreamURLEnc    string   `json:"-"`
 	SubStreamURLEnc string   `json:"-"`
-	StreamURL       string   `json:"streamUrl,omitempty"`    // Masked display URL only
-	SubStreamURL    string   `json:"subStreamUrl,omitempty"` // Masked display URL only
+	StreamURL       string   `json:"streamUrl,omitempty"`    // 仅用于脱敏展示的拉流地址
+	SubStreamURL    string   `json:"subStreamUrl,omitempty"` // 仅用于脱敏展示的子码流地址
 	HasStreamURL    bool     `json:"hasStreamUrl"`
 	HasSubStreamURL bool     `json:"hasSubStreamUrl"`
 	Vendor          string   `json:"vendor,omitempty"`
@@ -102,7 +102,7 @@ type Camera struct {
 	UpdatedAt       int64    `json:"updatedAt"`
 }
 
-// CameraBinding links a camera to a device, floor, building, or unit for alarm linkage.
+// CameraBinding 将摄像头关联到设备、楼层、建筑或单位，用于告警联动。
 type CameraBinding struct {
 	ID         string `json:"id"`
 	TenantID   string `json:"tenantId"`
@@ -114,40 +114,40 @@ type CameraBinding struct {
 	CreatedAt  int64  `json:"createdAt"`
 }
 
-// LinkedCamera is a camera matched to an alarm along with its linkage metadata.
+// LinkedCamera 表示与告警匹配到的摄像头及其联动元数据。
 type LinkedCamera struct {
 	Camera
-	MatchSource string `json:"matchSource"` // device | floor | floor_point | building
+	MatchSource string `json:"matchSource"` // 匹配来源：device | floor | floor_point | building
 	Priority    int    `json:"priority"`
 	AutoPopup   bool   `json:"autoPopup"`
 }
 
-// PlaySession describes an authenticated short-lived playback session.
+// PlaySession 描述已鉴权的短时效播放会话。
 type PlaySession struct {
 	CameraID     string `json:"cameraId"`
 	CameraName   string `json:"cameraName"`
-	Profile      string `json:"profile"` // main | sub
+	Profile      string `json:"profile"` // 码流类型：main | sub
 	App          string `json:"app"`
 	Stream       string `json:"stream"`
 	Token        string `json:"token"`
 	ExpiresAt    int64  `json:"expiresAt"`
 	WebRTCURL    string `json:"webrtcUrl"`
 	FLVURL       string `json:"flvUrl"`
-	Preferred    string `json:"preferred"` // webrtc
+	Preferred    string `json:"preferred"` // 首选播放协议：webrtc
 	HasSubStream bool   `json:"hasSubStream"`
 }
 
-// RecordingItem describes one historical recording segment (GB28181 NVR or local ZLM MP4 clip).
+// RecordingItem 描述单条历史录像片段（GB/T 28181 NVR 或本地 ZLMediaKit MP4 片段）。
 type RecordingItem struct {
 	ID        string `json:"id"`
 	Name      string `json:"name"`
-	Source    string `json:"source"` // gb28181 | zlm_mp4
+	Source    string `json:"source"` // 录像来源：gb28181 | zlm_mp4
 	StartTime string `json:"startTime"`
 	EndTime   string `json:"endTime,omitempty"`
 	FilePath  string `json:"filePath,omitempty"`
 }
 
-// CameraFilter filters listed cameras within one tenant.
+// CameraFilter 用于按租户筛选摄像头列表。
 type CameraFilter struct {
 	TenantID   string
 	SiteID     string
@@ -158,7 +158,7 @@ type CameraFilter struct {
 	Keyword    string
 }
 
-// Store is the persistence contract implemented by PostgreSQL (and in-memory for tests).
+// Store 定义持久化契约，由 PostgreSQL 及测试用内存存储实现。
 type Store interface {
 	ListGBDevices(ctx context.Context, tenantID string) ([]GBDevice, error)
 	GetGBDevice(ctx context.Context, tenantID, id string) (GBDevice, error)
@@ -182,7 +182,7 @@ type Store interface {
 	ReplaceCameraBindings(ctx context.Context, tenantID, cameraID string, bindings []CameraBinding) ([]CameraBinding, error)
 }
 
-// Cipher encrypts camera stream URLs and GB28181 passwords with AES-256-GCM.
+// Cipher 使用 AES-256-GCM 加密摄像头流地址与 GB/T 28181 密码。
 type Cipher struct{ aead cipher.AEAD }
 
 func NewCipher(secret string) (*Cipher, error) {
@@ -231,7 +231,7 @@ func (c *Cipher) Open(tenant, entityID, value string) (string, error) {
 	return string(plain), nil
 }
 
-// MaskStreamURL strips embedded credentials from a stream URL for safe UI display.
+// MaskStreamURL 剔除流地址中的内嵌凭据，便于前端安全展示。
 func MaskStreamURL(raw string) string {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {

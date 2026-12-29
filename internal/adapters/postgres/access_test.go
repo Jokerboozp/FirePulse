@@ -6,40 +6,53 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"net/url"
 	"os"
 	"reflect"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5/pgxpool"
+	"gorm.io/gorm"
 
 	"iot-platform/internal/model"
 	"iot-platform/internal/ports"
 )
 
-func testPool(t *testing.T) *pgxpool.Pool {
+func dsnWithSearchPath(t *testing.T, dsn, schema string) string {
+	t.Helper()
+	u, err := url.Parse(dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	q := u.Query()
+	q.Set("search_path", schema)
+	u.RawQuery = q.Encode()
+	return u.String()
+}
+
+func testDB(t *testing.T) *gorm.DB {
 	t.Helper()
 	dsn := strings.TrimSpace(os.Getenv("IOT_TEST_POSTGRES_DSN"))
 	if dsn == "" {
 		t.Skip("IOT_TEST_POSTGRES_DSN is not set")
 	}
 	ctx := context.Background()
-	pool, err := pgxpool.New(ctx, dsn)
+	db, err := openGormDB(dsn, PoolOptions{MaxConns: 8})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := pool.Exec(ctx, `DROP SCHEMA public CASCADE; CREATE SCHEMA public;`); err != nil {
-		pool.Close()
+	if err := db.WithContext(ctx).Exec(`DROP SCHEMA public CASCADE; CREATE SCHEMA public;`).Error; err != nil {
+		closeGormDB(db)
 		t.Fatal(err)
 	}
-	t.Cleanup(pool.Close)
-	return pool
+	t.Cleanup(func() { closeGormDB(db) })
+	return db
 }
 
 func testRepository(t *testing.T) *Repository {
 	t.Helper()
-	_ = testPool(t)
+	_ = testDB(t)
 	dsn := strings.TrimSpace(os.Getenv("IOT_TEST_POSTGRES_DSN"))
 	ctx := context.Background()
 	r, err := NewWithOptions(ctx, dsn, PoolOptions{})
@@ -75,13 +88,13 @@ func TestRelationalAccessStateRoundTrip(t *testing.T) {
 	if !reflect.DeepEqual(loaded, state) {
 		t.Fatalf("round trip\n got %+v\nwant %+v", loaded, state)
 	}
-	// A save based on an older revision is refused.
+	// 基于旧版本号的保存应被拒绝。
 	stale := state
 	stale.Revision = 0
 	if ok, err := r.SaveAccessState(ctx, "t", stale); err != nil || ok {
 		t.Fatalf("stale save accepted %v %v", ok, err)
 	}
-	// Changing a grant list and removing a user, role and key.
+	// 修改设备授权列表，并移除一个用户、角色和 API 密钥。
 	next := loaded
 	next.Users = []model.PlatformUser{loaded.Users[0]}
 	next.Users[0].DeviceIDs = []string{"d1"}
@@ -93,8 +106,8 @@ func TestRelationalAccessStateRoundTrip(t *testing.T) {
 	if loaded.Revision != 2 || len(loaded.Users) != 1 || !reflect.DeepEqual(loaded.Users[0].DeviceIDs, []string{"d1"}) || len(loaded.Roles) != 0 || len(loaded.APIKeys) != 0 {
 		t.Fatalf("after update %+v", loaded)
 	}
-	var grants int
-	if err = r.pool.QueryRow(ctx, `SELECT count(*) FROM access_device_grant WHERE tenant_id='t'`).Scan(&grants); err != nil || grants != 1 {
+	var grants int64
+	if err = r.db.WithContext(ctx).Model(&accessDeviceGrantRow{}).Where("tenant_id = ?", "t").Count(&grants).Error; err != nil || grants != 1 {
 		t.Fatalf("orphan grants %d %v", grants, err)
 	}
 	if rev, _ := r.AccessRevision(ctx, "t"); rev != 2 {
@@ -107,12 +120,12 @@ func TestRelationalAccessStateRoundTrip(t *testing.T) {
 
 func TestLegacyAccessDocumentMigration(t *testing.T) {
 	ctx := context.Background()
-	pool := testPool(t)
-	if _, err := pool.Exec(ctx, `CREATE TABLE platform_access (tenant_id text PRIMARY KEY, revision bigint NOT NULL DEFAULT 1, body jsonb NOT NULL);
-INSERT INTO platform_access VALUES ('t', 42, '{"revision":42,"users":[{"username":"u1","passwordHash":"h","enabled":true,"roleIds":["r1"],"permissions":["menu:devices"],"deviceScope":"selected","deviceIds":["d1","d2"],"sessionVersion":3}],"roles":[{"id":"r1","name":"角色","permissions":[],"deviceScope":"all","deviceIds":[]}],"apiKeys":[{"id":"k","name":"n","username":"u1","capabilities":[],"secretHash":"s","enabled":true,"createdAt":5}]}')`); err != nil {
+	db := testDB(t)
+	if err := db.WithContext(ctx).Exec(`CREATE TABLE platform_access (tenant_id text PRIMARY KEY, revision bigint NOT NULL DEFAULT 1, body jsonb NOT NULL);
+INSERT INTO platform_access VALUES ('t', 42, '{"revision":42,"users":[{"username":"u1","passwordHash":"h","enabled":true,"roleIds":["r1"],"permissions":["menu:devices"],"deviceScope":"selected","deviceIds":["d1","d2"],"sessionVersion":3}],"roles":[{"id":"r1","name":"角色","permissions":[],"deviceScope":"all","deviceIds":[]}],"apiKeys":[{"id":"k","name":"n","username":"u1","capabilities":[],"secretHash":"s","enabled":true,"createdAt":5}]}')`).Error; err != nil {
 		t.Fatal(err)
 	}
-	r := &Repository{pool: pool}
+	r := &Repository{db: db}
 	if err := r.Migrate(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -121,10 +134,10 @@ INSERT INTO platform_access VALUES ('t', 42, '{"revision":42,"users":[{"username
 		t.Fatalf("migrated %+v %v", state, err)
 	}
 	var legacy bool
-	if err = pool.QueryRow(ctx, `SELECT to_regclass('platform_access_legacy') IS NOT NULL AND to_regclass('platform_access') IS NULL`).Scan(&legacy); err != nil || !legacy {
+	if err = db.WithContext(ctx).Raw(`SELECT to_regclass('platform_access_legacy') IS NOT NULL AND to_regclass('platform_access') IS NULL`).Row().Scan(&legacy); err != nil || !legacy {
 		t.Fatalf("legacy table kept=%v %v", legacy, err)
 	}
-	// Restarting does not migrate again.
+	// 重启后不应重复执行迁移。
 	if err = r.Migrate(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -163,31 +176,31 @@ func TestRepositoryCoreEdgeCases(t *testing.T) {
 	ctx := context.Background()
 	r := testRepository(t)
 
-	// #53: ChangeDeviceCredential maps pgx.ErrNoRows to model.ErrNotFound.
+	// #53：ChangeDeviceCredential 查无记录时应映射为 model.ErrNotFound。
 	if _, _, err := r.ChangeDeviceCredential(ctx, "t1", "missing-dev", "ak", "hash", 1); !errors.Is(err, model.ErrNotFound) {
 		t.Fatalf("ChangeDeviceCredential err=%v want model.ErrNotFound", err)
 	}
 
-	// #40: ListAudits surfaces unmarshal error for non-object details.
-	if _, err := r.pool.Exec(ctx, `INSERT INTO audit_log(id,tenant_id,actor,action,target_type,target_id,details,created_at) VALUES('a1','t1','u','act','dev','d1','[1,2]'::jsonb,100)`); err != nil {
+	// #40：当 details 为非对象 JSON 时，ListAudits 应暴露反序列化错误。
+	if err := r.db.WithContext(ctx).Exec(`INSERT INTO audit_log(id,tenant_id,actor,action,target_type,target_id,details,created_at) VALUES('a1','t1','u','act','dev','d1','[1,2]'::jsonb,100)`).Error; err != nil {
 		t.Fatal(err)
 	}
 	if _, _, err := r.ListAudits(ctx, ports.AuditFilter{TenantID: "t1"}); err == nil {
 		t.Fatal("ListAudits swallowed non-object jsonb details error")
 	}
 
-	// #360: RecentUIActions filters by tenant in SQL so other tenants cannot crowd out the window.
+	// #360：RecentUIActions 应在 SQL 层按租户过滤，避免其他租户挤出查询窗口。
 	now := time.Now().UnixMilli()
 	evA, _ := json.Marshal(model.UIActionEvent{ID: "ui-a", TenantID: "t-a", TriggeredAt: now})
-	if _, err := r.pool.Exec(ctx, `INSERT INTO event_bus_message(topic,message_key,payload) VALUES($1,'ui-a',$2)`, model.TopicUIAction, evA); err != nil {
+	if err := r.db.WithContext(ctx).Exec(`INSERT INTO event_bus_message(topic,message_key,payload) VALUES($1,'ui-a',$2)`, model.TopicUIAction, evA).Error; err != nil {
 		t.Fatal(err)
 	}
-	// Insert a corrupt non-JSON payload and >200 rows for tenant B.
-	if _, err := r.pool.Exec(ctx, `INSERT INTO event_bus_message(topic,message_key,payload) VALUES($1,'bad',$2)`, model.TopicUIAction, []byte("not-json")); err != nil {
+	// 插入一条损坏的非 JSON 载荷以及超过 200 条租户 B 的记录。
+	if err := r.db.WithContext(ctx).Exec(`INSERT INTO event_bus_message(topic,message_key,payload) VALUES($1,'bad',$2)`, model.TopicUIAction, []byte("not-json")).Error; err != nil {
 		t.Fatal(err)
 	}
 	evB, _ := json.Marshal(model.UIActionEvent{ID: "ui-b", TenantID: "t-b", TriggeredAt: now})
-	if _, err := r.pool.Exec(ctx, `INSERT INTO event_bus_message(topic,message_key,payload) SELECT $1, 'ui-b-' || g, $2 FROM generate_series(1, 220) g`, model.TopicUIAction, evB); err != nil {
+	if err := r.db.WithContext(ctx).Exec(`INSERT INTO event_bus_message(topic,message_key,payload) SELECT $1, 'ui-b-' || g, $2 FROM generate_series(1, 220) g`, model.TopicUIAction, evB).Error; err != nil {
 		t.Fatal(err)
 	}
 	got, err := r.RecentUIActions(ctx, "t-a", now-60000, 20)
@@ -195,7 +208,7 @@ func TestRepositoryCoreEdgeCases(t *testing.T) {
 		t.Fatalf("RecentUIActions got=%+v err=%v", got, err)
 	}
 
-	// #56 & #32: SaveOnboarding checks iot_product listener conflicts and tolerates Product!=nil with Release==nil.
+	// #56 & #32：SaveOnboarding 应校验 iot_product 监听器端口冲突，并允许 Product!=nil 且 Release==nil。
 	if err := r.SaveProduct(ctx, model.Product{
 		TenantID: "t1", ID: "prod-listener", Name: "P", Status: "ENABLED", Transport: "TCP",
 		Listener: &model.ProductListenerConfig{Enabled: true, Network: "tcp", Host: "0.0.0.0", Port: 19001},

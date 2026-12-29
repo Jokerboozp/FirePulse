@@ -22,18 +22,18 @@ func (s *Server) SetCameras(svc *cameras.Service) {
 }
 
 func (s *Server) cameraRoutes() {
-	// GB/T 28181 device management
+	// GB/T 28181 设备管理
 	s.router.GET("/api/v1/cameras/gb-devices", s.authorize("viewer"), s.endpoint(s.listGBDevices))
 	s.router.POST("/api/v1/cameras/gb-devices", s.authorize("operator"), s.endpoint(s.saveGBDevice))
 	s.router.PUT("/api/v1/cameras/gb-devices/:id", s.authorize("operator"), s.endpoint(s.saveGBDevice, "id"))
 	s.router.DELETE("/api/v1/cameras/gb-devices/:id", s.authorize("operator"), s.endpoint(s.deleteGBDevice, "id"))
 	s.router.POST("/api/v1/cameras/gb-devices/:id/sync-catalog", s.authorize("operator"), s.endpoint(s.syncGBCatalog, "id"))
 
-	// Media proxy endpoints authenticated by short-lived signed PlayToken (must register before /:id)
+	// 媒体代理端点，通过短期签名 PlayToken 鉴权（必须注册在 /:id 之前）
 	s.router.POST("/api/v1/cameras/stream/webrtc", s.endpoint(s.cameraStreamWebRTC))
 	s.router.GET("/api/v1/cameras/stream/flv", s.endpoint(s.cameraStreamFLV))
 
-	// Camera inventory & alarm bindings
+	// 摄像头台账与告警联动绑定
 	s.router.GET("/api/v1/cameras", s.authorize("viewer"), s.endpoint(s.listCameras))
 	s.router.POST("/api/v1/cameras", s.authorize("operator"), s.endpoint(s.saveCamera))
 	s.router.GET("/api/v1/cameras/:id", s.authorize("viewer"), s.endpoint(s.getCamera, "id"))
@@ -47,12 +47,12 @@ func (s *Server) cameraRoutes() {
 	s.router.GET("/api/v1/cameras/:id/recordings", s.authorize("viewer"), s.endpoint(s.listCameraRecordings, "id"))
 	s.router.POST("/api/v1/cameras/:id/playback-session", s.authorize("viewer"), s.endpoint(s.startCameraPlaybackSession, "id"))
 
-	// Alarm linkage & snapshot-to-attachment
+	// 告警联动与抓拍保存为附件
 	s.router.GET("/api/v1/alarms/:id/cameras", s.authorize("viewer"), s.endpoint(s.alarmLinkedCameras, "id"))
 	s.router.POST("/api/v1/alarms/:id/cameras/:cameraId/snapshot", s.authorize("operator"), s.endpoint(s.captureAlarmCameraSnapshot, "id", "cameraId"))
 	s.router.POST("/api/v1/alarms/:id/cameras/:cameraId/record-clip", s.authorize("operator"), s.endpoint(s.recordAlarmCameraClip, "id", "cameraId"))
 
-	// Internal ZLMediaKit webhook callbacks (authenticated via IOT_ZLM_SECRET)
+	// 内部 ZLMediaKit Webhook 回调（通过 IOT_ZLM_SECRET 鉴权）
 	s.router.POST("/internal/zlm/hooks/:event", s.endpoint(s.zlmHook, "event"))
 }
 
@@ -82,8 +82,8 @@ func (s *Server) requireCameras(w http.ResponseWriter) bool {
 	return true
 }
 
-// scopedAllowedFloors returns the set of floor IDs visible to a limited user:
-// any floor under an authorized unit, plus any floor containing an authorized device.
+// scopedAllowedFloors 返回受限用户可见的楼层 ID 集合：
+// 包括已授权单位下的全部楼层，以及包含已授权设备的楼层。
 func (s *Server) scopedAllowedFloors(ctx context.Context, tenantID string, scope devicescope.Scope) map[string]bool {
 	if s.sites == nil || scope.Tenant != tenantID {
 		return nil
@@ -95,7 +95,7 @@ func (s *Server) scopedAllowedFloors(ctx context.Context, tenantID string, scope
 	return scope.AllowedFloors(state)
 }
 
-// cameraAccessible checks whether the caller's devicescope permits accessing cam.
+// cameraAccessible 检查调用方的 devicescope 是否允许访问 cam。
 func (s *Server) cameraAccessible(ctx context.Context, tenantID string, cam cameras.Camera) bool {
 	scope, ok := devicescope.FromContext(ctx)
 	if !ok || scope.All {
@@ -172,7 +172,7 @@ func requireAllDeviceScope(w http.ResponseWriter, r *http.Request) bool {
 	return true
 }
 
-// --- GB/T 28181 Devices ---
+// --- GB/T 28181 设备 ---
 
 func (s *Server) listGBDevices(w http.ResponseWriter, r *http.Request) {
 	if !s.requireCameras(w) {
@@ -251,7 +251,7 @@ func (s *Server) syncGBCatalog(w http.ResponseWriter, r *http.Request) {
 	write(w, 200, map[string]any{"status": "sent", "message": "已下发目录查询指令，通道将自动同步"})
 }
 
-// --- Cameras ---
+// --- 摄像头 ---
 
 func (s *Server) listCameras(w http.ResponseWriter, r *http.Request) {
 	if !s.requireCameras(w) {
@@ -301,7 +301,7 @@ func (s *Server) saveCamera(w http.ResponseWriter, r *http.Request) {
 	if !s.requireCameras(w) || !requireAllDeviceScope(w, r) {
 		return
 	}
-	// The camera form omits coordinates. Only the floor plan sends an explicit null pair to remove a marker.
+	// 摄像头表单不传坐标；仅平面图会显式传入一对 null 用于清除标记点。
 	var body struct {
 		cameras.SaveCameraInput
 		X json.RawMessage `json:"x"`
@@ -356,7 +356,7 @@ func (s *Server) testCamera(w http.ResponseWriter, r *http.Request) {
 	write(w, 200, cam)
 }
 
-// --- Camera Bindings ---
+// --- 摄像头联动绑定 ---
 
 func (s *Server) listCameraBindings(w http.ResponseWriter, r *http.Request) {
 	cam, ok := s.loadAccessibleCamera(w, r)
@@ -389,7 +389,7 @@ func (s *Server) replaceCameraBindings(w http.ResponseWriter, r *http.Request) {
 	write(w, 200, map[string]any{"items": items})
 }
 
-// --- Alarm Linkage & Play Session ---
+// --- 告警联动与播放会话 ---
 
 func (s *Server) resolveAlarmLocation(ctx context.Context, alarm model.Alarm) (floorID, buildingID, unitID string) {
 	if alarm.Location != nil {

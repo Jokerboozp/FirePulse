@@ -13,7 +13,7 @@ import (
 	"time"
 )
 
-// ZLMClient talks to the optional ZLMediaKit HTTP API on the internal network.
+// ZLMClient 用于在内网调用可选的 ZLMediaKit HTTP API。
 type ZLMClient struct {
 	BaseURL    string
 	Secret     string
@@ -25,7 +25,7 @@ func NewZLMClient(baseURL, secret string) *ZLMClient {
 		BaseURL: strings.TrimRight(strings.TrimSpace(baseURL), "/"),
 		Secret:  strings.TrimSpace(secret),
 		HTTPClient: &http.Client{
-			Timeout: 0, // per-request timeouts enforced via context
+			Timeout: 0, // 单次请求超时统一通过 context 控制
 		},
 	}
 }
@@ -92,7 +92,7 @@ func (c *ZLMClient) call(ctx context.Context, apiPath string, params url.Values)
 	return out, nil
 }
 
-// SetServerConfig applies runtime configuration keys (e.g. rtc.externIP) to ZLMediaKit.
+// SetServerConfig 向 ZLMediaKit 应用运行时配置项（如 rtc.externIP）。
 func (c *ZLMClient) SetServerConfig(ctx context.Context, values map[string]string) error {
 	if len(values) == 0 {
 		return nil
@@ -105,8 +105,8 @@ func (c *ZLMClient) SetServerConfig(ctx context.Context, values map[string]strin
 	return err
 }
 
-// OpenRtpServer allocates an RTP receiver port in ZLMediaKit for one GB/T 28181 stream.
-// tcpMode: 0=UDP, 1=TCP passive, 2=TCP active.
+// OpenRtpServer 在 ZLMediaKit 上为单路 GB/T 28181 流分配 RTP 收流端口。
+// tcpMode：0=UDP，1=TCP 被动模式，2=TCP 主动模式。
 func (c *ZLMClient) OpenRtpServer(ctx context.Context, streamID string, tcpMode int, ssrc uint32) (int, error) {
 	params := url.Values{}
 	params.Set("port", "0")
@@ -125,7 +125,7 @@ func (c *ZLMClient) OpenRtpServer(ctx context.Context, streamID string, tcpMode 
 	return res.Port, nil
 }
 
-// CloseRtpServer closes an allocated GB/T 28181 RTP receiver.
+// CloseRtpServer 关闭已分配的 GB/T 28181 RTP 收流服务。
 func (c *ZLMClient) CloseRtpServer(ctx context.Context, streamID string) error {
 	params := url.Values{}
 	params.Set("stream_id", streamID)
@@ -133,20 +133,20 @@ func (c *ZLMClient) CloseRtpServer(ctx context.Context, streamID string) error {
 	return err
 }
 
-// AddStreamProxy starts an on-demand pull proxy for RTSP/RTMP/HLS/FLV cameras.
+// AddStreamProxy 为 RTSP/RTMP/HLS/FLV 摄像头启动按需拉流代理。
 func (c *ZLMClient) AddStreamProxy(ctx context.Context, app, stream, targetURL string) (string, error) {
 	params := url.Values{}
 	params.Set("vhost", "__defaultVhost__")
 	params.Set("app", app)
 	params.Set("stream", stream)
 	params.Set("url", targetURL)
-	params.Set("rtp_type", "0") // TCP for RTSP reliability on LAN
+	params.Set("rtp_type", "0") // 局域网 RTSP 优先走 TCP 以提高稳定性
 	params.Set("enable_hls", "0")
 	params.Set("enable_mp4", "0")
 	params.Set("enable_rtmp", "1")
 	params.Set("enable_rtsp", "1")
 	params.Set("enable_fmp4", "1")
-	// Let the none-reader hook consult activeClips before closing the proxy.
+	// 由无观看者回调结合 activeClips 决定是否关闭拉流代理。
 	params.Set("auto_close", "0")
 	params.Set("mp4_as_player", "1")
 	res, err := c.call(ctx, "/index/api/addStreamProxy", params)
@@ -165,7 +165,7 @@ func (c *ZLMClient) AddStreamProxy(ctx context.Context, app, stream, targetURL s
 	return res.Key, nil
 }
 
-// DelStreamProxy stops a pull proxy by key.
+// DelStreamProxy 按代理 key 停止拉流代理。
 func (c *ZLMClient) DelStreamProxy(ctx context.Context, key string) error {
 	if key == "" {
 		return nil
@@ -176,7 +176,7 @@ func (c *ZLMClient) DelStreamProxy(ctx context.Context, key string) error {
 	return err
 }
 
-// StreamAlive checks whether app/stream currently has an active media track in ZLM.
+// StreamAlive 检查指定 app/stream 在 ZLMediaKit 中是否已有活跃媒体轨道。
 func (c *ZLMClient) StreamAlive(ctx context.Context, app, stream string) (bool, error) {
 	params := url.Values{}
 	params.Set("vhost", "__defaultVhost__")
@@ -196,7 +196,7 @@ func (c *ZLMClient) StreamAlive(ctx context.Context, app, stream string) (bool, 
 	return len(items) > 0, nil
 }
 
-// WebRTCPlay proxies a browser WebRTC SDP offer to ZLM and returns the raw JSON answer.
+// WebRTCPlay 将浏览器 WebRTC SDP offer 代理给 ZLMediaKit 并返回原始 JSON 应答。
 func (c *ZLMClient) WebRTCPlay(ctx context.Context, app, stream string, offerSDP []byte) ([]byte, int, error) {
 	if !c.Configured() {
 		return nil, http.StatusServiceUnavailable, ErrMediaUnavailable
@@ -224,7 +224,7 @@ func (c *ZLMClient) WebRTCPlay(ctx context.Context, app, stream string, offerSDP
 	return body, resp.StatusCode, nil
 }
 
-// GetSnap requests a JPEG snapshot frame from ZLM for a stream URL (local RTSP loopback or source URL).
+// GetSnap 向 ZLMediaKit 请求指定流地址（本地 RTSP 回环或源地址）的 JPEG 抓拍帧。
 func (c *ZLMClient) GetSnap(ctx context.Context, targetURL string, timeoutSec int) ([]byte, error) {
 	if !c.Configured() {
 		return nil, ErrMediaUnavailable
@@ -258,12 +258,12 @@ func (c *ZLMClient) GetSnap(ctx context.Context, targetURL string, timeoutSec in
 	return body, nil
 }
 
-// InternalStreamRTSPURL builds the loopback RTSP URL inside ZLM for getSnap on an active stream.
+// InternalStreamRTSPURL 构造 ZLMediaKit 内部回环 RTSP 地址，供活跃流调用 getSnap 使用。
 func (c *ZLMClient) InternalStreamRTSPURL(app, stream string) string {
 	return fmt.Sprintf("rtsp://127.0.0.1:554/%s/%s", url.PathEscape(app), url.PathEscape(stream))
 }
 
-// StartRecord starts an MP4 short-clip recording on ZLMediaKit (type=1).
+// StartRecord 在 ZLMediaKit 上启动 MP4 短片录制（type=1）。
 func (c *ZLMClient) StartRecord(ctx context.Context, app, stream string, maxSecond int) error {
 	if maxSecond <= 0 {
 		maxSecond = 30
@@ -278,7 +278,7 @@ func (c *ZLMClient) StartRecord(ctx context.Context, app, stream string, maxSeco
 	return err
 }
 
-// StopRecord stops an MP4 recording on ZLMediaKit (type=1).
+// StopRecord 停止 ZLMediaKit 上的 MP4 录制（type=1）。
 func (c *ZLMClient) StopRecord(ctx context.Context, app, stream string) error {
 	params := url.Values{}
 	params.Set("type", "1")
@@ -289,7 +289,7 @@ func (c *ZLMClient) StopRecord(ctx context.Context, app, stream string) error {
 	return err
 }
 
-// GetMP4RecordFiles returns MP4 file paths recorded by ZLM for one date period (YYYY-MM-DD).
+// GetMP4RecordFiles 返回 ZLMediaKit 在指定日期（YYYY-MM-DD）下录制的 MP4 文件路径列表。
 func (c *ZLMClient) GetMP4RecordFiles(ctx context.Context, app, stream, period string) ([]string, error) {
 	params := url.Values{}
 	params.Set("vhost", "__defaultVhost__")
@@ -313,7 +313,7 @@ func (c *ZLMClient) GetMP4RecordFiles(ctx context.Context, app, stream, period s
 	return data.Paths, nil
 }
 
-// DownloadMP4Record downloads a recorded MP4 file served under ZLM's HTTP rootPath/record.
+// DownloadMP4Record 从 ZLMediaKit 的 HTTP rootPath/record 下载已录制的 MP4 文件。
 func (c *ZLMClient) DownloadMP4Record(ctx context.Context, app, stream, period, filename string, maxBytes int64) ([]byte, error) {
 	if !c.Configured() {
 		return nil, ErrMediaUnavailable
@@ -352,12 +352,12 @@ func (c *ZLMClient) DownloadMP4Record(ctx context.Context, app, stream, period, 
 	return data, nil
 }
 
-// InternalFLVURL builds the internal HTTP-FLV URL on ZLM for streaming proxy.
+// InternalFLVURL 构造 ZLMediaKit 内部 HTTP-FLV 地址供流代理使用。
 func (c *ZLMClient) InternalFLVURL(app, stream string) string {
 	return fmt.Sprintf("%s/%s/%s.live.flv", c.BaseURL, url.PathEscape(app), url.PathEscape(stream))
 }
 
-// InternalWSFLVURL builds the internal WS-FLV URL on ZLM for WebSocket proxy.
+// InternalWSFLVURL 构造 ZLMediaKit 内部 WS-FLV 地址供 WebSocket 代理使用。
 func (c *ZLMClient) InternalWSFLVURL(app, stream string) string {
 	base := c.BaseURL
 	switch {

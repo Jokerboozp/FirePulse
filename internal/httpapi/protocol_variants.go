@@ -12,8 +12,8 @@ import (
 	"iot-platform/internal/model"
 )
 
-// Store only new files belonging to this attempted immutable release. Native
-// validation has already run; foreign binaries are explicitly untested here.
+// 仅写入属于本次不可变发布尝试的新文件；本机架构已完成校验，
+// 异构平台的二进制在此显式标记为未测试。
 func storeProtocolVariants(root, directory string, artifact map[string]any, entries map[string][]byte, manifest protocolPackageManifestV2) (created []string, err error) {
 	defer func() {
 		if err != nil {

@@ -2,10 +2,11 @@ package postgres
 
 import (
 	"context"
+
 	"iot-platform/internal/model"
 )
 
-// One statement gives a consistent snapshot and keeps full records in storage.
+// 通过单条语句获取一致快照，并将完整记录保留在存储层内。
 func (r *Repository) DashboardCounts(ctx context.Context, tenant string, start, end int64) ([]model.DashboardCount, error) {
 	return r.dashboardCounts(ctx, tenant, start, end, false, nil)
 }
@@ -15,7 +16,7 @@ func (r *Repository) DashboardCountsForDevices(ctx context.Context, tenant strin
 }
 
 func (r *Repository) dashboardCounts(ctx context.Context, tenant string, start, end int64, scoped bool, ids []string) ([]model.DashboardCount, error) {
-	rows, err := r.pool.Query(ctx, `
+	rows, err := r.db.WithContext(ctx).Raw(`
  WITH registered AS (
   SELECT d.product_id, CASE WHEN s.business_status='ALARM' THEN 'ONLINE' ELSE coalesce(nullif(s.business_status,''),'NEVER_SEEN') END AS state,
    coalesce(nullif(s.body->>'connectionStatus',''),'UNKNOWN') AS connection,
@@ -46,7 +47,7 @@ func (r *Repository) dashboardCounts(ctx context.Context, tenant string, start, 
  SELECT 'alarmStatus', coalesce(nullif(status,''),'UNKNOWN'), '', count(*) FROM period_alarms GROUP BY 2
  UNION ALL
  SELECT 'alarmType', coalesce(nullif(body->>'alarmType',''),'UNKNOWN'), '', count(*) FROM period_alarms
- GROUP BY 2`, tenant, start, end, scoped, ids)
+ GROUP BY 2`, tenant, start, end, scoped, pgTextArray(ids)).Rows()
 	if err != nil {
 		return nil, err
 	}

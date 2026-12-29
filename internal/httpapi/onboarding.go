@@ -27,8 +27,8 @@ func (s *Server) enrollProblem(w http.ResponseWriter, r *http.Request, err error
 	s.fail(w, r, err, "")
 }
 
-// onboardingPreflight evaluates a saved template, or a template draft described
-// by protocolPackageId and transport, without writing anything.
+// onboardingPreflight 在不写入任何数据的前提下，对已保存模板或由
+// protocolPackageId 与 transport 描述的模板草稿进行预检评估。
 func (s *Server) onboardingPreflight(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	productID := strings.TrimSpace(q.Get("productId"))
@@ -48,9 +48,8 @@ func (s *Server) onboardingPreflight(w http.ResponseWriter, r *http.Request) {
 	write(w, 200, result)
 }
 
-// onboardingEnroll adds one device, and optionally its template and platform
-// connection, in one transaction. Creating a template or a shared listener
-// also requires the caller's permission for those resources.
+// onboardingEnroll 在单事务内新增一台设备，并可同时创建其模板与平台接入点。
+// 新建模板或共享监听器同时要求调用方具备对应资源权限。
 func (s *Server) onboardingEnroll(w http.ResponseWriter, r *http.Request) {
 	var q onboarding.EnrollRequest
 	if decode(w, r, &q) != nil {
@@ -206,15 +205,15 @@ func publicEndpoint(value string) string {
 	return ""
 }
 
-// deviceAccessInfo returns what a credential device needs to report data. It
-// never includes the device secret.
+// deviceAccessInfo 返回凭据类设备上报数据所需的接入信息，
+// 绝不包含设备密钥。
 func (s *Server) deviceAccessInfo(d model.ManagedDevice, product model.Product) map[string]any {
 	if !d.UsesPlatformCredentials(product) {
 		return nil
 	}
 	endpoint := publicEndpoint(s.cfg.DeviceHTTPPublicURL)
 	if d.Connector != "HTTP" && d.Connector != "MQTT" {
-		// Managed devices post raw payloads that the template protocol parses.
+		// 托管设备上报原始负载，由模板绑定的协议解析。
 		identity := d.TenantID + "/" + d.ProductID + "/" + d.ID
 		httpURL := ""
 		if endpoint != "" {

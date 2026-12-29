@@ -8,8 +8,7 @@ import (
 	"iot-platform/internal/ports"
 )
 
-// Repository applies the request scope to device, state, alarm and raw-message
-// queries.
+// Repository 将请求级设备范围约束应用到设备、状态、告警及原始报文查询中。
 type Repository struct{ ports.Repository }
 
 func (r *Repository) scopedIDs(ctx context.Context, tenant string, ids []string) []string {
@@ -50,10 +49,9 @@ func (r *Repository) ListRecentDeviceMessages(ctx context.Context, tenant string
 	return r.Repository.ListRecentDeviceMessages(ctx, tenant, allowed, perDeviceLimit)
 }
 
-// Wrap wraps repo with per-request device scope checks; wrapping twice is a
-// no-op. The process wraps the repository once, before the engine and the API
-// start. Without a scope in the request context the wrapper passes calls
-// through unchanged.
+// Wrap 为仓储包装按请求的设备范围校验；重复包装为空操作。
+// 进程在引擎与 API 启动前统一包装一次。当请求上下文中不含范围时，
+// 包装器直接透传调用，保持原样行为。
 func Wrap(repo ports.Repository) ports.Repository {
 	if _, ok := repo.(*Repository); ok {
 		return repo
@@ -61,14 +59,13 @@ func Wrap(repo ports.Repository) ports.Repository {
 	return &Repository{Repository: repo}
 }
 
-// Filtering occurs before pagination and totals. The wrapper is shared, while
-// the scope lives only in the authenticated request context; background ingest
-// and internal maintenance retain their existing repository behavior.
+// 过滤在分页与总数统计之前执行。包装器实例共享，而范围仅存在于已认证的请求上下文中；
+// 后台接入与内部维护任务继续沿用原有仓储行为。
 func (r *Repository) ListManagedDevices(ctx context.Context, t string) ([]model.ManagedDevice, error) {
 	if !Limited(ctx) {
 		return r.Repository.ListManagedDevices(ctx, t)
 	}
-	// Limited users read only their grant, page by page, from the store.
+	// 受限用户仅按页从存储读取自己获授权的设备。
 	out := []model.ManagedDevice{}
 	for offset := 0; ; {
 		rows, total, err := r.ListManagedDevicesFiltered(ctx, ports.DeviceFilter{TenantID: t}, listPage, offset)
@@ -86,10 +83,10 @@ func (r *Repository) ListManagedDevices(ctx context.Context, t string) ([]model.
 	}
 }
 
-// listPage is the page size used to read a limited user's devices.
+// listPage 是读取受限用户设备列表时使用的分页大小。
 const listPage = 500
 
-// grantedIDs lists the request's granted devices of tenant t in a stable order.
+// GrantedIDs 按稳定顺序列出请求在租户 t 下获授权的设备 ID。
 func GrantedIDs(ctx context.Context, t string) []string {
 	v, _ := FromContext(ctx)
 	if v.Tenant != t {
@@ -98,8 +95,8 @@ func GrantedIDs(ctx context.Context, t string) []string {
 	return v.DeviceIDs()
 }
 
-// Limited users pass their device grant to the store, which filters, counts
-// and pages in one query instead of loading the tenant's whole registry.
+// 受限用户将设备授权集合直接传入存储层，在单次查询中完成过滤、计数与分页，
+// 避免加载整个租户的设备注册表。
 func (r *Repository) ListManagedDevicesFiltered(ctx context.Context, f ports.DeviceFilter, l, o int) ([]model.ManagedDevice, int, error) {
 	if !Limited(ctx) {
 		return r.Repository.ListManagedDevicesFiltered(ctx, f, l, o)
@@ -149,7 +146,7 @@ func (r *Repository) ListDeviceStates(ctx context.Context, t string) ([]model.De
 	if !Limited(ctx) {
 		return r.Repository.ListDeviceStates(ctx, t)
 	}
-	// Read only the granted devices' states, newest first like the store does.
+	// 仅读取获授权设备的状态，并沿用存储层的最新时间倒序排序。
 	states, e := r.Repository.GetDeviceStatesByIDs(ctx, t, GrantedIDs(ctx, t))
 	out := make([]model.DeviceState, 0, len(states))
 	for _, v := range states {
@@ -175,7 +172,7 @@ func (r *Repository) ListUnregisteredDeviceStatesPage(ctx context.Context, t str
 	if !Limited(ctx) {
 		return r.Repository.ListUnregisteredDeviceStatesPage(ctx, t, l, o)
 	}
-	// Selected grants refer to registered devices only.
+	// 显式授权仅指向已登记设备。
 	return []model.DeviceState{}, 0, nil
 }
 
@@ -186,14 +183,14 @@ func (r *Repository) CountDeviceStates(ctx context.Context, t string, unregister
 	if unregistered {
 		return 0, 0, nil
 	}
-	// Counted in the store over the granted devices only.
+	// 仅针对获授权设备在存储层完成统计。
 	overview, err := r.Repository.DeviceOverviewCounts(ctx, t, true, GrantedIDs(ctx, t))
 	online := overview.BusinessStatus["ONLINE"] + overview.BusinessStatus["ALARM"]
 	return overview.Reported + overview.DiscoveredUnregistered, online, err
 }
 
-// scopedDevices narrows a list query to the request's granted devices so the
-// store filters, counts and paginates in one query. ok=false matches nothing.
+// scopedDevices 将列表查询收窄至请求获授权的设备集合，以便存储层在单次查询中
+// 完成过滤、计数与分页；ok=false 表示无匹配结果。
 func (r *Repository) scopedDevices(ctx context.Context, tenant, device string, ids []string) ([]string, bool) {
 	if device != "" && !Allowed(ctx, tenant, device) {
 		return nil, false
@@ -487,7 +484,7 @@ func (r *Repository) PropertyHistoryPage(ctx context.Context, t, d, p string, st
 	return r.Repository.PropertyHistoryPage(ctx, t, d, p, start, end, l, o)
 }
 
-// MCP history queries use the non-paginated repository method too.
+// MCP 历史查询同样会调用此非分页仓储方法。
 func (r *Repository) PropertyHistory(ctx context.Context, t, d, p string, start, end int64, limit int) ([]map[string]any, error) {
 	if !Allowed(ctx, t, d) {
 		return nil, ErrDenied
@@ -524,8 +521,8 @@ func (r *Repository) HasOpenAlarm(ctx context.Context, tenant, device string) (b
 	return r.Repository.HasOpenAlarm(ctx, tenant, device)
 }
 
-// Unscoped returns repo without the scope wrapper, for reads that must see the
-// whole tenant (for example the device options offered when granting access).
+// Unscoped 返回去除范围包装的底层仓储，供需要查看全租户数据的读取场景使用
+// （例如授予设备权限时拉取可选设备列表）。
 func Unscoped(repo ports.Repository) ports.Repository {
 	if r, ok := repo.(*Repository); ok {
 		return r.Repository
@@ -538,7 +535,7 @@ func wholeTenantAllowed(ctx context.Context, tenant string) bool {
 	return !ok || (scope.All && scope.Tenant == tenant)
 }
 
-// A saved inspection snapshot contains the entire tenant's device findings.
+// 已保存的巡检快照包含全租户的设备隐患结果。
 func (r *Repository) TransitionHealthInspectionJob(ctx context.Context, job model.HealthInspectionJob, status string, observed int64) (*model.DeviceHealthReport, bool, error) {
 	if !wholeTenantAllowed(ctx, job.TenantID) {
 		return nil, false, ErrDenied

@@ -1,4 +1,4 @@
-// Package ratelimit provides fixed-window budgets per process.
+// Package ratelimit 提供进程内固定时间窗口限流能力。
 package ratelimit
 
 import (
@@ -6,7 +6,7 @@ import (
 	"time"
 )
 
-// tableLimit bounds tracked keys; expired windows are swept first.
+// tableLimit 限制同时追踪的键数量上限，超限时先清理已过期窗口。
 const tableLimit = 100000
 
 type window struct {
@@ -14,7 +14,7 @@ type window struct {
 	count      int
 }
 
-// Local is an in-process fixed-window limiter.
+// Local 是进程内固定时间窗口限流器。
 type Local struct {
 	mu        sync.Mutex
 	keys      map[string]window
@@ -43,7 +43,7 @@ func (l *Local) Allow(key string, limit int, d time.Duration) bool {
 	}
 	if _, tracked := l.keys[key]; !tracked && len(l.keys) >= tableLimit {
 		if now.Sub(l.lastSweep) >= time.Second {
-			// A key whose window has ended equals an absent key.
+			// 窗口已过期的键等价于不存在的键。
 			for k, v := range l.keys {
 				if !now.Before(v.end) {
 					delete(l.keys, k)

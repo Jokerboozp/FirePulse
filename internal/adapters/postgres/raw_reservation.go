@@ -3,11 +3,14 @@ package postgres
 import (
 	"context"
 	"encoding/json"
+
+	"gorm.io/gorm/clause"
+
 	"iot-platform/internal/model"
 )
 
-// The reservation contains only immutable routing/parser metadata, not a second
-// payload copy. It prevents conflicting writers before either tier archives data.
+// 占位记录仅保存不可变的路由与解析元数据，不重复存储载荷副本，
+// 用于在任一存储层归档前拦截冲突写入。
 func (r *Repository) ReserveRawMessage(ctx context.Context, v model.RawMessage) (model.RawMessage, bool, error) {
 	metadata := v
 	metadata.Payload = nil
@@ -15,21 +18,30 @@ func (r *Repository) ReserveRawMessage(ctx context.Context, v model.RawMessage) 
 	if err != nil {
 		return v, false, err
 	}
-	tag, err := r.pool.Exec(ctx, `INSERT INTO raw_ingest_reservation(tenant_id,message_id,payload_hash,metadata) VALUES($1,$2,$3,$4) ON CONFLICT DO NOTHING`, v.TenantID, v.MessageID, v.PayloadHash(), body)
-	if err != nil {
-		return v, false, err
+	res := r.db.WithContext(ctx).Clauses(clause.OnConflict{DoNothing: true}).
+		Create(&rawIngestReservationRow{
+			TenantID:    v.TenantID,
+			MessageID:   v.MessageID,
+			PayloadHash: v.PayloadHash(),
+			Metadata:    body,
+		})
+	if res.Error != nil {
+		return v, false, res.Error
 	}
-	if tag.RowsAffected() == 1 {
+	if res.RowsAffected == 1 {
 		return v, true, nil
 	}
-	var hash string
-	if err = r.pool.QueryRow(ctx, `SELECT payload_hash,metadata FROM raw_ingest_reservation WHERE tenant_id=$1 AND message_id=$2`, v.TenantID, v.MessageID).Scan(&hash, &body); err != nil {
+	var existing rawIngestReservationRow
+	if err = r.db.WithContext(ctx).
+		Select("payload_hash", "metadata").
+		Where("tenant_id = ? AND message_id = ?", v.TenantID, v.MessageID).
+		First(&existing).Error; err != nil {
 		return v, false, err
 	}
-	if err = json.Unmarshal(body, &metadata); err != nil {
+	if err = json.Unmarshal(existing.Metadata, &metadata); err != nil {
 		return v, false, err
 	}
-	if hash != v.PayloadHash() || metadata.ProductID != v.ProductID || metadata.DeviceID != v.DeviceID {
+	if existing.PayloadHash != v.PayloadHash() || metadata.ProductID != v.ProductID || metadata.DeviceID != v.DeviceID {
 		return v, false, model.ErrRawConflict
 	}
 	metadata.Payload = v.Payload

@@ -7,7 +7,7 @@ FirePulse 精简架构不依赖外部监控栈或独立备份微服务，日常�
 - **就绪检查**：`GET /health/ready`（检查 PostgreSQL、可选 MQTT、Embedding 与协议运行器连通性，仅限内网或 API 端口访问）
 - **能力清单**：`GET /api/v1/capabilities`（核对当前 `IOT_ENABLED_PLUGINS` 实际启用的模块与 AI 插件）
 - **容器健康探针**：`platform-api` 使用 `/app/iot-platform healthcheck`，`protocol-runner` 使用 `/app/iot-platform runner-healthcheck`。
-- **启动与重启**：API 首次连接 PostgreSQL 时，遇到网络暂不可达或数据库仍在启动会等待重试，最长 30 秒。认证及迁移错误直接报告。Web 通过 Docker DNS 跟踪 API 容器地址，解析结果缓存 5 秒。启用 `protocol-runner` 时它复用 API 镜像，需先构建或导入该镜像。
+- **启动与重启**：API 基于 GORM（`pgx/v5/stdlib` 连接池，支持 URL 与 `key=value` DSN）连接 PostgreSQL，首次连接遇到网络暂不可达或数据库仍在启动会等待重试，最长 30 秒。认证及迁移错误直接报告。Web 通过 Docker DNS 跟踪 API 容器地址，解析结果缓存 5 秒。启用 `protocol-runner` 时它复用 API 镜像，需先构建或导入该镜像。
 
 ## 2. 数据备份与恢复
 在仓库根目录执行。先确认 Compose 项目、数据库和数据卷，暂停所有写入，保持 PostgreSQL 运行。默认使用 `compose.yaml` 和 `.env.online`。本地部署先设置 `export IOT_COMPOSE_FILE=compose.local.yaml`，脚本会使用 `.env.local`。其他环境显式设置 `IOT_COMPOSE_FILE` 和 `IOT_ENV_FILE`。自定义数据库名和用户需另行导出 `POSTGRES_DB` 和 `POSTGRES_USER`。

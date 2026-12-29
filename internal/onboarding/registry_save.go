@@ -11,31 +11,26 @@ import (
 	"iot-platform/internal/protocolworker"
 )
 
-// newID returns prefix followed by 12 random hex digits.
+// newID 返回指定前缀加 12 位随机十六进制字符组成的标识。
 func newID(prefix string) string {
 	b := make([]byte, 6)
 	_, _ = rand.Read(b)
 	return prefix + hex.EncodeToString(b)
 }
 
-// DeviceSave is the outcome of SaveDevice.
+// DeviceSave 表示 SaveDevice 的执行结果。
 type DeviceSave struct {
 	Device  model.ManagedDevice
 	Product model.Product
-	// Created is set for a device that is not registered yet. SaveDevice only
-	// validates it; the caller registers it through enrollment.
+	// Created 为 true 表示该设备尚未登记；SaveDevice 仅做校验，由调用方走登记流程创建。
 	Created bool
-	// TimingChanged is set when an existing device's reporting interval or
-	// offline tolerance changed, so its state must be re-evaluated.
+	// TimingChanged 为 true 表示已有设备的上报周期或离线容忍时长发生变化，须重算设备状态。
 	TimingChanged bool
 }
 
-// SaveDevice validates a device edited directly in the registry and stores
-// the changes of an existing device. Credentials, the platform connection and
-// the registration source keep their stored values; a child device must name
-// a registered gateway and inherits its connection; a direct device may only
-// select an access profile of its template. Rule violations are model.Invalid
-// or model.Conflict errors with the message for the user.
+// SaveDevice 校验在设备台账中直接编辑的设备并保存已有设备变更。
+// 凭据、平台连接与注册来源保留原值；子设备必须指向已登记的主设备并继承其连接；
+// 直连设备只能选择所属模板的接入点。规则违规返回面向用户的 model.Invalid 或 model.Conflict。
 func (s *Service) SaveDevice(ctx context.Context, v model.ManagedDevice) (DeviceSave, error) {
 	if v.ID == "" {
 		v.ID = newID("device_")
@@ -66,8 +61,7 @@ func (s *Service) SaveDevice(ctx context.Context, v model.ManagedDevice) (Device
 			return DeviceSave{}, model.Conflict("已登记设备不能直接更换设备模板，请从目标模板重新接入")
 		}
 		v.AccessKey, v.SecretHash, v.SecretHint, v.CreatedAt = old.AccessKey, old.SecretHash, old.SecretHint, old.CreatedAt
-		// Platform connection fields keep their stored values; the connection and
-		// child address may be re-selected but are not cleared by an edit.
+		// 平台连接相关字段保留原值；接入点与子设备地址允许重选，但编辑时不会被置空。
 		v.Connector, v.ChildType, v.OnboardingRequestHash = old.Connector, old.ChildType, old.OnboardingRequestHash
 		if v.ConnectorProfileID == "" {
 			v.ConnectorProfileID = old.ConnectorProfileID
@@ -117,12 +111,11 @@ func (s *Service) SaveDevice(ctx context.Context, v model.ManagedDevice) (Device
 		if err != nil {
 			return DeviceSave{}, err
 		}
-		// The parent must be registered as a gateway; the template category alone does not grant it.
+		// 父设备本身必须已登记为主设备（gateway），仅凭模板分类不足以授予主设备身份。
 		if !gateway.IsGateway() {
 			return DeviceSave{}, model.Invalid("selected parent device is not a gateway")
 		}
-		// A child uses its parent's physical connection; the caller cannot bind
-		// it to an unrelated tenant-wide listener.
+		// 子设备复用所属主设备的物理连接，调用方不能将其绑定到租户内其他无关监听。
 		if requested := v.ConnectorProfileID; requested != "" && requested != gateway.ConnectorProfileID {
 			return DeviceSave{}, model.Invalid("子设备只能继承所属主设备的连接")
 		}
@@ -158,18 +151,17 @@ func (s *Service) SaveDevice(ctx context.Context, v model.ManagedDevice) (Device
 	return result, nil
 }
 
-// ProductSave is the outcome of SaveProduct.
+// ProductSave 表示产品模板保存前的预处理结果。
 type ProductSave struct {
 	Previous *model.Product
 	Product  model.Product
 	Protocol model.ProtocolPackage
 	Created  bool
-	// TimingChanged is set when an existing template's reporting interval or
-	// offline tolerance changed, so its devices must be re-evaluated.
+	// TimingChanged 为 true 表示已有模板的上报周期或离线容忍时长发生变化，须重算旗下设备状态。
 	TimingChanged bool
 }
 
-// PrepareProduct validates the edit before the caller commits product and binding together.
+// PrepareProduct 在调用方联合提交产品模板与协议绑定前校验编辑内容。
 func (s *Service) PrepareProduct(ctx context.Context, v model.Product, resolve func(context.Context, string, string) (model.ProtocolPackage, error)) (ProductSave, error) {
 	v.PreparationStatus = ""
 	v.Reusable = false

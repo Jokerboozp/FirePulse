@@ -9,8 +9,7 @@ import (
 	"strings"
 )
 
-// ComponentStatus is a partial observation: omitted components/alarm types
-// retain their previous state. IDs are stable within the parent device.
+// ComponentStatus 表示部件的局部状态观测：未提及的部件或告警类型保持原状态；ID 在父设备内保持稳定。
 type ComponentStatus struct {
 	ID        string          `json:"id"`
 	Name      string          `json:"name,omitempty"`
@@ -64,7 +63,7 @@ func MessageComponents(msg StandardMessage) ([]ComponentStatus, error) {
 		if len(c.Alarms) == 0 || len(c.Alarms) > 32 {
 			return nil, errors.New("component alarms must contain 1..32 explicit boolean states")
 		}
-		// encoding/json accepts null as false for bool. Reject that ambiguity.
+		// encoding/json 会把 null 解码为 bool 类型的 false，此处拒绝该歧义输入。
 		for kind := range c.Alarms {
 			if !componentAlarmType.MatchString(kind) || string(raw[i].Alarms[kind]) == "null" {
 				return nil, errors.New("invalid component alarm type or boolean")
@@ -74,8 +73,7 @@ func MessageComponents(msg StandardMessage) ([]ComponentStatus, error) {
 	return components, nil
 }
 
-// The watermark and alarm transition must commit atomically. AlarmID refers to
-// the last lifecycle, including recovered/closed records; it is not a device ID.
+// 水位线与告警状态迁移必须原子提交。AlarmID 指向最近一次告警生命周期（含已恢复/已关闭记录），并非设备 ID。
 type ComponentAlarmState struct {
 	Timestamp int64  `json:"timestamp"`
 	MessageID string `json:"messageId"`
@@ -88,12 +86,11 @@ func (next ComponentAlarmState) Supersedes(old ComponentAlarmState) bool {
 	if next.Timestamp < old.Timestamp || (next.MessageID == old.MessageID && old.MessageID != "") {
 		return false
 	}
-	// Second-resolution fire clocks can collide. An equal-time normal state
-	// must not clear an asserted alarm; a later explicit normal state can.
+	// 秒级精度的消防设备时钟可能冲突：同时间戳的正常状态不得清除已触发告警，仅更晚的显式正常状态可恢复。
 	return next.Timestamp != old.Timestamp || (!old.Active && next.Active)
 }
 
-// TransitionComponentAlarm is shared by persistent and in-memory repositories.
+// TransitionComponentAlarm 由持久化仓储与内存仓储共同复用，计算部件告警状态迁移。
 func TransitionComponentAlarm(candidate, old Alarm, state ComponentAlarmState) (Alarm, string) {
 	active := old.Status == "ACTIVE" || old.Status == "ACKED"
 	if state.Active {

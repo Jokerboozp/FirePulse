@@ -32,9 +32,8 @@ type AIAnalysis struct {
 	PromptVersion   string         `json:"promptVersion"`
 	CreatedAt       int64          `json:"createdAt"`
 	Error           string         `json:"error,omitempty"`
-	// KnowledgeScope separates the analysis variants of one alarm: "" was produced
-	// without knowledge and is visible to every alarm viewer; other values used
-	// knowledge and are visible only to roles allowed to query the knowledge base.
+	// KnowledgeScope 区分同一告警的不同研判变体："" 表示未使用知识库，所有有告警查看权限的用户均可见；
+	// 其他值表示使用了知识库，仅允许有权查询知识库的角色查看。
 	KnowledgeScope      string           `json:"knowledgeScope,omitempty"`
 	KnowledgeDocuments  []string         `json:"knowledgeDocuments,omitempty"`
 	SuspectedFalseAlarm *bool            `json:"suspectedFalseAlarm,omitempty"`
@@ -42,13 +41,11 @@ type AIAnalysis struct {
 }
 
 const (
-	// AlarmAnalysisWorkflowID is the built-in Agent whose documents and knowledge
-	// binding define what alarm analysis may retrieve.
+	// AlarmAnalysisWorkflowID 是内置告警研判 Agent 的标识，其文档与知识库绑定决定告警分析可检索的范围。
 	AlarmAnalysisWorkflowID = "alarm-handler"
-	// AIAnalysisScopeNone marks analysis produced without any knowledge.
+	// AIAnalysisScopeNone 标记未使用任何知识库生成的研判结果。
 	AIAnalysisScopeNone = ""
-	// AIAnalysisScopeLegacyTenant marks results stored before scoped retrieval;
-	// they may contain tenant-wide knowledge and stay restricted.
+	// AIAnalysisScopeLegacyTenant 标记分域检索之前保存的研判结果；可能包含租户级知识，需保持受限访问。
 	AIAnalysisScopeLegacyTenant = "legacy-tenant-knowledge"
 )
 
@@ -67,7 +64,7 @@ type KnowledgeDoc struct {
 	CreatedAt    int64          `json:"createdAt"`
 }
 
-// KnowledgeSummary totals one tenant's knowledge documents for the page header.
+// KnowledgeSummary 汇总单个租户的知识文档统计信息，用于页面顶部展示。
 type KnowledgeSummary struct {
 	Documents int   `json:"documents"`
 	Indexed   int   `json:"indexed"`
@@ -76,9 +73,8 @@ type KnowledgeSummary struct {
 	Bytes     int64 `json:"bytes"`
 }
 
-// KnowledgeChunk is the extracted text slice that is sent to the vector
-// index. Character offsets are Unicode-code-point offsets in the normalized
-// extracted text, with StartChar inclusive and EndChar exclusive.
+// KnowledgeChunk 是送入向量索引的提取文本切片。
+// 字符偏移量以规范化提取文本中的 Unicode 码点计算，StartChar 为闭区间起点，EndChar 为开区间终点。
 type KnowledgeChunk struct {
 	DocumentID     string `json:"documentId"`
 	ChunkID        string `json:"chunkId"`
@@ -91,8 +87,7 @@ type KnowledgeChunk struct {
 	Vectorized     bool   `json:"vectorized"`
 }
 
-// WorkflowKnowledgeBinding constrains knowledge retrieval for one tenant and
-// one AI workflow.
+// WorkflowKnowledgeBinding 约束单个租户下某一 AI 工作流的知识检索范围。
 type WorkflowKnowledgeBinding struct {
 	TenantID      string   `json:"tenantId"`
 	WorkflowID    string   `json:"workflowId"`

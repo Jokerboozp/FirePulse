@@ -6,9 +6,8 @@ import (
 	"iot-platform/internal/model"
 )
 
-// IngestMQTT acknowledges the application's durable archive, independently of
-// the publisher's broker PUBACK. If publishing the receipt fails, the durable
-// inbox retries this operation with the same raw ID; IngestRaw is idempotent.
+// IngestMQTT 确认应用层已完成持久化归档，独立于发布端 broker 的 PUBACK。
+// 若发布回执失败，持久化收件箱会以相同的 raw ID 重试该操作；IngestRaw 具备幂等性。
 func (e *Engine) IngestMQTT(ctx context.Context, raw model.RawMessage) error {
 	index, _, err := e.IngestRaw(ctx, raw)
 	if err != nil {

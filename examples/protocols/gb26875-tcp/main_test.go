@@ -33,7 +33,7 @@ func TestGB26875SamplesAndFraming(t *testing.T) {
 		}
 	}
 
-	// Verify checksum mismatch replies 0x06 (deny) and skips corrupted frame.
+	// 验证校验和错误时返回 0x06（否认）并跳过损坏帧。
 	hbHex, fireHex, _, _ := sampleFrames()
 	corrupt, _ := hex.DecodeString(hbHex)
 	corrupt[len(corrupt)-3] ^= 0xFF
@@ -45,7 +45,7 @@ func TestGB26875SamplesAndFraming(t *testing.T) {
 		t.Fatalf("expected 0x06 deny reply on bad checksum, got %+v", frame)
 	}
 
-	// Before session registration (ctx.DeviceID == ""), Ingress must not emit Children.
+	// 会话注册前（ctx.DeviceID == ""），Ingress 不应产出 Children。
 	fireBytes, _ := hex.DecodeString(fireHex)
 	firstFrame, err := p.Ingress(fireBytes, protocolsdk.Context{})
 	if err != nil {
@@ -55,7 +55,7 @@ func TestGB26875SamplesAndFraming(t *testing.T) {
 		t.Fatalf("expected host identification without children before registration, got %+v", firstFrame)
 	}
 
-	// After host registration (ctx.DeviceID != ""), single component frame emits one Child.
+	// 主机注册后（ctx.DeviceID != ""），单条部件帧应产出 1 个 Child。
 	childFrame, err := p.Ingress(fireBytes, protocolsdk.Context{DeviceID: "gb26875-010203040506"})
 	if err != nil {
 		t.Fatalf("registered child frame ingress err: %v", err)
@@ -69,11 +69,11 @@ func TestGB26875SamplesAndFraming(t *testing.T) {
 		t.Fatalf("unexpected child observation: %+v", ch)
 	}
 
-	// Standard 46-byte component object with UTF-8 description preserves custom name.
+	// 带 UTF-8 描述的标准 46 字节部件对象应保留自定义名称。
 	obj46 := make([]byte, 46)
 	obj46[0], obj46[1], obj46[2] = 1, 1, 23
 	copy(obj46[3:7], []byte{0x02, 0x05, 0x00, 0x00})
-	obj46[7], obj46[8] = 0x04, 0x00 // fault
+	obj46[7], obj46[8] = 0x04, 0x00 // 故障
 	copy(obj46[9:40], []byte("A栋1F走廊手报"))
 	src := [6]byte{0x01, 0x02, 0x03, 0x04, 0x05, 0x06}
 	dst := [6]byte{0x00, 0x00, 0x00, 0x00, 0x00, 0x01}

@@ -113,8 +113,7 @@ func TestAIWorkflowRunManagementPermissionsAndTenantIsolation(t *testing.T) {
 	}
 }
 
-// Run history and usage are operation permissions like the run list: listed
-// in the catalog, granted per role, and limited to full device scope.
+// 运行历史与用量统计同运行列表一样属于操作权限：列于权限目录、按角色授权，且要求全设备访问范围。
 func TestAIRunHistoryPermissionsAndTenantIsolation(t *testing.T) {
 	repo := memory.NewRepository()
 	engine := &core.Engine{Repo: devicescope.Wrap(repo), AIRuns: repo}
@@ -175,7 +174,7 @@ func TestAIRunHistoryPermissionsAndTenantIsolation(t *testing.T) {
 	}
 }
 
-// Device health signals follow the device scope like the rest of the device.
+// 设备健康信号与设备其余信息一样遵循设备访问范围约束。
 func TestDeviceSignalsFollowDeviceScope(t *testing.T) {
 	repo := memory.NewRepository()
 	engine := &core.Engine{Repo: devicescope.Wrap(repo), DeviceSignals: repo}
@@ -215,7 +214,7 @@ func (notLocalCommander) Command(context.Context, string, string, string, map[st
 	return nil, protocolruntime.ErrListenerNotLocal
 }
 
-// A command for a listener that is not running returns an actionable 503 error.
+// 向未运行的监听下发命令时，返回可排查的 503 错误。
 func TestProtocolCommandWithoutLocalListenerIsActionable(t *testing.T) {
 	repo := memory.NewRepository()
 	if err := repo.SaveDeviceAccessProfile(context.Background(), model.DeviceAccessProfile{ID: "listen", TenantID: "tenant-a", ProductID: "p", Mode: "listener", Network: "tcp", Enabled: true}); err != nil {

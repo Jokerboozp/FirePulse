@@ -43,10 +43,9 @@ var (
 	inspectionPDFWhite     = inspectionPDFColor{r: 1.00, g: 1.00, b: 1.00}
 )
 
-// RenderHealthInspectionPDF renders the verified inspection snapshot as a
-// standard A4 report. The report uses the built-in STSong-Light CJK font for
-// Chinese text and Helvetica for Latin text, keeping the PDF selectable and
-// avoiding the spacing defects of drawing every glyph with one CJK font.
+// RenderHealthInspectionPDF 将核实后的巡检快照渲染为标准 A4 PDF 报告。
+// 报告使用内置 STSong-Light CJK 字体绘制中文、Helvetica 绘制拉丁字符，
+// 既保证文本可选中复制，又避免单一 CJK 字体绘制英文数字时的字距缺陷。
 func RenderHealthInspectionPDF(report model.DeviceHealthReport) ([]byte, error) {
 	pages := inspectionPDFPages(report)
 	if len(pages) == 0 {
@@ -58,8 +57,7 @@ func RenderHealthInspectionPDF(report model.DeviceHealthReport) ([]byte, error) 
 	return renderCanvasPDF(pages, "Health Inspection Report")
 }
 
-// renderCanvasPDF writes A4 pages drawn with the STSong-Light CJK font (F1)
-// and Helvetica (F2, bold F3).
+// renderCanvasPDF 将使用 STSong-Light CJK（F1）与 Helvetica（常规 F2、粗体 F3）绘制的 A4 画布写入 PDF。
 func renderCanvasPDF(pages []*inspectionPDFCanvas, title string) ([]byte, error) {
 	doc := &pdfDocument{}
 	fontCID := doc.add(`<< /Type /Font /Subtype /CIDFontType0 /BaseFont /STSong-Light /CIDSystemInfo << /Registry (Adobe) /Ordering (GB1) /Supplement 4 >> /DW 1000 >>`)
@@ -166,8 +164,7 @@ func inspectionPDFPages(report model.DeviceHealthReport) []*inspectionPDFCanvas 
 	items := report.Items
 	omitted := 0
 	if len(items) > InspectionPDFMaxDevices {
-		// Items are sorted by severity, so the rows kept are the ones that
-		// need attention; the full list stays in the inspection result.
+		// 条目已按严重程度排序，因此保留的均为最需关注的设备；完整清单仍保存在巡检结果中。
 		items, omitted = items[:InspectionPDFMaxDevices], len(items)-InspectionPDFMaxDevices
 	}
 	for _, item := range items {
@@ -192,9 +189,8 @@ func inspectionPDFPages(report model.DeviceHealthReport) []*inspectionPDFCanvas 
 	return pages
 }
 
-// InspectionPDFMaxDevices bounds the per-device rows of the PDF report; a
-// report of every device of a large tenant runs to thousands of pages and
-// hundreds of megabytes rendered in memory.
+// InspectionPDFMaxDevices 限制 PDF 报告中逐台列出的设备行数上限，
+// 防止大租户全量设备渲染出数千页并占用数百 MB 内存。
 const InspectionPDFMaxDevices = 2000
 
 func drawInspectionOverviewPages(report model.DeviceHealthReport) []*inspectionPDFCanvas {

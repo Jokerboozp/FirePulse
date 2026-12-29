@@ -2,8 +2,7 @@ package model
 
 import "strings"
 
-// Chinese names of alarm codes for messages, exports and reports; the
-// console keeps the same names in iot_front/src/labels.js.
+// 告警编码的中文名称映射，用于消息、导出和报表；前端控制台在 iot_front/src/labels.js 中保持同名映射。
 var (
 	alarmLevelNames  = map[string]string{"CRITICAL": "紧急", "HIGH": "高", "MEDIUM": "中", "LOW": "低", "INFO": "提示"}
 	alarmTypeNames   = map[string]string{"FIRE_RISK": "火灾风险", "FIRE": "火灾告警", "SMOKE_DETECTED": "检测到烟雾", "FLAME_DETECTED": "检测到火焰", "HIGH_TEMPERATURE": "温度过高", "DEVICE_FAULT": "设备故障", "DEVICE_OFFLINE": "设备离线", "WATER_PRESSURE_LOW": "水压过低", "WATER_LEVEL_ABNORMAL": "水位异常", "ELECTRICAL_FIRE": "电气火灾", "GAS_LEAK": "可燃气体泄漏", "MANUAL_ALARM": "手动报警"}
@@ -23,7 +22,7 @@ func AlarmTypeName(v string) string   { return labelOf(alarmTypeNames, v) }
 func AlarmStatusName(v string) string { return labelOf(alarmStatusNames, v) }
 func DispositionName(v string) string { return labelOf(dispositionNames, v) }
 
-// MatchingAlarmTypes lets paged SQL searches use the same display names as memory.
+// MatchingAlarmTypes 使分页 SQL 搜索可使用与内存过滤一致的中文显示名称。
 func MatchingAlarmTypes(keyword string) []string {
 	var codes []string
 	for code, name := range alarmTypeNames {

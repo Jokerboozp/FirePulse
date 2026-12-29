@@ -33,7 +33,7 @@ func (s *Server) rules(w http.ResponseWriter, r *http.Request) {
 	writeList(w, 200, v, total, pagination, nil)
 }
 
-// ruleFields lists the thing-model fields of a product for the rule editor.
+// ruleFields 列出设备模板的物模型字段，供规则编辑器选择。
 func (s *Server) ruleFields(w http.ResponseWriter, r *http.Request) {
 	productID := strings.TrimSpace(r.URL.Query().Get("productId"))
 	if productID == "" {
@@ -48,7 +48,7 @@ func (s *Server) ruleFields(w http.ResponseWriter, r *http.Request) {
 	write(w, http.StatusOK, map[string]any{"items": core.RuleFields(product)})
 }
 
-// Preview evaluates conditions only, without changing pending durations or alarms.
+// 预览仅评估规则条件，不修改持续时间状态或产生告警。
 func (s *Server) previewRule(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		DeviceID string          `json:"deviceId"`

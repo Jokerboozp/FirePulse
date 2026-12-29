@@ -16,8 +16,8 @@ import (
 	"iot-platform/internal/ports"
 )
 
-// clearDuration forgets a duration rule's first match; rules without a
-// duration never store one, so they cost no query per message.
+// clearDuration 清除持续时长规则的首次命中记录；未配置持续时长的规则从不落库，
+// 因此每条消息不会产生额外查询开销。
 func (e *Engine) clearDuration(ctx context.Context, rule model.AlarmRule, msg model.StandardMessage) error {
 	if rule.DurationSeconds <= 0 {
 		return nil
@@ -41,8 +41,7 @@ func (e *Engine) durationSatisfied(ctx context.Context, rule model.AlarmRule, ms
 	return now-since >= rule.DurationSeconds, nil
 }
 
-// ruleInCooldown reports whether a recently recovered or closed alarm for the
-// same rule and device is still within CooldownSeconds.
+// ruleInCooldown 判断同一规则与设备最近已恢复或已关闭的告警是否仍处于 CooldownSeconds 冷却期内。
 func (e *Engine) ruleInCooldown(ctx context.Context, rule model.AlarmRule, deviceID string, nowMs int64) bool {
 	if rule.CooldownSeconds <= 0 {
 		return false
@@ -106,10 +105,8 @@ func (e *Engine) raiseRuleAlarm(ctx context.Context, rule model.AlarmRule, msg m
 			reportChanged = saved.TriggerCount > 1
 		}
 	}
-	// If the rule requests a camera snapshot, kick it off before publishing
-	// alarm events and wait briefly (up to 3s) so immediate notifications and
-	// auto multimodal AI diagnosis can include the freshly captured frame
-	// without stalling the ingest pipeline when a camera is unreachable.
+	// 若规则要求联动摄像头抓拍，先于告警事件发布启动抓拍并短暂等待（最多 3 秒），
+	// 使即时通知与自动多模态 AI 研判能够附带刚抓拍的画面，同时避免摄像头不可达时阻塞接入流水线。
 	var snapDone <-chan struct{}
 	if reportChanged && e.CaptureAlarmSnapshot != nil {
 		for _, action := range rule.Actions {
@@ -132,9 +129,8 @@ func (e *Engine) raiseRuleAlarm(ctx context.Context, rule model.AlarmRule, msg m
 		e.publishNewAlarm(ctx, saved)
 	}
 	e.flushOutbox(ctx)
-	// Alarm records are deduplicated while ACTIVE/ACKED, but a new matching
-	// message must still execute the rule actions. Exact duplicate messages
-	// keep the same trigger ID and trigger count and must not execute actions twice.
+	// 告警处于 ACTIVE/ACKED 期间会对记录去重，但新到达的匹配消息仍须执行规则联动动作；
+	// 完全重复的消息保持相同的触发 ID 与触发次数，不得重复执行联动动作。
 	if reportChanged {
 		e.executeRuleActions(ctx, rule, saved, msg, now, snapDone != nil)
 	}
@@ -457,9 +453,8 @@ func (e *Engine) recordUIAction(event model.UIActionEvent) {
 	e.uiActions[event.TenantID] = kept
 }
 
-// RecentUIActions returns recent rule UI actions for a tenant so HTTP polling
-// delivers OPEN_PAGE linkages even without an optional MQTT broker, including
-// across split worker/api processes backed by PostgreSQL.
+// RecentUIActions 返回租户近期的规则 UI 联动动作，使前端在未部署可选 MQTT broker 时
+// 也能通过 HTTP 轮询接收 OPEN_PAGE 等联动指令，并兼容基于 PostgreSQL 的 worker/api 拆分部署。
 func (e *Engine) RecentUIActions(ctx context.Context, tenantID string) []model.UIActionEvent {
 	cutoff := e.Clock.Now().Add(-uiActionRetention).UnixMilli()
 	if reader, ok := e.Repo.(interface {
@@ -526,8 +521,8 @@ func (e *Engine) recoverMatchingAlarms(ctx context.Context, filter ports.AlarmFi
 			if err != nil {
 				return err
 			}
-			// Once recoverAlarm succeeds, the alarm is no longer ACTIVE/ACKED
-			// (either we recovered it or a concurrent writer already closed/recovered it).
+			// recoverAlarm 成功后该告警已不再处于 ACTIVE/ACKED
+			// （可能是本次恢复，也可能是并发写入者已先关闭或恢复）。
 			removed = true
 			if written && onRecovered != nil {
 				onRecovered(alarm)
@@ -556,8 +551,8 @@ func (e *Engine) recoverOpenAlarms(ctx context.Context, base ports.AlarmFilter, 
 	}()
 	base.Summary = true
 	base.Limit = alarmRecoveryBatchSize
-	// Acknowledged alarms are still open: a recovery report must close them
-	// the same way as direct and component alarms, or the device stays ALARM.
+	// 已确认告警仍属于未关闭告警：恢复报文必须像处理直报与部件告警一样将其恢复，
+	// 否则设备状态会一直滞留在 ALARM。
 	for _, status := range []string{"ACTIVE", "ACKED"} {
 		filter := base
 		filter.Status = status
@@ -578,13 +573,10 @@ func (e *Engine) recoverRuleAlarm(ctx context.Context, rule model.AlarmRule, msg
 	})
 }
 
-// DeleteRule removes a rule and closes any alarms that can no longer be
-// recovered by the deleted rule. Historical alarm rows are retained.
+// DeleteRule 删除规则并关闭该规则已无法再自动恢复的活动告警，历史告警记录予以保留。
 //
-// Every step leaves a state that a retried delete completes: the rule is
-// switched off first so it raises nothing new, its alarms are recovered while
-// the rule still exists, and only then the rule and its duration timers are
-// removed together.
+// 每一步均保持可重试收敛的状态：先停用规则避免产生新告警，在规则仍存在时恢复其关联告警，
+// 最后再一并删除规则及其持续时长计时记录。
 func (e *Engine) DeleteRule(ctx context.Context, tenant, ruleID string) error {
 	rules, err := e.Repo.ListRules(ctx, tenant)
 	if err != nil {
@@ -608,8 +600,7 @@ func (e *Engine) DeleteRule(ctx context.Context, tenant, ruleID string) error {
 	return e.Repo.DeleteRule(ctx, tenant, ruleID)
 }
 
-// DisableRule clears duration state and closes active/acknowledged alarms
-// before a rule is switched off. Historical alarm rows remain available.
+// DisableRule 在停用规则前清除其持续时长状态并关闭活动/已确认告警，历史告警记录予以保留。
 func (e *Engine) DisableRule(ctx context.Context, tenant, ruleID string) error {
 	defer e.RulesChanged(tenant)
 	if err := e.Repo.DeleteRulePendings(ctx, tenant, ruleID); err != nil {

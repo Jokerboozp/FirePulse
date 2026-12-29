@@ -121,7 +121,7 @@ func TestKnowledgeReindexerRebuildsFromArchivedOriginals(t *testing.T) {
 		}
 	}
 
-	// A current index is left untouched.
+	// 已是最新版本的索引不会被重复重建。
 	index.stale = false
 	if err := reindexer.runOnce(ctx, index); err != nil || index.resets != 1 {
 		t.Fatalf("current index must not be rebuilt again: resets=%d err=%v", index.resets, err)

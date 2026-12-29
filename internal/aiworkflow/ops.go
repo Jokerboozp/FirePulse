@@ -11,9 +11,8 @@ import (
 	"iot-platform/internal/ports"
 )
 
-// GenerateReport summarises tenant data through the ops-assistant AI
-// workflow. The data is gathered through repository ports; the model never
-// receives SQL access.
+// GenerateReport 通过 ops-assistant 工作流汇总生成租户运维报告。
+// 所有数据均经仓储端口读取，绝不向模型暴露 SQL 访问能力。
 func (e *Service) GenerateReport(ctx context.Context, tenantID, period string, start, end int64) (string, error) {
 	var err error
 	ctx, err = e.authorize(ctx, tenantID, WorkflowOpsReport)
@@ -39,8 +38,7 @@ func (e *Service) GenerateReport(ctx context.Context, tenantID, period string, s
 	if err != nil {
 		return "", err
 	}
-	// Storage aggregates obey exactly the caller's device scope. Never ship full
-	// states or alarm Details (which contain the original telemetry) to the model.
+	// 聚合统计严格遵循调用方的设备范围；绝不向模型发送完整设备状态或含原始遥测的告警 Details。
 	summary := map[string]map[string]int{}
 	omittedGroups := 0
 	for _, g := range groups {

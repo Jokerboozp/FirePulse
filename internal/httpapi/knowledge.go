@@ -18,11 +18,10 @@ import (
 	"iot-platform/internal/ports"
 )
 
-// Documents may target an enabled chat Agent or the alarm analysis workflow.
+// 知识文档可归属于已启用的聊天智能体或告警研判工作流。
 func (s *Server) requireKnowledgeWorkflow(w http.ResponseWriter, r *http.Request, workflowID string) bool {
 	if s.engine.AIWorkflows == nil {
-		// Without a runtime nothing can retrieve the documents yet; uploads stay
-		// possible so an index can be prepared before the runtime is deployed.
+		// 未配置工作流运行时虽然暂不能检索文档，但仍允许上传以便提前构建索引。
 		return true
 	}
 	items, err := s.engine.AIWorkflows.ListWorkflows(r.Context())
@@ -76,8 +75,7 @@ func (s *Server) workflowKnowledgeBinding(w http.ResponseWriter, r *http.Request
 	}
 	binding := model.WorkflowKnowledgeBinding{
 		TenantID: c.TenantID, WorkflowID: workflowID,
-		// Knowledge documents are directly associated with a workflow/Agent;
-		// this binding stores only retrieval policy, not another filter layer.
+		// 知识文档已直接归属到工作流/智能体，此处绑定仅保存检索策略，不再叠加额外过滤层。
 		ProductIDs: cleanStringList(in.ProductIDs, 16, 128), Categories: cleanStringList(in.Categories, 16, 40), Tags: cleanStringList(in.Tags, 16, 40),
 		RetrievalMode: in.RetrievalMode, TopK: in.TopK, MinScore: in.MinScore, NoMatchPolicy: in.NoMatchPolicy, UpdatedAt: time.Now().UnixMilli(),
 	}
@@ -89,9 +87,8 @@ func (s *Server) workflowKnowledgeBinding(w http.ResponseWriter, r *http.Request
 	write(w, 200, binding)
 }
 
-// testWorkflowKnowledge runs one search with the policy being edited, without
-// saving it or calling a model, so operators can see what an Agent would cite.
-// Results stay inside the caller's tenant and the Agent's own documents.
+// testWorkflowKnowledge 使用正在编辑的检索策略执行一次试检索，不落库也不调用大模型，
+// 便于运维预览智能体将引用的片段；结果严格限定在当前租户及该智能体自身文档内。
 func (s *Server) testWorkflowKnowledge(w http.ResponseWriter, r *http.Request) {
 	c := claims(r)
 	workflowID := strings.TrimSpace(r.PathValue("id"))
@@ -165,7 +162,7 @@ func (s *Server) knowledgeDocs(w http.ResponseWriter, r *http.Request) {
 	writeList(w, 200, items, total, pagination, meta)
 }
 
-// knowledgeEmbeddingModel names the vector space of the persistent index.
+// knowledgeEmbeddingModel 返回持久化索引所使用的向量模型名称。
 func knowledgeEmbeddingModel(s *Server) string {
 	if index, ok := s.engine.KB.(interface{ EmbeddingModel() string }); ok {
 		return index.EmbeddingModel()
@@ -313,8 +310,7 @@ func (s *Server) knowledgeUpload(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err, "文档记录保存失败")
 		return
 	}
-	// The persistent worker recovers pending rows after a restart. Tests and
-	// explicitly in-memory development retain synchronous indexing.
+	// 持久化索引由后台 Worker 在重启后自动恢复待处理记录；测试与显式内存模式仍保持同步索引。
 	if _, durable := s.engine.KB.(ports.EmbeddingRuntime); !durable {
 		result, indexErr := core.IndexKnowledgeDocument(r.Context(), s.engine.KB, doc, data)
 		if indexErr != nil {
@@ -339,8 +335,7 @@ func (s *Server) knowledgeUpload(w http.ResponseWriter, r *http.Request) {
 	write(w, 202, doc)
 }
 
-// seedFireSafetyKnowledge imports the built-in fire-safety SOP starter pack
-// idempotently for the caller's tenant and chosen workflow.
+// seedFireSafetyKnowledge 为当前租户及所选工作流幂等导入内置消防 SOP 种子知识包。
 func (s *Server) seedFireSafetyKnowledge(w http.ResponseWriter, r *http.Request) {
 	if s.engine.KB == nil {
 		problem(w, http.StatusServiceUnavailable, "knowledge base disabled")
@@ -372,8 +367,7 @@ func (s *Server) seedFireSafetyKnowledge(w http.ResponseWriter, r *http.Request)
 		if d.WorkflowID != workflowID {
 			continue
 		}
-		// A previous synchronous indexing failure may have left UPLOADED
-		// behind. Pending durable jobs and user uploads must be left intact.
+		// 此前同步索引失败可能留下 UPLOADED 状态记录；后台持久化待处理任务与用户上传文档须保持原样。
 		if d.Metadata["seed"] == true && (d.Status == "INDEX_FAILED" || !durable && d.Status == "UPLOADED") {
 			retryIDs[d.Filename] = d.ID
 			continue

@@ -10,7 +10,7 @@ import (
 
 type manualReviewKey struct{}
 
-// WithManualReview is set only when the HTTP worker owns a manual job.
+// WithManualReview 仅在 HTTP Worker 处理人工触发任务时设置。
 func WithManualReview(ctx context.Context) context.Context {
 	return context.WithValue(ctx, manualReviewKey{}, true)
 }
@@ -29,8 +29,7 @@ func reviewVersion(version, mode string) string {
 	return version + "-adk-" + mode
 }
 
-// Partition the final, budgeted blocks. A list of nearby devices without
-// alarms, an empty history or product metadata alone must not trigger fan-out.
+// 切分经预算裁剪后的最终上下文块。仅含无告警的周边设备列表、空历史或产品元数据时不触发并发扇出。
 func (c alarmContext) review() *ports.AIReview {
 	alarm, ok := c.blocks["alarm"]
 	if !ok {
@@ -72,7 +71,7 @@ func (c alarmContext) review() *ports.AIReview {
 		case "spatialStormCorrelation", "verifiedRootCauseMemory", "smokeFalseAlarmPattern":
 			related[b.Key] = b.Data
 		case "visualAttachments":
-			// Multimodal snapshots are inspected by the main agent only.
+			// 多模态抓拍图像仅由主智能体审视。
 		default:
 			if b.Data != nil {
 				device[b.Key] = b.Data
@@ -108,8 +107,7 @@ func inspectionReview(snapshot map[string]any) *ports.AIReview {
 	if len(items) < 2 || len(groups) < 2 {
 		return nil
 	}
-	// Fleet distributions and device samples are different scopes. Never
-	// extrapolate a sample count or query beyond the checkpoint's scope.
+	// 全局分布与抽样设备列表分属不同口径，禁止外推样本数量或越过检查点范围查询。
 	common := map[string]any{"scope": snapshot["scope"]}
 	for _, k := range []string{"counts", "attentionByBuilding", "attentionByCategory", "attentionByProduct", "attentionByChecker"} {
 		common[k] = snapshot[k]

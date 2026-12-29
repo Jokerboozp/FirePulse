@@ -60,7 +60,7 @@ func TestModulePluginToolAndJobRegistrationRespectsToggles(t *testing.T) {
 }
 
 func TestRegistryToggleModesAndCapabilities(t *testing.T) {
-	// Default (empty config): all modules enabled including raw & integration.
+	// 默认（空配置）：启用所有模块，包含 raw 与 integration。
 	reg := NewRegistry(nil)
 	for _, m := range DefaultModules() {
 		reg.RegisterModule(m)
@@ -72,7 +72,7 @@ func TestRegistryToggleModesAndCapabilities(t *testing.T) {
 		}
 	}
 
-	// Exclude mode ("-knowledge", "-sites"): hides only disabled modules; core always stays on.
+	// 排除模式（"-knowledge"、"-sites"）：仅隐藏被禁用模块，core 始终保持启用。
 	reg = NewRegistry([]string{"-knowledge", "-sites", "-core"})
 	for _, m := range DefaultModules() {
 		reg.RegisterModule(m)
@@ -85,7 +85,7 @@ func TestRegistryToggleModesAndCapabilities(t *testing.T) {
 		t.Fatalf("core/raw menus unexpectedly dropped: %v", caps.EnabledMenus)
 	}
 
-	// Allowlist mode: only explicitly listed optional modules (+ core) enabled.
+	// 白名单模式：仅启用显式列出的可选模块（及 core）。
 	reg = NewRegistry([]string{"raw-ingest", "ai-inspection"})
 	for _, m := range DefaultModules() {
 		reg.RegisterModule(m)

@@ -29,8 +29,7 @@ func (s *Server) alarmAttachmentRoutes() {
 	s.router.DELETE(alarmAttachmentPath+"/:attachmentId", s.authorize("operator"), s.endpoint(s.deleteAlarmAttachment, "id", "attachmentId"))
 }
 
-// attachmentType accepts PNG and JPEG photos, PDF documents and MP4 video,
-// judged by content rather than by the file name.
+// attachmentType 接受 PNG/JPEG 图片、PDF 文档和 MP4 视频，按实际内容而非文件名判定类型。
 func attachmentType(data []byte) (string, string, bool) {
 	if _, format, err := image.DecodeConfig(bytes.NewReader(data)); err == nil {
 		switch format {
@@ -49,8 +48,7 @@ func attachmentType(data []byte) (string, string, bool) {
 	return "", "", false
 }
 
-// attachmentName keeps a printable base name of at most 100 characters with
-// the extension of the detected type.
+// attachmentName 保留最多 100 个可打印字符的基础文件名，并拼上检测到的类型扩展名。
 func attachmentName(name, ext string) string {
 	name = strings.Map(func(r rune) rune {
 		if unicode.IsControl(r) || r == '/' || r == '\\' {
@@ -140,7 +138,7 @@ func (s *Server) persistAlarmAttachment(w http.ResponseWriter, r *http.Request, 
 
 func (s *Server) uploadAlarmAttachment(w http.ResponseWriter, r *http.Request) {
 	c, alarmID := claims(r), r.PathValue("id")
-	// Check the alarm before reading the upload.
+	// 先校验告警状态，再读取上传内容。
 	if _, ok := s.loadAttachableAlarm(w, r, c.TenantID, alarmID, "对象存储未配置，无法保存附件"); !ok {
 		return
 	}
@@ -170,8 +168,8 @@ func (s *Server) findAttachment(w http.ResponseWriter, r *http.Request) (model.A
 	return alarm.Attachments[index], true
 }
 
-// alarmAttachment serves an attachment to anyone who may read the alarm.
-// Images may be shown inline (?inline=1); other files are always downloads.
+// alarmAttachment 向有权查看该告警的调用方提供附件下载。
+// 图片支持内联预览（?inline=1），其余文件一律按附件下载。
 func (s *Server) alarmAttachment(w http.ResponseWriter, r *http.Request) {
 	att, ok := s.findAttachment(w, r)
 	if !ok {

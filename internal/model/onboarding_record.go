@@ -6,8 +6,7 @@ import (
 
 var ErrOnboardingChanged error = Conflict("接入记录已发生变化，请刷新后重试")
 
-// OnboardingRecord is a versioned, tenant-owned control-plane record. Body must
-// never contain plaintext device credentials. Kind and OwnerID are immutable.
+// OnboardingRecord 是带版本号的租户级控制面接入记录。Body 严禁包含明文设备凭据，Kind 和 OwnerID 创建后不可变。
 type OnboardingRecord struct {
 	TenantID  string          `json:"tenantId"`
 	ID        string          `json:"id"`

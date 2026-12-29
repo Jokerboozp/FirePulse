@@ -19,7 +19,7 @@ func (r *Repository) ListManagedDeviceChildrenForDevices(ctx context.Context, te
 	return r.listChildren(ctx, tenant, parent, allowed, limit, offset)
 }
 
-// listChildren pages a parent's children; a non-nil allowed set restricts them.
+// listChildren 分页返回父设备的子设备；allowed 非空时按集合范围过滤。
 func (r *Repository) listChildren(ctx context.Context, tenant, parent string, allowed map[string]bool, limit, offset int) ([]model.ManagedDevice, int, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, 0, err

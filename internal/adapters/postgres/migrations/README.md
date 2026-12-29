@@ -1,6 +1,8 @@
-# PostgreSQL 迁移
+# PostgreSQL 迁移与 GORM 模型收敛
 
-`../schema.sql` 是幂等基线（版本 0），每次启动都会执行。之后的结构或数据变更在此目录新增 `NNNN_名称.sql`，或在 Go 中用 `registerMigration` 注册，版本号全局唯一且只增不改。
+数据库访问层基于 **GORM**（`gorm.io/gorm` + `gorm.io/driver/postgres`，关闭默认隐式事务 `SkipDefaultTransaction: true`）。启动迁移在会话级 advisory lock 下串行执行：先运行幂等基线 `../schema.sql`，再按版本号依次执行待执行的编号迁移，最后按 `../models.go` 的模型标签 SHA-256 指纹（记录于 `schema_migration` 版本 `0` `gorm_automigrate`）按需执行 GORM `AutoMigrate` 收敛全部非分区表结构。
+
+之后的结构、索引或数据变更在此目录新增 `NNNN_名称.sql`，或在 Go 中用 `registerMigration` 注册，版本号全局唯一且只增不改；新增或修改非分区表字段时同步更新 `../models.go`（所有 `int64` 毫秒时间列须声明 `autoCreateTime:false` / `autoUpdateTime:false`，避免 GORM 写入秒级时间戳）。
 
 - 每个迁移只执行一次，结果记录在 `schema_migration`（版本、名称、校验和）；已执行的文件被修改时平台拒绝启动。
 - `.sql` 默认在一个事务内执行。首行写 `-- migrate:no-transaction` 时逐条在事务外执行，语句之间用单独一行 `;` 分隔，用于大表上的 `CREATE INDEX CONCURRENTLY IF NOT EXISTS`；同名索引若因上次中断而无效，会先自动删除再重建。
@@ -19,3 +21,5 @@
 ## 近期关键迁移说明
 
 - `0031_ai_eino_and_pg_bigm.sql`：启用 `pg_bigm` 扩展，为 `ai_knowledge_chunk.content` 建立 `gin_bigm_ops` 索引（`idx_ai_knowledge_chunk_content_bigm`，供单条只读 CTE SQL 的 `pgvector` + `pg_bigm` RRF 融合检索使用）；同时创建内嵌 Eino AI 工作流跨副本运行状态与停止协调所需的 `ai_workflow_active_run` 表（动态智能体表 `ai_workflow_manifest` 已在 `0014_ai_workflow_manifest.sql` 创建）。
+- `0034_cameras.sql`：创建国标设备（`gb_device`）、摄像头台账（`camera`）与报警联动绑定（`camera_binding`）表及租户/位置/通道索引。
+- `0036_knowledge_nullable_embedding.sql`：放宽 `ai_knowledge_chunk.embedding` 可空约束，使未部署向量服务时知识分片仍可落库并通过 `pg_bigm` 全文检索命中。

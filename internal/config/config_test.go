@@ -80,7 +80,7 @@ func TestProductionConfigRequiresExplicitStrongJWTSecret(t *testing.T) {
 	if err := Load().Validate(); err != nil {
 		t.Fatalf("production configuration rejected explicit strong secrets: %v", err)
 	}
-	// A dedicated MCP key must be strong and must not reuse the session key.
+	// 专用 MCP 密钥必须具备足够强度，且不能复用会话密钥。
 	t.Setenv("IOT_MCP_JWT_SECRET", strings.Repeat("j", 48))
 	if err := Load().Validate(); err == nil {
 		t.Fatal("production configuration accepted the session key as the MCP key")
@@ -170,7 +170,7 @@ func TestProductionConfigAllowsCustomAdminPasswords(t *testing.T) {
 	if err := cfg.Validate(); err == nil {
 		t.Fatal("explicit empty admin password accepted")
 	}
-	// Disabling the knowledge plugin skips IOT_EMBEDDING_URL validation.
+	// 禁用 knowledge 插件时跳过 IOT_EMBEDDING_URL 校验。
 	t.Setenv("IOT_ADMIN_PASSWORD", "strong-admin-pass")
 	t.Setenv("IOT_ENABLED_PLUGINS", "-knowledge")
 	t.Setenv("IOT_EMBEDDING_URL", "http://invalid-host:9999/v1")
@@ -285,7 +285,7 @@ func TestEmbeddingConfiguration(t *testing.T) {
 	if err := management.Validate(); err != nil {
 		t.Fatalf("valid embedding configuration rejected: %v", err)
 	}
-	// Plain HTTP and private addresses only for the bundled services.
+	// 明文 HTTP 与内网地址仅允许用于内置服务。
 	management.EmbeddingURL, management.RerankURL = "http://embedding:8080/v1", "http://reranker:8080"
 	if err := management.Validate(); err == nil {
 		t.Fatal("bundled service accepted without IOT_LOCAL_AI_HOSTS")
@@ -334,8 +334,7 @@ func TestRetentionDaysAcceptZeroAndRejectInvalid(t *testing.T) {
 	}
 }
 
-// Development mode skips the production secret checks, so a process started
-// without IOT_DEV_MODE must run in production mode.
+// 开发模式会跳过生产密钥校验，因此未设置 IOT_DEV_MODE 时必须按生产模式运行。
 func TestUnsetDevModeMeansProduction(t *testing.T) {
 	t.Setenv("IOT_DEV_MODE", "")
 	if Load().DevMode {
@@ -347,8 +346,7 @@ func TestUnsetDevModeMeansProduction(t *testing.T) {
 	}
 }
 
-// A typed setting with an unreadable value stops the start and names the
-// variable instead of silently running with the default.
+// 类型化配置出现无法解析的值时应阻止启动并指明变量名，而非静默回退到默认值。
 func TestInvalidTypedValuesAreReported(t *testing.T) {
 	cases := map[string]string{
 		"IOT_NOTIFY_ENABLED":       "off",
@@ -388,14 +386,14 @@ func TestSecretsAreReadFromFiles(t *testing.T) {
 		}
 		return path
 	}
-	// Resolved values are set with os.Setenv; registering them restores them.
+	// 解析后的值会通过 os.Setenv 写入，预先注册以便测试结束时恢复。
 	for _, name := range []string{"IOT_JWT_SECRET", "IOT_POSTGRES_PASSWORD", "IOT_OPS_LOKI_RUNTIME", "IOT_BACKUP_ADMIN_TOKEN"} {
 		t.Setenv(name, "")
 	}
 	t.Setenv("IOT_JWT_SECRET_FILE", write("jwt", "from-file-jwt-secret-0123456789abcdef\n"))
 	t.Setenv("IOT_POSTGRES_DSN", "postgres://iot@db:5432/iot?sslmode=disable")
 	t.Setenv("IOT_POSTGRES_PASSWORD_FILE", write("pg", "p@ss:word/1\r\n"))
-	// Only secret-like names are resolved; other *_FILE variables are paths.
+	// 仅解析密钥类变量名，其他 *_FILE 变量作为普通路径保留。
 	t.Setenv("IOT_OPS_LOKI_RUNTIME_FILE", write("runtime", "keep-as-path"))
 	cfg := Load()
 	if cfg.JWTSecret != "from-file-jwt-secret-0123456789abcdef" {

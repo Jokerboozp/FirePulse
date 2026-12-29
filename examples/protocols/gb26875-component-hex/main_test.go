@@ -32,11 +32,11 @@ func TestGB26875ComponentSamplesAndStandardPayload(t *testing.T) {
 		}
 	}
 
-	// Verify 46-byte standard payload decodes UTF-8 description and main power fault.
+	// 验证 46 字节标准载荷能够正确解码 UTF-8 描述与主电故障。
 	obj46 := make([]byte, 46)
 	obj46[0], obj46[1], obj46[2] = 1, 2, 30
 	copy(obj46[3:7], []byte{0x03, 0x09, 0x00, 0x00})
-	obj46[7], obj46[8] = 0x00, 0x01 // main power fault
+	obj46[7], obj46[8] = 0x00, 0x01 // 主电故障
 	copy(obj46[9:40], []byte("B栋2F感温探头"))
 	msg, err := p.Decode(obj46, protocolsdk.Context{DeviceID: "child-dev-1"})
 	if err != nil {

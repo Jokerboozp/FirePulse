@@ -5,8 +5,8 @@ import (
 	"encoding/hex"
 )
 
-// NewAuditID returns a new audit record ID: "audit_" and 20 random hex digits.
-// Engine.RecordAudit assigns one to records saved without an ID.
+// NewAuditID 生成新的审计记录 ID（"audit_" 加 20 位随机十六进制字符）。
+// Engine.RecordAudit 会为未携带 ID 的记录自动分配。
 func NewAuditID() string {
 	b := make([]byte, 10)
 	_, _ = rand.Read(b)

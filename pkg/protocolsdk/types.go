@@ -1,13 +1,13 @@
-// Package protocolsdk provides the minimal, zero-dependency Go SDK for writing
-// JetLinks-style device protocol packages for the fire-safety IoT platform.
+// Package protocolsdk 提供极简、零依赖的 Go SDK，用于为物联网消防平台编写
+// 类 JetLinks 风格的设备协议包。
 //
-// A protocol package implements Protocol (and optionally IngressHandler,
-// CommandEncoder, OperationSampler) and calls protocolsdk.Serve(proto) in main.
+// 协议包需实现 Protocol 接口（以及可选的 IngressHandler、CommandEncoder、
+// OperationSampler 接口），并在 main 中调用 protocolsdk.Serve(proto)。
 package protocolsdk
 
 import "encoding/json"
 
-// PropertyDef describes one telemetry property in the product thing model.
+// PropertyDef 描述产品物模型中的单个遥测属性。
 type PropertyDef struct {
 	Code        string   `json:"code"`
 	Name        string   `json:"name"`
@@ -18,7 +18,7 @@ type PropertyDef struct {
 	Description string   `json:"description,omitempty"`
 }
 
-// EventDef describes an event reported by devices using this protocol.
+// EventDef 描述使用本协议的设备上报的事件。
 type EventDef struct {
 	Code        string        `json:"code"`
 	Name        string        `json:"name"`
@@ -26,7 +26,7 @@ type EventDef struct {
 	Fields      []PropertyDef `json:"fields,omitempty"`
 }
 
-// CommandDef describes an outbound command supported by this protocol.
+// CommandDef 描述本协议支持的下行指令。
 type CommandDef struct {
 	Code        string        `json:"code"`
 	Name        string        `json:"name"`
@@ -34,8 +34,7 @@ type CommandDef struct {
 	Params      []PropertyDef `json:"params,omitempty"`
 }
 
-// ListenerDefaults suggests default TCP/UDP listener parameters for products
-// bound to this protocol package.
+// ListenerDefaults 为绑定该协议包的产品提供默认 TCP/UDP 监听参数建议。
 type ListenerDefaults struct {
 	Network        string `json:"network,omitempty"` // tcp | udp
 	DefaultPort    int    `json:"defaultPort,omitempty"`
@@ -43,8 +42,7 @@ type ListenerDefaults struct {
 	FrameMaxBytes  int    `json:"frameMaxBytes,omitempty"`
 }
 
-// Metadata is self-declared by the protocol package and automatically inherited
-// by products that bind to this protocol package.
+// Metadata 由协议包自声明，并由绑定该协议包的产品自动继承。
 type Metadata struct {
 	ID              string            `json:"id"`
 	Name            string            `json:"name"`
@@ -52,7 +50,7 @@ type Metadata struct {
 	Description     string            `json:"description,omitempty"`
 	Transport       string            `json:"transport"`                // MQTT | HTTP | TCP | UDP
 	PayloadFormat   string            `json:"payloadFormat"`            // json | hex | text
-	DeviceCategory  string            `json:"deviceCategory,omitempty"` // e.g. smoke_detector, water_pressure, electrical_fire
+	DeviceCategory  string            `json:"deviceCategory,omitempty"` // 例如 smoke_detector、water_pressure、electrical_fire
 	Properties      []PropertyDef     `json:"properties,omitempty"`
 	Events          []EventDef        `json:"events,omitempty"`
 	Commands        []CommandDef      `json:"commands,omitempty"`
@@ -60,7 +58,7 @@ type Metadata struct {
 	FaultCodes      map[string]string `json:"faultCodes,omitempty"`
 }
 
-// Context carries raw message and session metadata into Decode/Ingress/Encode.
+// Context 向 Decode/Ingress/Encode 传递原始报文与会话元数据。
 type Context struct {
 	TenantID   string            `json:"tenantId,omitempty"`
 	ProductID  string            `json:"productId,omitempty"`
@@ -73,7 +71,7 @@ type Context struct {
 	Headers    map[string]string `json:"headers,omitempty"`
 }
 
-// Message is the normalized output of Decode.
+// Message 是 Decode 输出的标准归一化消息。
 type Message struct {
 	MessageType string         `json:"messageType,omitempty"` // PROPERTY_REPORT | ALARM_REPORT | EVENT_REPORT | STATE_CHANGE | COMMAND_REPLY | HEARTBEAT
 	DeviceID    string         `json:"deviceId,omitempty"`
@@ -84,7 +82,7 @@ type Message struct {
 	Tags        map[string]any `json:"tags,omitempty"`
 }
 
-// Child represents a sub-device frame extracted from a gateway ingress frame.
+// Child 表示从网关接入帧中拆分出的子设备帧。
 type Child struct {
 	Address string `json:"address"`
 	Type    string `json:"type,omitempty"`
@@ -92,7 +90,7 @@ type Child struct {
 	Payload []byte `json:"-"`
 }
 
-// Frame is the result of TCP/UDP stream framing (Ingress) or command encoding (Encode).
+// Frame 表示 TCP/UDP 流分帧（Ingress）或下行指令编码（Encode）的结果。
 type Frame struct {
 	Consumed      int             `json:"consumed,omitempty"`
 	NeedMore      bool            `json:"needMore,omitempty"`
@@ -105,24 +103,24 @@ type Frame struct {
 	Children      []Child         `json:"-"`
 }
 
-// Command is an outbound command passed to CommandEncoder.Encode.
+// Command 表示传递给 CommandEncoder.Encode 的下行控制指令。
 type Command struct {
 	DeviceID string         `json:"deviceId,omitempty"`
 	Name     string         `json:"name,omitempty"`
 	Params   map[string]any `json:"params,omitempty"`
 }
 
-// Sample is a built-in decode verification sample executed on package upload.
+// Sample 是协议包上传时执行的内置解码校验样例。
 type Sample struct {
 	Name               string         `json:"name"`
-	Payload            any            `json:"payload"` // JSON object/string or hex string for binary payloads
+	Payload            any            `json:"payload"` // JSON 对象/字符串，或二进制载荷对应的十六进制字符串
 	PayloadFormat      string         `json:"payloadFormat,omitempty"`
 	DeviceID           string         `json:"deviceId,omitempty"`
 	ExpectedType       string         `json:"expectedType,omitempty"`
 	ExpectedProperties map[string]any `json:"expectedProperties,omitempty"`
 }
 
-// OperationSample is a built-in ingress/encode verification sample executed on upload.
+// OperationSample 是协议包上传时执行的内置 ingress/encode 校验样例。
 type OperationSample struct {
 	Name            string         `json:"name"`
 	Operation       string         `json:"operation"` // ingress | encode
@@ -133,24 +131,24 @@ type OperationSample struct {
 	ExpectedReply   string         `json:"expectedReply,omitempty"`
 }
 
-// Protocol is the required interface every Go protocol package must implement.
+// Protocol 是所有 Go 协议包必须实现的核心接口。
 type Protocol interface {
 	Meta() Metadata
 	Decode(raw []byte, ctx Context) (Message, error)
 	Samples() []Sample
 }
 
-// IngressHandler is an optional interface for TCP/UDP stream framing & device identification.
+// IngressHandler 是可选接口，用于 TCP/UDP 流分帧与设备身份识别。
 type IngressHandler interface {
 	Ingress(buf []byte, ctx Context) (Frame, error)
 }
 
-// CommandEncoder is an optional interface for encoding outbound device commands.
+// CommandEncoder 是可选接口，用于将下行设备指令编码为报文帧。
 type CommandEncoder interface {
 	Encode(cmd Command, ctx Context) (Frame, error)
 }
 
-// OperationSampler is an optional interface providing ingress/encode verification samples.
+// OperationSampler 是可选接口，用于提供 ingress/encode 校验样例。
 type OperationSampler interface {
 	OperationSamples() []OperationSample
 }

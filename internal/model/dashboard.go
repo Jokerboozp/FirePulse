@@ -1,6 +1,6 @@
 package model
 
-// DashboardCount contains aggregate data only; no device credentials or alarm payloads.
+// DashboardCount 仅包含聚合计数数据，不含设备凭据或告警载荷。
 type DashboardCount struct {
 	Kind  string `json:"kind"`
 	Key   string `json:"key"`

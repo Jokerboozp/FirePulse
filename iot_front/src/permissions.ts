@@ -2,9 +2,8 @@ import { shallowRef, watchSyncEffect, type Directive, type ShallowRef } from 'vu
 import { pinia } from './stores/index.ts'
 import { useSessionStore } from './stores/session.ts'
 
-// Permission checks for components and modules; the state lives in the
-// session store. permissionState is the store itself, so items, ready and
-// accessVersion stay reactive for existing callers.
+// 供组件与模块使用的权限检查；状态存放在 session 仓库中。
+// permissionState 即仓库本身，因此 items、ready 和 accessVersion 对既有调用方保持响应式。
 export const permissionState = useSessionStore(pinia)
 
 export const { can, refresh: refreshPermissions, applyAccessVersion } = permissionState
@@ -12,7 +11,7 @@ export const { can, refresh: refreshPermissions, applyAccessVersion } = permissi
 type Permission = string | string[]
 type PermissionElement = HTMLElement & { __permission?: ShallowRef<Permission>; __permissionStop?: () => void }
 
-/** v-permission: hides the element unless the user holds the permission. */
+/** v-permission：仅在用户具备对应权限时显示元素，否则隐藏。 */
 export const permissionDirective: Directive<PermissionElement, Permission> = {
   mounted(el, binding) {
     const permission = shallowRef(binding.value ?? [])

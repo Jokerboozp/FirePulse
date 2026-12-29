@@ -24,7 +24,7 @@ function startOfDayMs(d) {
 
 function buildMonthGrid(year, month) {
   const first = new Date(year, month, 1)
-  const offset = (first.getDay() + 6) % 7 // Monday = 0
+  const offset = (first.getDay() + 6) % 7 // 周一对应 0
   const cells = []
   for (let i = 0; i < 42; i++) {
     const date = new Date(year, month, 1 - offset + i)
@@ -269,7 +269,7 @@ export const UiDateRange = defineComponent({
   emits: ['update:modelValue', 'change'],
   setup(props, { attrs, emit }) {
     const open = ref(false)
-    const activeEnd = ref('start') // 'start' | 'end'
+    const activeEnd = ref('start') // 当前选中的端点：'start'（开始）| 'end'（结束）
     const draftStart = ref(null)
     const draftEnd = ref(null)
     const nowInit = new Date()

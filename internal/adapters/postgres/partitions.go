@@ -8,32 +8,25 @@ import (
 	"strings"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
+	"gorm.io/gorm"
 
 	"iot-platform/internal/model"
 )
 
-// Large append-mostly tables are range partitioned by month (UTC) on a
-// server-assigned time column, so retention drops whole months instead of
-// deleting row by row. Migration 10 prepares each table while ingest keeps
-// writing; migration 11 renames it to <table>_legacy and attaches it as the
-// partition below the cutover, which needs no copy and no rescan. Later
-// months get their own partitions; a default partition catches any key that
-// arrives before its month was created.
+// 大体量追加型表按服务端生成的时间列以 UTC 月份做范围分区，使留存清理可直接整月删表而非逐行删除。
+// 迁移 10 在不中断写入的情况下完成建索引等准备工作；迁移 11 将原表重命名为 <table>_legacy
+// 并作为切换点之前的分区挂载到新父表，无需拷贝数据或全表重扫。后续月份各自拥有独立分区，
+// 默认分区用于兜底尚未提前创建月份分区时到达的数据。
 //
-// Message IDs stay unique although the primary keys now include the
-// partition key: raw messages are reserved in raw_ingest_reservation before
-// they are written, standard messages claim standard_message_key, and
-// inserts skip IDs that already exist in any partition.
+// 尽管主键现已包含分区键，消息 ID 仍保持全局唯一：原始消息写入前先在 raw_ingest_reservation 占位，
+// 标准消息先占用 standard_message_key，且插入时会跳过任意分区中已存在的 ID。
 
 type partitionedTable struct {
 	name, key string
-	// timestamptz marks a timestamptz key; otherwise it holds epoch ms.
+	// timestamptz 为 true 表示分区键为 timestamptz，否则为 Unix 毫秒时间戳。
 	timestamptz bool
 	pk          []string
-	// pending, when set, marks rows that must not be dropped with their
-	// partition (unpublished raw messages, unprocessed standard messages).
+	// pending 非空时表示不可随分区一并删除的在途行条件（如未发布的原始消息、未处理的标准消息）。
 	pending string
 }
 
@@ -45,7 +38,7 @@ var partitionedTables = []partitionedTable{
 	{name: "audit_log", key: "created_at", pk: []string{"id"}},
 }
 
-// partitionsAhead is how many months after the current one get partitions.
+// partitionsAhead 指定在当前月份之后预先创建的未来月份分区数。
 const partitionsAhead = 3
 
 func partitionSpec(table string) (partitionedTable, bool) {
@@ -75,25 +68,24 @@ func (t partitionedTable) monthName(month time.Time) string {
 
 var indexOn = regexp.MustCompile(`^CREATE (UNIQUE )?INDEX (\S+) ON (?:ONLY )?(?:public\.)?(\S+) USING (.*)$`)
 
-// switchToPartitions converts one prepared table inside the migration
-// transaction.
-func switchToPartitions(ctx context.Context, tx pgx.Tx, t partitionedTable) error {
+// switchToPartitions 在迁移事务内将已完成准备的单张表切换为分区表。
+func switchToPartitions(ctx context.Context, tx *gorm.DB, t partitionedTable) error {
 	var kind string
-	if err := tx.QueryRow(ctx, `SELECT relkind::text FROM pg_class WHERE oid=to_regclass($1)`, t.name).Scan(&kind); err != nil {
+	if err := tx.WithContext(ctx).Raw(`SELECT relkind::text FROM pg_class WHERE oid=to_regclass($1)`, t.name).Row().Scan(&kind); err != nil {
 		return err
 	}
 	if kind == "p" {
 		return nil
 	}
 	var cutoverMS int64
-	if err := tx.QueryRow(ctx, `SELECT cutover_ms FROM partition_cutover WHERE table_name=$1`, t.name).Scan(&cutoverMS); err != nil {
+	if err := tx.WithContext(ctx).Raw(`SELECT cutover_ms FROM partition_cutover WHERE table_name=$1`, t.name).Row().Scan(&cutoverMS); err != nil {
 		return fmt.Errorf("%s: cutover not prepared: %w", t.name, err)
 	}
 	cutover := time.UnixMilli(cutoverMS).UTC()
 	legacy := t.name + "_legacy"
 	type index struct{ name, def string }
-	rows, err := tx.Query(ctx, `SELECT c.relname, pg_get_indexdef(i.indexrelid), i.indisprimary
-FROM pg_index i JOIN pg_class c ON c.oid=i.indexrelid WHERE i.indrelid=to_regclass($1) ORDER BY c.relname`, t.name)
+	rows, err := tx.WithContext(ctx).Raw(`SELECT c.relname, pg_get_indexdef(i.indexrelid), i.indisprimary
+FROM pg_index i JOIN pg_class c ON c.oid=i.indexrelid WHERE i.indrelid=to_regclass($1) ORDER BY c.relname`, t.name).Rows()
 	if err != nil {
 		return err
 	}
@@ -118,65 +110,58 @@ FROM pg_index i JOIN pg_class c ON c.oid=i.indexrelid WHERE i.indrelid=to_regcla
 	if err = rows.Err(); err != nil {
 		return err
 	}
-	q := func(s string) string { return pgx.Identifier{s}.Sanitize() }
-	exec := func(sql string) error {
-		_, err := tx.Exec(ctx, sql)
-		if err != nil {
-			return fmt.Errorf("%s: %w: %s", t.name, err, sql)
+	exec := func(sqlStmt string) error {
+		if err := tx.WithContext(ctx).Exec(sqlStmt).Error; err != nil {
+			return fmt.Errorf("%s: %w: %s", t.name, err, sqlStmt)
 		}
 		return nil
 	}
-	if err = exec(`ALTER TABLE ` + q(t.name) + ` RENAME TO ` + q(legacy)); err != nil {
+	if err = exec(`ALTER TABLE ` + quoteIdent(t.name) + ` RENAME TO ` + quoteIdent(legacy)); err != nil {
 		return err
 	}
-	// The old primary key lacks the partition key; the unique index built by
-	// migration 10 leads with the same columns and still serves lookups by ID.
+	// 旧主键不包含分区键；迁移 10 预先构建的唯一索引以相同列作为前导列，仍可支撑按 ID 查找。
 	if primary != "" {
-		if err = exec(`ALTER TABLE ` + q(legacy) + ` DROP CONSTRAINT ` + q(primary)); err != nil {
+		if err = exec(`ALTER TABLE ` + quoteIdent(legacy) + ` DROP CONSTRAINT ` + quoteIdent(primary)); err != nil {
 			return err
 		}
 	}
-	// The prepared index becomes the legacy primary key without a rebuild,
-	// so attaching reuses it as this partition's part of the parent key.
-	if err = exec(`ALTER TABLE ` + q(legacy) + ` ADD CONSTRAINT ` + q(legacy+"_pkey") + ` PRIMARY KEY USING INDEX ` + q(t.name+"_partition_key")); err != nil {
+	// 将预建索引直接提升为旧分区主键而不重建，挂载时可直接复用为父表主键在该分区上的实现。
+	if err = exec(`ALTER TABLE ` + quoteIdent(legacy) + ` ADD CONSTRAINT ` + quoteIdent(legacy+"_pkey") + ` PRIMARY KEY USING INDEX ` + quoteIdent(t.name+"_partition_key")); err != nil {
 		return err
 	}
 	for _, ix := range indexes {
-		if err = exec(`ALTER INDEX ` + q(ix.name) + ` RENAME TO ` + q(ix.name+"_legacy")); err != nil {
+		if err = exec(`ALTER INDEX ` + quoteIdent(ix.name) + ` RENAME TO ` + quoteIdent(ix.name+"_legacy")); err != nil {
 			return err
 		}
 	}
-	if err = exec(`CREATE TABLE ` + q(t.name) + ` (LIKE ` + q(legacy) + ` INCLUDING DEFAULTS) PARTITION BY RANGE (` + q(t.key) + `)`); err != nil {
+	if err = exec(`CREATE TABLE ` + quoteIdent(t.name) + ` (LIKE ` + quoteIdent(legacy) + ` INCLUDING DEFAULTS) PARTITION BY RANGE (` + quoteIdent(t.key) + `)`); err != nil {
 		return err
 	}
-	if err = exec(`ALTER TABLE ` + q(t.name) + ` ADD CONSTRAINT ` + q(t.name+"_pkey") + ` PRIMARY KEY (` + strings.Join(append(append([]string(nil), t.pk...), t.key), ",") + `)`); err != nil {
+	if err = exec(`ALTER TABLE ` + quoteIdent(t.name) + ` ADD CONSTRAINT ` + quoteIdent(t.name+"_pkey") + ` PRIMARY KEY (` + strings.Join(append(append([]string(nil), t.pk...), t.key), ",") + `)`); err != nil {
 		return err
 	}
-	// The parent keeps the original index names, so the idempotent baseline
-	// schema finds them and never rebuilds them across every partition.
+	// 父表沿用原有索引名，确保幂等基线建表脚本能识别已有索引，不会在各分区上重复构建。
 	for _, ix := range indexes {
 		m := indexOn.FindStringSubmatch(ix.def)
 		if m == nil || m[1] != "" {
-			// A unique index without the partition key stays on the legacy
-			// partition only.
+			// 不包含分区键的唯一索引仅保留在旧分区上。
 			continue
 		}
-		if err = exec(`CREATE INDEX ` + q(ix.name) + ` ON ` + q(t.name) + ` USING ` + m[4]); err != nil {
+		if err = exec(`CREATE INDEX ` + quoteIdent(ix.name) + ` ON ` + quoteIdent(t.name) + ` USING ` + m[4]); err != nil {
 			return err
 		}
 	}
-	// Sequences owned by the legacy columns (bigserial) must survive when
-	// the legacy partition is dropped.
-	if _, err = tx.Exec(ctx, `DO $$ DECLARE s record; BEGIN
-FOR s IN SELECT pg_get_serial_sequence('`+legacy+`', a.attname) AS seq, a.attname FROM pg_attribute a
-  WHERE a.attrelid=to_regclass('`+legacy+`') AND a.attnum>0 AND NOT a.attisdropped AND pg_get_serial_sequence('`+legacy+`', a.attname) IS NOT NULL
-LOOP EXECUTE format('ALTER SEQUENCE %s OWNED BY %I.%I', s.seq, '`+t.name+`', s.attname); END LOOP; END $$`); err != nil {
+	// 原表列（bigserial）拥有的序列需转归父表，避免后续删除旧分区时一并删掉序列。
+	if err = tx.WithContext(ctx).Exec(`DO $$ DECLARE s record; BEGIN
+FOR s IN SELECT pg_get_serial_sequence('` + legacy + `', a.attname) AS seq, a.attname FROM pg_attribute a
+  WHERE a.attrelid=to_regclass('` + legacy + `') AND a.attnum>0 AND NOT a.attisdropped AND pg_get_serial_sequence('` + legacy + `', a.attname) IS NOT NULL
+LOOP EXECUTE format('ALTER SEQUENCE %s OWNED BY %I.%I', s.seq, '` + t.name + `', s.attname); END LOOP; END $$`).Error; err != nil {
 		return fmt.Errorf("%s: sequence ownership: %w", t.name, err)
 	}
-	if err = exec(`ALTER TABLE ` + q(t.name) + ` ATTACH PARTITION ` + q(legacy) + ` FOR VALUES FROM (MINVALUE) TO (` + t.bound(cutover) + `)`); err != nil {
+	if err = exec(`ALTER TABLE ` + quoteIdent(t.name) + ` ATTACH PARTITION ` + quoteIdent(legacy) + ` FOR VALUES FROM (MINVALUE) TO (` + t.bound(cutover) + `)`); err != nil {
 		return err
 	}
-	if err = exec(`CREATE TABLE ` + q(t.name+"_default") + ` PARTITION OF ` + q(t.name) + ` DEFAULT`); err != nil {
+	if err = exec(`CREATE TABLE ` + quoteIdent(t.name+"_default") + ` PARTITION OF ` + quoteIdent(t.name) + ` DEFAULT`); err != nil {
 		return err
 	}
 	for month := cutover; month.Before(monthStart(time.Now()).AddDate(0, partitionsAhead+1, 0)) || month.Equal(cutover); month = month.AddDate(0, 1, 0) {
@@ -187,23 +172,17 @@ LOOP EXECUTE format('ALTER SEQUENCE %s OWNED BY %I.%I', s.seq, '`+t.name+`', s.a
 	return nil
 }
 
-type execer interface {
-	Exec(context.Context, string, ...any) (pgconn.CommandTag, error)
-}
-
-// createMonth adds the partition for one month at or after the cutover.
-func createMonth(ctx context.Context, db execer, t partitionedTable, month time.Time) error {
-	q := func(s string) string { return pgx.Identifier{s}.Sanitize() }
-	_, err := db.Exec(ctx, `CREATE TABLE IF NOT EXISTS `+q(t.monthName(month))+` PARTITION OF `+q(t.name)+
-		` FOR VALUES FROM (`+t.bound(month)+`) TO (`+t.bound(month.AddDate(0, 1, 0))+`)`)
-	if err != nil {
+// createMonth 为切换点及之后的指定月份创建分区。
+func createMonth(ctx context.Context, db *gorm.DB, t partitionedTable, month time.Time) error {
+	if err := db.WithContext(ctx).Exec(`CREATE TABLE IF NOT EXISTS ` + quoteIdent(t.monthName(month)) + ` PARTITION OF ` + quoteIdent(t.name) +
+		` FOR VALUES FROM (` + t.bound(month) + `) TO (` + t.bound(month.AddDate(0, 1, 0)) + `)`).Error; err != nil {
 		return fmt.Errorf("create partition %s: %w", t.monthName(month), err)
 	}
 	return nil
 }
 
-func migratePartitions(ctx context.Context, tx pgx.Tx) error {
-	if _, err := tx.Exec(ctx, `SET LOCAL lock_timeout = '60s'`); err != nil {
+func migratePartitions(ctx context.Context, tx *gorm.DB) error {
+	if err := tx.WithContext(ctx).Exec(`SET LOCAL lock_timeout = '60s'`).Error; err != nil {
 		return err
 	}
 	for _, t := range partitionedTables {
@@ -216,17 +195,15 @@ func migratePartitions(ctx context.Context, tx pgx.Tx) error {
 
 func init() { registerMigration(11, "partition_large_tables", migratePartitions) }
 
-// isPartitioned reports whether table has been switched.
+// isPartitioned 返回指定表是否已切换为分区表。
 func (r *Repository) isPartitioned(ctx context.Context, table string) (bool, error) {
 	var kind *string
-	err := r.pool.QueryRow(ctx, `SELECT relkind::text FROM pg_class WHERE oid=to_regclass($1)`, table).Scan(&kind)
+	err := r.db.WithContext(ctx).Raw(`SELECT relkind::text FROM pg_class WHERE oid=to_regclass($1)`, table).Row().Scan(&kind)
 	return err == nil && kind != nil && *kind == "p", err
 }
 
-// EnsurePartitions creates the partitions of the current month and the
-// next months, so rows rarely fall into the default partition. A month
-// whose rows already reached the default partition cannot be created and
-// is reported; those rows stay queryable in the default partition.
+// EnsurePartitions 为当前月及未来数月提前创建分区，避免数据落入默认分区。
+// 若某个月份的数据已提前落入默认分区，则该月分区无法创建并将返回错误，相关数据仍可在默认分区中正常查询。
 func (r *Repository) EnsurePartitions(ctx context.Context, now time.Time) error {
 	var failures []error
 	for _, t := range partitionedTables {
@@ -236,7 +213,7 @@ func (r *Repository) EnsurePartitions(ctx context.Context, now time.Time) error 
 			continue
 		}
 		var cutoverMS int64
-		if err = r.pool.QueryRow(ctx, `SELECT cutover_ms FROM partition_cutover WHERE table_name=$1`, t.name).Scan(&cutoverMS); err != nil {
+		if err = r.db.WithContext(ctx).Raw(`SELECT cutover_ms FROM partition_cutover WHERE table_name=$1`, t.name).Row().Scan(&cutoverMS); err != nil {
 			failures = append(failures, err)
 			continue
 		}
@@ -245,7 +222,7 @@ func (r *Repository) EnsurePartitions(ctx context.Context, now time.Time) error 
 			if month.Before(cutover) {
 				continue
 			}
-			if err = createMonth(ctx, r.pool, t, month); err != nil {
+			if err = createMonth(ctx, r.db, t, month); err != nil {
 				failures = append(failures, err)
 			}
 		}
@@ -255,14 +232,13 @@ func (r *Repository) EnsurePartitions(ctx context.Context, now time.Time) error 
 
 var monthPartition = regexp.MustCompile(`_p(\d{4})(\d{2})$`)
 
-// ExpiredPartitions lists the monthly partitions of table that end at or
-// before cutoff, oldest first.
+// ExpiredPartitions 按时间从早到晚列出 table 中结束时间不晚于 cutoff 的按月分区。
 func (r *Repository) ExpiredPartitions(ctx context.Context, table string, cutoff time.Time) ([]model.TablePartition, error) {
 	spec, ok := partitionSpec(table)
 	if !ok {
 		return nil, nil
 	}
-	rows, err := r.pool.Query(ctx, `SELECT c.relname FROM pg_inherits i JOIN pg_class c ON c.oid=i.inhrelid WHERE i.inhparent=to_regclass($1) ORDER BY c.relname`, spec.name)
+	rows, err := r.db.WithContext(ctx).Raw(`SELECT c.relname FROM pg_inherits i JOIN pg_class c ON c.oid=i.inhrelid WHERE i.inhparent=to_regclass($1) ORDER BY c.relname`, spec.name).Rows()
 	if err != nil {
 		return nil, err
 	}
@@ -289,8 +265,7 @@ func (r *Repository) ExpiredPartitions(ctx context.Context, table string, cutoff
 	return out, rows.Err()
 }
 
-// DropPartition drops one monthly partition of table unless it still holds
-// rows that must be kept (unpublished or unprocessed messages).
+// DropPartition 删除 table 的单个按月分区；若分区内仍有必须保留的在途行（未发布或未处理消息）则跳过删除。
 func (r *Repository) DropPartition(ctx context.Context, table, partition string) (bool, error) {
 	spec, ok := partitionSpec(table)
 	if !ok || !strings.HasPrefix(partition, spec.name) {
@@ -299,18 +274,18 @@ func (r *Repository) DropPartition(ctx context.Context, table, partition string)
 	return r.dropChild(ctx, spec, partition)
 }
 
-// DropEmptyLegacy drops the legacy partition once retention emptied it.
+// DropEmptyLegacy 在留存清理清空旧分区数据后删除 legacy 分区。
 func (r *Repository) DropEmptyLegacy(ctx context.Context, table string) (bool, error) {
 	spec, ok := partitionSpec(table)
 	if !ok {
 		return false, nil
 	}
 	var exists bool
-	if err := r.pool.QueryRow(ctx, `SELECT to_regclass($1) IS NOT NULL`, spec.name+"_legacy").Scan(&exists); err != nil || !exists {
+	if err := r.db.WithContext(ctx).Raw(`SELECT to_regclass($1) IS NOT NULL`, spec.name+"_legacy").Row().Scan(&exists); err != nil || !exists {
 		return false, err
 	}
 	var empty bool
-	if err := r.pool.QueryRow(ctx, `SELECT NOT EXISTS (SELECT 1 FROM `+pgx.Identifier{spec.name + "_legacy"}.Sanitize()+`)`).Scan(&empty); err != nil || !empty {
+	if err := r.db.WithContext(ctx).Raw(`SELECT NOT EXISTS (SELECT 1 FROM ` + quoteIdent(spec.name+"_legacy") + `)`).Row().Scan(&empty); err != nil || !empty {
 		return false, err
 	}
 	return r.dropChild(ctx, spec, spec.name+"_legacy")
@@ -318,17 +293,17 @@ func (r *Repository) DropEmptyLegacy(ctx context.Context, table string) (bool, e
 
 func (r *Repository) dropChild(ctx context.Context, spec partitionedTable, child string) (bool, error) {
 	dropped := false
-	err := pgx.BeginFunc(ctx, r.pool, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, `SET LOCAL lock_timeout = '5s'`); err != nil {
+	err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := tx.Exec(`SET LOCAL lock_timeout = '5s'`).Error; err != nil {
 			return err
 		}
 		if spec.pending != "" {
 			var pending bool
-			if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM `+pgx.Identifier{child}.Sanitize()+` WHERE `+spec.pending+`)`).Scan(&pending); err != nil || pending {
+			if err := tx.Raw(`SELECT EXISTS (SELECT 1 FROM ` + quoteIdent(child) + ` WHERE ` + spec.pending + `)`).Row().Scan(&pending); err != nil || pending {
 				return err
 			}
 		}
-		if _, err := tx.Exec(ctx, `DROP TABLE `+pgx.Identifier{child}.Sanitize()); err != nil {
+		if err := tx.Exec(`DROP TABLE ` + quoteIdent(child)).Error; err != nil {
 			return err
 		}
 		dropped = true
@@ -337,24 +312,14 @@ func (r *Repository) dropChild(ctx context.Context, spec partitionedTable, child
 	return dropped, err
 }
 
-// leafTables lists the tables holding table's rows: its partitions, or
-// the table itself when it is not partitioned.
+// leafTables 返回实际承载 table 数据的叶表列表：分区表返回各子分区，非分区表返回表自身。
 func (r *Repository) leafTables(ctx context.Context, table string) ([]string, error) {
-	rows, err := r.pool.Query(ctx, `SELECT c.relname FROM pg_inherits i JOIN pg_class c ON c.oid=i.inhrelid WHERE i.inhparent=to_regclass($1) AND c.relkind='r' ORDER BY c.relname`, table)
-	if err != nil {
+	var out []string
+	if err := r.db.WithContext(ctx).Raw(`SELECT c.relname FROM pg_inherits i JOIN pg_class c ON c.oid=i.inhrelid WHERE i.inhparent=to_regclass($1) AND c.relkind='r' ORDER BY c.relname`, table).Scan(&out).Error; err != nil {
 		return nil, err
-	}
-	defer rows.Close()
-	out := []string{}
-	for rows.Next() {
-		var name string
-		if err = rows.Scan(&name); err != nil {
-			return nil, err
-		}
-		out = append(out, name)
 	}
 	if len(out) == 0 {
 		out = []string{table}
 	}
-	return out, rows.Err()
+	return out, nil
 }

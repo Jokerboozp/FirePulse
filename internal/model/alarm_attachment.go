@@ -5,8 +5,7 @@ import (
 	"fmt"
 )
 
-// AlarmAttachment is a photo, video or document added while handling an
-// alarm. The file is kept in object storage under AlarmAttachmentKey.
+// AlarmAttachment 表示处置告警时上传的照片、视频或文档。文件以 AlarmAttachmentKey 为键存于对象存储中。
 type AlarmAttachment struct {
 	ID          string `json:"id"`
 	Name        string `json:"name"`
@@ -19,9 +18,9 @@ type AlarmAttachment struct {
 
 const (
 	AlarmAttachmentBucket = "iot-alarm-attachments"
-	// MaxAlarmAttachments bounds the attachments of one alarm.
+	// MaxAlarmAttachments 限制单条告警的最大附件数。
 	MaxAlarmAttachments = 10
-	// MaxAlarmAttachmentSize bounds one attachment.
+	// MaxAlarmAttachmentSize 限制单个附件的最大字节数。
 	MaxAlarmAttachmentSize = 20 << 20
 )
 
@@ -31,12 +30,12 @@ var (
 	ErrAttachmentNotFound       = errors.New("附件不存在")
 )
 
-// AlarmAttachmentKey is the object key of an attachment.
+// AlarmAttachmentKey 返回告警附件在对象存储中的对象键。
 func AlarmAttachmentKey(tenant, alarmID, attachmentID string) string {
 	return tenant + "/alarms/" + alarmID + "/" + attachmentID
 }
 
-// ObjectRef names a file in object storage.
+// ObjectRef 标识对象存储中的一个文件。
 type ObjectRef struct {
 	Bucket string `json:"bucket"`
 	Key    string `json:"key"`

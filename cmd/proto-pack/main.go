@@ -1,6 +1,5 @@
-// Command proto-pack compiles a Go protocol package built with pkg/protocolsdk,
-// extracts its self-describing manifest.json, and packages binaries + manifest
-// into a ready-to-upload .zip archive.
+// proto-pack 命令用于编译基于 pkg/protocolsdk 编写的 Go 协议包，
+// 提取自描述 manifest.json，并将各平台二进制文件与清单打包为可直接上传的 .zip 归档。
 package main
 
 import (
@@ -63,7 +62,7 @@ func run(dir, outPath, platformsRaw string, skipTest bool) error {
 	}
 	defer os.RemoveAll(tmpDir)
 
-	// 1. Build a host binary to invoke `describe` and obtain manifest metadata.
+	// 1. 编译宿主机可执行文件以调用 `describe` 并获取清单元数据。
 	hostBin := filepath.Join(tmpDir, "host-proto")
 	if runtime.GOOS == "windows" {
 		hostBin += ".exe"
@@ -90,7 +89,7 @@ func run(dir, outPath, platformsRaw string, skipTest bool) error {
 		return fmt.Errorf("protocol Samples() must include at least one verification sample")
 	}
 
-	// 2. Cross-compile each target platform.
+	// 2. 交叉编译各个目标平台。
 	targets, err := parsePlatforms(platformsRaw)
 	if err != nil {
 		return err
@@ -129,7 +128,7 @@ func run(dir, outPath, platformsRaw string, skipTest bool) error {
 		files = append(files, builtFile{zipPath: rel, diskPath: diskPath})
 	}
 
-	// 2.5. Verify built-in decode samples against the compiled host binary.
+	// 2.5. 使用已编译的宿主机二进制校验内置解码样例。
 	hostKey := runtime.GOOS + "/" + runtime.GOARCH
 	verifyBin := ""
 	for _, f := range files {
@@ -147,7 +146,7 @@ func run(dir, outPath, platformsRaw string, skipTest bool) error {
 		}
 	}
 
-	// 3. Write manifest.json + binaries to zip.
+	// 3. 将 manifest.json 与各平台二进制写入 zip 归档。
 	if outPath == "" {
 		safeID := sanitizeFilenameSegment(manifest.ID)
 		safeVersion := sanitizeFilenameSegment(manifest.Version)

@@ -59,13 +59,12 @@ type Published struct {
 	Retained bool
 }
 
-// NewRealtime records every publication for inspection; tests use it.
-// Processes without an MQTT broker use NewDiscardRealtime instead.
+// NewRealtime 记录每次实时发布以便检查，供测试使用；
+// 未配置 MQTT Broker 的进程应改用 NewDiscardRealtime。
 func NewRealtime() *Realtime { return &Realtime{} }
 
-// DiscardRealtime drops realtime publications. A process without an MQTT
-// broker has nobody to deliver them to, and keeping them would grow memory
-// with every device message.
+// DiscardRealtime 丢弃实时发布。未连接 MQTT Broker 的进程没有下游接收者，
+// 若缓存在内存中会随每条设备消息持续增长。
 type DiscardRealtime struct{ Dropped atomic.Int64 }
 
 func NewDiscardRealtime() *DiscardRealtime { return &DiscardRealtime{} }
@@ -82,7 +81,7 @@ func (r *Realtime) Publish(_ context.Context, topic string, payload []byte, qos 
 	return nil
 }
 
-// Snapshot copies the published messages; safe while publishing continues.
+// Snapshot 复制已发布消息列表，可在持续发布期间并发安全调用。
 func (r *Realtime) Snapshot() []Published {
 	r.mu.RLock()
 	defer r.mu.RUnlock()

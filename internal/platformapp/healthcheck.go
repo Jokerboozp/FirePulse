@@ -11,9 +11,9 @@ import (
 	"iot-platform/internal/protocolrunner"
 )
 
-// healthcheck backs `iot-platform healthcheck`, the container health probe:
-// the distroless image has no shell or HTTP client. It asks this process's
-// own /health/live and returns the exit code; it needs no other configuration.
+// healthcheck 实现 `iot-platform healthcheck` 容器健康探针：
+// distroless 镜像不含 Shell 或 HTTP 客户端，因此直接请求本进程的 /health/live
+// 并返回退出码，无需其他配置。
 func healthcheck(addr string) int {
 	host, port, err := net.SplitHostPort(strings.TrimSpace(addr))
 	if err != nil {
@@ -34,9 +34,8 @@ func healthcheck(addr string) int {
 	return 0
 }
 
-// runnerHealthcheck backs `iot-platform runner-healthcheck`, the probe of
-// the protocol-runner container, which has no network: it asks the runner's
-// Unix socket for /health.
+// runnerHealthcheck 实现 `iot-platform runner-healthcheck`，用于探测无网络环境的
+// protocol-runner 容器：通过运行器的 Unix Socket 请求 /health。
 func runnerHealthcheck(socket string) int {
 	socket = strings.TrimSpace(socket)
 	if socket == "" {

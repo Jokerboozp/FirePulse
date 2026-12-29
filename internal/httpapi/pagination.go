@@ -18,10 +18,9 @@ type listPagination struct {
 	Offset   int
 }
 
-// parseListPagination accepts the new page/pageSize contract and the legacy
-// limit/offset pair used by older clients. The server always caps one request
-// so a caller cannot accidentally turn a list endpoint back into a full-table
-// query.
+// parseListPagination 同时兼容新版 page/pageSize 与旧版客户端使用的
+// limit/offset 参数。服务端始终对单次请求上限进行封顶，防止调用方误将
+// 列表接口退化为全表查询。
 func parseListPagination(r *http.Request) listPagination {
 	return boundedPagination(r, defaultPageSize, maxPageSize)
 }
@@ -38,8 +37,8 @@ func boundedPagination(r *http.Request, defaultSize, maxSize int) listPagination
 	if pageSize > maxSize {
 		pageSize = maxSize
 	}
-	// Leave room for offset + pageSize and offset/pageSize + 1. Oversized
-	// pages remain out-of-range pages instead of wrapping back to the start.
+	// 为 offset + pageSize 与 offset/pageSize + 1 预留余量；
+	// 超大页码保持越界状态，不会回绕到首页。
 	maxOffset := int(^uint(0)>>1) - pageSize
 
 	pageNumber := paginationNumber(query.Get("page"))

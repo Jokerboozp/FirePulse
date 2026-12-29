@@ -9,8 +9,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgxpool"
+	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 
 	"iot-platform/internal/model"
 	"iot-platform/internal/ports"
@@ -21,7 +21,7 @@ const (
 	busCommitInterval       = 100 * time.Millisecond
 	busCompactInterval      = time.Minute
 	busCompactBudget        = 10 * time.Second
-	busPublishLockNamespace = 1414283859 // PostgreSQL advisory-lock namespace for topic publication.
+	busPublishLockNamespace = 1414283859 // 主题发布使用的 PostgreSQL 咨询锁命名空间。
 	busMaxRestartDelay      = 30 * time.Second
 )
 
@@ -47,125 +47,108 @@ type busStore interface {
 }
 
 type pgBusStore struct {
-	pool *pgxpool.Pool
+	db *gorm.DB
 }
 
 func (s *pgBusStore) insertMessage(ctx context.Context, topic, key string, payload []byte) error {
-	// Acquire the topic lock before nextval allocates an ID, and hold it through
-	// commit. Readers advance by ID, so a later ID must never become visible
-	// before an earlier publication of the same topic. Hash collisions only
-	// serialize unrelated topics; they cannot change correctness.
-	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock($1, hashtext($2))`, int32(busPublishLockNamespace), topic); err != nil {
+	// 在 nextval 分配 ID 之前先获取主题锁并持续到事务提交。
+	// 消费者按 ID 推进，因此同一主题中较晚分配的 ID 绝不能早于较早发布的消息可见；
+	// 哈希冲突只会串行化无关主题，不影响正确性。
+	return s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := tx.Exec(`SELECT pg_advisory_xact_lock($1, hashtext($2))`, int32(busPublishLockNamespace), topic).Error; err != nil {
 			return err
 		}
-		_, err := tx.Exec(ctx, `INSERT INTO event_bus_message(topic, message_key, payload) VALUES ($1, $2, $3)`, topic, key, payload)
-		return err
+		return tx.Create(&eventBusMessageRow{Topic: topic, MessageKey: key, Payload: payload}).Error
 	})
 }
 
 func (s *pgBusStore) ensureOffset(ctx context.Context, group, topic string) error {
-	_, err := s.pool.Exec(ctx, `INSERT INTO event_bus_offset(consumer_group, topic, committed_id) VALUES ($1, $2, 0) ON CONFLICT (consumer_group, topic) DO NOTHING`, group, topic)
-	return err
+	return s.db.WithContext(ctx).Clauses(clause.OnConflict{DoNothing: true}).
+		Create(&eventBusOffsetRow{ConsumerGroup: group, Topic: topic, CommittedID: 0}).Error
 }
 
 func (s *pgBusStore) loadOffset(ctx context.Context, group, topic string) (int64, error) {
 	if err := s.ensureOffset(ctx, group, topic); err != nil {
 		return 0, err
 	}
-	var committed int64
-	err := s.pool.QueryRow(ctx, `SELECT committed_id FROM event_bus_offset WHERE consumer_group = $1 AND topic = $2`, group, topic).Scan(&committed)
-	return committed, err
+	var row eventBusOffsetRow
+	err := s.db.WithContext(ctx).Select("committed_id").
+		Where("consumer_group = ? AND topic = ?", group, topic).
+		First(&row).Error
+	return row.CommittedID, err
 }
 
 func (s *pgBusStore) saveOffset(ctx context.Context, group, topic string, committedID int64) error {
-	_, err := s.pool.Exec(ctx, `
+	return s.db.WithContext(ctx).Exec(`
 		INSERT INTO event_bus_offset(consumer_group, topic, committed_id, updated_at)
 		VALUES ($1, $2, $3, now())
 		ON CONFLICT (consumer_group, topic)
 		DO UPDATE SET committed_id = GREATEST(event_bus_offset.committed_id, EXCLUDED.committed_id), updated_at = now()
-	`, group, topic, committedID)
-	return err
+	`, group, topic, committedID).Error
+}
+
+func toBusRecords(topic string, rows []eventBusMessageRow) []busRecord {
+	out := make([]busRecord, len(rows))
+	for i, r := range rows {
+		out[i] = busRecord{ID: r.ID, Topic: topic, Key: r.MessageKey, Payload: r.Payload, CreatedAt: r.CreatedAt}
+	}
+	return out
 }
 
 func (s *pgBusStore) fetchBatch(ctx context.Context, topic string, afterID int64, limit int) ([]busRecord, error) {
-	rows, err := s.pool.Query(ctx, `
-		SELECT id, message_key, payload, created_at
-		FROM event_bus_message
-		WHERE topic = $1 AND id > $2
-		ORDER BY id ASC
-		LIMIT $3
-	`, topic, afterID, limit)
-	if err != nil {
+	var rows []eventBusMessageRow
+	if err := s.db.WithContext(ctx).
+		Select("id", "message_key", "payload", "created_at").
+		Where("topic = ? AND id > ?", topic, afterID).
+		Order("id ASC").
+		Limit(limit).
+		Find(&rows).Error; err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-	out := make([]busRecord, 0, limit)
-	for rows.Next() {
-		var r busRecord
-		r.Topic = topic
-		if err := rows.Scan(&r.ID, &r.Key, &r.Payload, &r.CreatedAt); err != nil {
-			return nil, err
-		}
-		out = append(out, r)
-	}
-	return out, rows.Err()
+	return toBusRecords(topic, rows), nil
 }
 
 func (s *pgBusStore) countLag(ctx context.Context, topic, group string) (int64, error) {
 	var lag int64
-	err := s.pool.QueryRow(ctx, `
+	err := s.db.WithContext(ctx).Raw(`
 		SELECT count(*)
 		FROM event_bus_message
 		WHERE topic = $1
 		  AND id > COALESCE((SELECT committed_id FROM event_bus_offset WHERE consumer_group = $2 AND topic = $1), 0)
-	`, topic, group).Scan(&lag)
+	`, topic, group).Row().Scan(&lag)
 	return lag, err
 }
 
 func (s *pgBusStore) listDeadLetters(ctx context.Context, topic string, limit int) (int64, []busRecord, error) {
 	var total int64
-	if err := s.pool.QueryRow(ctx, `SELECT count(*) FROM event_bus_message WHERE topic = $1`, topic).Scan(&total); err != nil {
+	if err := s.db.WithContext(ctx).Model(&eventBusMessageRow{}).Where("topic = ?", topic).Count(&total).Error; err != nil {
 		return 0, nil, err
 	}
 	if total == 0 {
 		return 0, []busRecord{}, nil
 	}
-	rows, err := s.pool.Query(ctx, `
-		SELECT id, message_key, payload, created_at
-		FROM event_bus_message
-		WHERE topic = $1
-		ORDER BY id DESC
-		LIMIT $2
-	`, topic, limit)
-	if err != nil {
+	var rows []eventBusMessageRow
+	if err := s.db.WithContext(ctx).
+		Select("id", "message_key", "payload", "created_at").
+		Where("topic = ?", topic).
+		Order("id DESC").
+		Limit(limit).
+		Find(&rows).Error; err != nil {
 		return 0, nil, err
 	}
-	defer rows.Close()
-	items := make([]busRecord, 0, limit)
-	for rows.Next() {
-		var r busRecord
-		r.Topic = topic
-		if err := rows.Scan(&r.ID, &r.Key, &r.Payload, &r.CreatedAt); err != nil {
-			return 0, nil, err
-		}
-		items = append(items, r)
-	}
-	return total, items, rows.Err()
+	return total, toBusRecords(topic, rows), nil
 }
 
 func (s *pgBusStore) getDeadLetter(ctx context.Context, topic string, id int64) (busRecord, error) {
-	var r busRecord
-	r.Topic = topic
-	err := s.pool.QueryRow(ctx, `
-		SELECT id, message_key, payload, created_at
-		FROM event_bus_message
-		WHERE topic = $1 AND id = $2
-	`, topic, id).Scan(&r.ID, &r.Key, &r.Payload, &r.CreatedAt)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return r, model.ErrNotFound
+	var row eventBusMessageRow
+	err := s.db.WithContext(ctx).
+		Select("id", "message_key", "payload", "created_at").
+		Where("topic = ? AND id = ?", topic, id).
+		First(&row).Error
+	if isNoRows(err) {
+		return busRecord{Topic: topic}, model.ErrNotFound
 	}
-	return r, err
+	return busRecord{ID: row.ID, Topic: topic, Key: row.MessageKey, Payload: row.Payload, CreatedAt: row.CreatedAt}, err
 }
 
 const (
@@ -217,20 +200,20 @@ const (
 	`
 )
 
-// compact drains eligible rows in small transactions within a time budget.
-// Both classes get a batch on every pass so busy subscribed topics cannot
-// starve old notifications without subscribers. DLQs and unread rows remain.
+// compact 在时间预算内分小事务清理可回收记录。
+// 每轮同时为已订阅与未订阅两类主题各清理一批，避免繁忙的已订阅主题饿死无订阅者的历史通知；
+// 死信队列（DLQ）及未读记录始终保留。
 func (s *pgBusStore) compact(ctx context.Context) (int64, error) {
 	deadline := time.Now().Add(busCompactBudget)
 	queries := []string{compactSubscribedSQL, compactUnsubscribedSQL}
 	for {
 		fullBatch := false
 		for _, query := range queries {
-			result, err := s.pool.Exec(ctx, query)
-			if err != nil {
-				return 0, err
+			result := s.db.WithContext(ctx).Exec(query)
+			if result.Error != nil {
+				return 0, result.Error
 			}
-			fullBatch = fullBatch || result.RowsAffected() == 5000
+			fullBatch = fullBatch || result.RowsAffected == 5000
 		}
 		if !fullBatch {
 			return 0, nil
@@ -239,20 +222,22 @@ func (s *pgBusStore) compact(ctx context.Context) (int64, error) {
 			break
 		}
 	}
-	// Only count remaining candidates when the budget is exhausted. A drained
-	// pass already observed no backlog; avoid scanning retained rows every tick.
+	// 仅在时间预算耗尽时统计剩余待清理条数；已排空的轮次已知无积压，避免每次定时扫描保留行。
 	var remaining int64
-	err := s.pool.QueryRow(ctx, compactRemainingSQL).Scan(&remaining)
+	err := s.db.WithContext(ctx).Raw(compactRemainingSQL).Row().Scan(&remaining)
 	return remaining, err
 }
 
 func (s *pgBusStore) ping(ctx context.Context) error {
-	return s.pool.Ping(ctx)
+	sqlDB, err := s.db.DB()
+	if err != nil {
+		return err
+	}
+	return sqlDB.PingContext(ctx)
 }
 
-// Bus is the durable PostgreSQL-backed EventBus. It preserves per-key lane
-// ordering, contiguous offset commits, transient-outage blocking, dead-letter
-// topics, and lag metrics.
+// Bus 是基于 PostgreSQL 的持久化事件总线（EventBus），支持按消息键分区保序、
+// 连续位点提交、瞬时故障阻塞保护、死信主题及积压指标统计。
 type Bus struct {
 	store        busStore
 	tracker      *busTracker
@@ -272,9 +257,9 @@ type Bus struct {
 	wake         map[string]map[string]chan struct{}
 }
 
-// NewBus constructs a durable PostgreSQL-backed EventBus sharing pool.
-func NewBus(pool *pgxpool.Pool) *Bus {
-	b := newBusWithStore(&pgBusStore{pool: pool})
+// NewBus 基于共享的 db 实例构造持久化的 PostgreSQL EventBus。
+func NewBus(db *gorm.DB) *Bus {
+	b := newBusWithStore(&pgBusStore{db: db})
 	bgCtx, cancel := context.WithCancel(context.Background())
 	b.stopBg = cancel
 	b.wg.Add(1)
@@ -552,8 +537,7 @@ func (b *Bus) consume(ctx context.Context, topic, group, fullGroup string, lanes
 	return fetchErr
 }
 
-// supervise restarts consume with exponential backoff until ctx ends or the bus
-// closes, clearing any transient group error when the subscription exits.
+// supervise 在 ctx 结束或总线关闭前以指数退避自动重启消费循环，并在订阅退出时清除瞬时消费组错误。
 func (b *Bus) supervise(ctx context.Context, topic, group string, maxDelay time.Duration, consume func() error) {
 	defer b.state.ClearError(group)
 	delay := time.Second
@@ -587,11 +571,10 @@ func (b *Bus) commitReady(ctx context.Context, fullGroup, topic string, tracker 
 	}
 }
 
-// handle runs h until the message is settled or ctx ends:
-//   - success settles it;
-//   - model.ErrPermanent dead-letters it at once;
-//   - other errors retry with backoff; if other messages in the same group
-//     succeed meanwhile or maxBlock elapses, the message is dead-lettered.
+// handle 持续调用 h 直至消息处理完成或 ctx 结束：
+//   - 处理成功则确认完成；
+//   - 返回 model.ErrPermanent 则立即转入死信队列；
+//   - 其他错误按退避策略重试；若期间同组其他消息处理成功或超过 maxBlock，则转入死信队列。
 func (b *Bus) handle(ctx context.Context, topic, group string, h ports.Handler, rec busRecord) bool {
 	var handleErr error
 	firstFailure := time.Time{}
@@ -675,7 +658,7 @@ func (b *Bus) Close() error {
 	return nil
 }
 
-// ConsumerLag returns, per subscribed consumer group, the uncommitted message count.
+// ConsumerLag 返回各已订阅消费组的未提交消息积压数。
 func (b *Bus) ConsumerLag(ctx context.Context) (map[string]int64, error) {
 	subs := b.state.UniqueSubscriptions()
 	lags := map[string]int64{}
@@ -689,7 +672,7 @@ func (b *Bus) ConsumerLag(ctx context.Context) (map[string]int64, error) {
 	return lags, nil
 }
 
-// GroupLag returns the total backlog of group across topics.
+// GroupLag 返回指定消费组跨多个主题的总积压数。
 func (b *Bus) GroupLag(ctx context.Context, group string, topics ...string) (int64, error) {
 	fullGroup := "iot-platform-" + group
 	var total int64
@@ -703,7 +686,7 @@ func (b *Bus) GroupLag(ctx context.Context, group string, topics ...string) (int
 	return total, nil
 }
 
-// DeadLetters returns retained dead-letter count and newest entries for group.
+// DeadLetters 返回指定消费组保留的死信总数及最新死信条目。
 func (b *Bus) DeadLetters(ctx context.Context, group string, limit int) (int64, []model.DeadLetter, error) {
 	if _, ok := model.DeadLetterGroups[group]; !ok {
 		return 0, nil, fmt.Errorf("unknown dead-letter group %q", group)
@@ -720,7 +703,7 @@ func (b *Bus) DeadLetters(ctx context.Context, group string, limit int) (int64, 
 	return total, items, nil
 }
 
-// ReplayDeadLetter republishes one dead letter's original payload to its group's source topic.
+// ReplayDeadLetter 将单条死信的原始载荷重新发布回该消费组的源主题。
 func (b *Bus) ReplayDeadLetter(ctx context.Context, group string, partition int, offset int64) (model.DeadLetter, error) {
 	target, ok := model.DeadLetterGroups[group]
 	if !ok {

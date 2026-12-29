@@ -105,7 +105,7 @@ func TestAlarmAttachments(t *testing.T) {
 		t.Fatalf("download %d %v", resp.StatusCode, resp.Header)
 	}
 
-	// A user limited to another device cannot read or change these files.
+	// 仅授权其他设备的用户既不能读取也不能修改这些附件。
 	user := map[string]any{"username": "other", "password": "other-password-1", "enabled": true, "permissions": []string{"menu:devices", "menu:alarms", "POST " + alarmAttachmentPath, "DELETE " + alarmAttachmentPath + "/:attachmentId"}, "deviceScope": "selected", "deviceIds": []string{"d2"}}
 	req("POST", "/api/v1/access/users", root, user, 200)
 	other := req("POST", "/api/v1/auth/login", "", map[string]any{"username": "other", "password": "other-password-1", "tenantId": "t"}, 200)["accessToken"].(string)
@@ -116,7 +116,7 @@ func TestAlarmAttachments(t *testing.T) {
 	req("DELETE", path, other, nil, 403)
 	upload("other", other, "x.png", photo.Bytes(), 200)
 
-	// Deleting removes the record and the file.
+	// 删除后记录与文件一并移除。
 	req("DELETE", path, root, nil, 200)
 	if resp, _ := get(path, root); resp.StatusCode != 404 {
 		t.Fatalf("deleted attachment still served: %d", resp.StatusCode)
@@ -124,7 +124,7 @@ func TestAlarmAttachments(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(dir, model.AlarmAttachmentBucket, filepath.FromSlash(model.AlarmAttachmentKey("t", "fire", att["id"].(string))))); !os.IsNotExist(err) {
 		t.Fatalf("deleted attachment file kept: %v", err)
 	}
-	// The count is limited, and closed alarms are no longer changed.
+	// 附件数量受上限约束，且已关闭告警不可继续修改。
 	for range model.MaxAlarmAttachments - 1 {
 		upload("fire", root, "p.png", photo.Bytes(), 200)
 	}

@@ -7,13 +7,12 @@ import (
 	"sync"
 )
 
-// MemoryStore is an in-memory Store implementation used in dev mode without
-// PostgreSQL and in unit tests.
+// MemoryStore 是 Store 的内存实现，用于无 PostgreSQL 的开发模式与单元测试。
 type MemoryStore struct {
 	mu       sync.RWMutex
 	gb       map[string]GBDevice
 	cameras  map[string]Camera
-	bindings map[string][]CameraBinding // cameraID -> bindings
+	bindings map[string][]CameraBinding // cameraID 对应的绑定列表
 }
 
 func NewMemoryStore() *MemoryStore {

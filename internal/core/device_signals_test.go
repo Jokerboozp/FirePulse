@@ -18,9 +18,8 @@ type fixedClock struct{ at time.Time }
 
 func (c fixedClock) Now() time.Time { return c.at }
 
-// signalFixture reports a day of data: a stuck sensor, one that reports far
-// less often than configured, one outside its valid range, and one that
-// stands out among six devices of a template.
+// signalFixture 构造一天的上报数据：包含一台数值卡死设备、一台上报频率远低于配置值的设备、
+// 一台数值超量程设备，以及在同模板多台设备中均值显著离群的设备。
 func signalFixture(t *testing.T) (*Engine, time.Time) {
 	t.Helper()
 	e, repo := newTestEngine(t)
@@ -126,7 +125,7 @@ func TestDeviceSignalsJobStoresAndOptionallyAlarms(t *testing.T) {
 	if a, ok := byDevice["hot"]; !ok || a.AlarmType != SignalAlarmType || a.AlarmLevel != "LOW" {
 		t.Fatalf("strong signal alarm missing: %+v", alarms)
 	}
-	// A second run keeps the open alarms instead of duplicating them.
+	// 第二次运行应保留已有活动告警，不重复创建。
 	if err = e.ComputeDeviceSignalsOnce(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -134,7 +133,7 @@ func TestDeviceSignalsJobStoresAndOptionallyAlarms(t *testing.T) {
 	if len(again) != len(alarms) {
 		t.Fatalf("alarms duplicated: %d then %d", len(alarms), len(again))
 	}
-	// Signals that disappear recover their alarms.
+	// 信号消失后应自动恢复对应的信号告警。
 	e.Clock = fixedClock{e.Clock.Now().Add(72 * time.Hour)}
 	if err = e.ComputeDeviceSignalsOnce(ctx); err != nil {
 		t.Fatal(err)

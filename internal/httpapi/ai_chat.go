@@ -21,8 +21,8 @@ import (
 	"iot-platform/internal/ports"
 )
 
-// aiAnalysis returns the newest analysis variant the caller's role may read.
-// Knowledge-based variants stay hidden from roles without knowledge access.
+// aiAnalysis 返回调用方角色可读的最新告警研判变体。
+// 未获知识库权限的角色不可见基于知识库的研判结果。
 func (s *Server) aiAnalysis(w http.ResponseWriter, r *http.Request) {
 	var latest model.AIAnalysis
 	found := false
@@ -120,8 +120,7 @@ func (s *Server) aiChatStream(w http.ResponseWriter, r *http.Request) {
 	var failed *ports.AIWorkflowEvent
 	result, err := s.runAIWorkflow(r.Context(), claims(r), in.Question, in.workflowID(), in.ConversationID, in.Model, in.MaxTokens, func(event ports.AIWorkflowEvent) error {
 		if event.Type == "run.failed" {
-			// Keep accounting, but classify the returned error exactly as for
-			// non-streaming requests. A runtime message may include diagnostics.
+			// 保留用量统计，但按与非流式请求一致的方式归类错误；运行态消息可能含诊断细节。
 			failed = &ports.AIWorkflowEvent{Type: event.Type, RunID: event.RunID, WorkflowID: event.WorkflowID, Model: event.Model, Usage: event.Usage, ToolCalls: event.ToolCalls}
 			return nil
 		}
@@ -153,12 +152,11 @@ func (s *Server) aiChatStream(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// sseHeartbeatInterval keeps proxies from closing a stream while the model
-// is still thinking and no event has been sent yet.
+// sseHeartbeatInterval 在模型思考且尚未产出事件时发送心跳，防止代理断开 SSE 连接。
 var sseHeartbeatInterval = 20 * time.Second
 
-// sseWriter serialises workflow events and heartbeat comments on one stream.
-// close waits for the heartbeat so nothing writes after the handler returns.
+// sseWriter 在同一流上串行写入工作流事件与心跳注释。
+// close 会等待心跳协程退出，避免处理函数返回后再写入响应。
 type sseWriter struct {
 	mu      sync.Mutex
 	w       io.Writer
@@ -210,18 +208,15 @@ func (s *sseWriter) close() {
 	<-s.stopped
 }
 
-// runAIWorkflow runs one assistant turn as the caller; the orchestration
-// lives in aiworkflow so chat and business runs follow the same steps.
+// runAIWorkflow 以调用方身份执行一轮助手对话；编排逻辑位于 aiworkflow，保证对话与业务运行步骤一致。
 func (s *Server) runAIWorkflow(ctx context.Context, c auth.Claims, question, workflowID, conversationID, modelName string, maxTokens int, emit func(ports.AIWorkflowEvent) error) (ports.AIWorkflowResult, error) {
 	if s.aiProviderRuntime != nil {
-		// The selected Provider owns the model for every AI surface. Keep the
-		// browser's run form from sending a stale per-workflow model override.
+		// 所有 AI 入口统一使用当前选定 Provider 的模型，避免前端表单传入过期的单工作流模型覆盖值。
 		config := s.aiProviderRuntime.CurrentConfig()
 		if configuredModel := strings.TrimSpace(config.Model); configuredModel != "" {
 			modelName = configuredModel
 		}
-		// The configured output limit is a ceiling the browser may lower but
-		// not raise.
+		// 已配置的输出上限为硬天花板，前端只能调低而不能突破。
 		if limit := effectiveAIMaxTokens(config.MaxTokens); maxTokens <= 0 || maxTokens > limit {
 			maxTokens = limit
 		}
@@ -316,9 +311,8 @@ func (s *Server) aiRuleDraft(w http.ResponseWriter, r *http.Request) {
 	c := claims(r)
 	rule.TenantID = c.TenantID
 	rule.Enabled = false
-	// AI drafts always start from the executable JSON condition form. A model
-	// response must not smuggle an already-active Gengine expression into the
-	// editor; the generated alternative is shown as a commented placeholder.
+	// AI 草稿始终从可执行的 JSON 条件表单起步，禁止模型响应私自夹带已生效的 Gengine 表达式进入编辑器；
+	// 生成的替代表达式仅以注释占位形式展示。
 	rule.Expression = ""
 	if rule.ID == "" {
 		rule.ID = "rule_draft_" + randomHex(8)
@@ -376,9 +370,8 @@ type aiFailure struct {
 	retryable bool
 }
 
-// aiFailureOf maps an AI run error to what the user sees: reasons the user
-// can act on keep their message, a busy runtime asks to retry, and model or
-// gateway failures get a generic message with a logged reference.
+// aiFailureOf 将 AI 运行错误映射为用户可见提示：用户可自行处理的原因保留原提示，
+// 运行态繁忙提示重试，模型或网关故障则返回通用提示并记录日志追踪编号。
 func (s *Server) aiFailureOf(r *http.Request, err error) aiFailure {
 	var rejected *ports.AIRequestError
 	switch {
@@ -411,9 +404,8 @@ func (s *Server) aiProblem(w http.ResponseWriter, r *http.Request, err error) {
 	write(w, failure.status, map[string]any{"type": "about:blank", "title": http.StatusText(failure.status), "status": failure.status, "code": failure.code, "detail": failure.message, "retryable": failure.retryable})
 }
 
-// The chat workbench only exposes interactive assistants. These workflows are
-// invoked by their dedicated business pages/services and must not be treated
-// as user-selectable chatbots or configurable chat Agents.
+// 对话工作台仅暴露交互式助手；以下业务工作流由专用业务页面或服务调用，
+// 不得作为用户可选聊天机器人或可配置对话智能体展示。
 func isChatWorkflowID(id string) bool {
 	return !slices.Contains(aiworkflow.BusinessWorkflowIDs(), strings.TrimSpace(id))
 }

@@ -11,24 +11,22 @@ import (
 	"iot-platform/internal/ports"
 )
 
-// AIRunMeta describes a run for its record; prompts are measured, not kept.
+// AIRunMeta 描述单次运行的审计元数据；仅统计提示词字节数，不保存正文。
 type AIRunMeta struct {
 	TenantID, Actor, WorkflowID, PromptVersion, Model string
 	InputBytes                                        int
 	StartedAt                                         time.Time
 }
 
-// aiRunMetrics is implemented by the metrics registry; plain counters used
-// in tests only receive the run counter.
+// aiRunMetrics 由指标注册表实现；测试中使用的简易计数器只接收运行计数。
 type aiRunMetrics interface {
 	Add(string, uint64)
 	Observe(string, float64)
 }
 
-// RecordAIRun stores the run's record and updates the AI metrics. Recording
-// never fails the run: a store error is only logged.
+// RecordAIRun 持久化运行记录并更新 AI 指标。记账失败只记日志，不影响本次运行结果。
 func (e *Service) RecordAIRun(meta AIRunMeta, result ports.AIWorkflowResult, runErr error) {
-	// Durations use the wall clock like StartedAt, not the engine's clock.
+	// 耗时与 StartedAt 统一使用系统墙钟时间，而非引擎时钟。
 	now := time.Now()
 	record := model.AIRunRecord{RunID: result.RunID, TenantID: meta.TenantID, Actor: meta.Actor, WorkflowID: meta.WorkflowID, PromptVersion: meta.PromptVersion,
 		Model: meta.Model, InputBytes: meta.InputBytes, OutputBytes: len(result.Answer), Usage: result.Usage, UsageReported: result.UsageReported, ToolCalls: result.ToolCalls,
@@ -36,8 +34,7 @@ func (e *Service) RecordAIRun(meta AIRunMeta, result ports.AIWorkflowResult, run
 	if result.Model != "" {
 		record.Model = result.Model
 	}
-	// The run record names both the platform prompt and the Agent manifest
-	// version, so a manifest edit is distinguishable in quality reviews.
+	// 运行记录同时拼接平台提示词版本与 Agent 清单版本，便于质量复盘区分清单变更。
 	if result.WorkflowVersion != "" {
 		record.PromptVersion = strings.TrimPrefix(record.PromptVersion+"@"+result.WorkflowVersion, "@")
 	}
@@ -68,7 +65,7 @@ func (e *Service) RecordAIRun(meta AIRunMeta, result ports.AIWorkflowResult, run
 	}
 }
 
-// AIRunStatus classifies a run's outcome for its record.
+// AIRunStatus 将运行错误归类为运行记录状态。
 func AIRunStatus(err error) string {
 	switch {
 	case err == nil:

@@ -39,7 +39,7 @@ const videoEl = ref(null)
 const containerEl = ref(null)
 const profile = ref(props.initialProfile === 'sub' && props.hasSubStream ? 'sub' : 'main')
 const muted = ref(true)
-const status = ref('idle') // idle | loading | playing | error
+const status = ref('idle') // 播放状态：idle | loading | playing | error
 const protocolLabel = ref('')
 const errorMessage = ref('')
 const snapshotting = ref(false)
@@ -129,7 +129,7 @@ function stopMedia() {
       pc.onconnectionstatechange = null
       pc.close()
     } catch {
-      /* ignore close errors */
+      /* 忽略关闭连接时的错误 */
     }
     pc = null
   }
@@ -140,7 +140,7 @@ function stopMedia() {
       flvPlayer.detachMediaElement()
       flvPlayer.destroy()
     } catch {
-      /* ignore destroy errors */
+      /* 忽略销毁播放器时的错误 */
     }
     flvPlayer = null
   }
@@ -246,7 +246,7 @@ async function startWebRTC(session, seq, fallback) {
   try {
     const offer = await peer.createOffer()
     await peer.setLocalDescription(offer)
-    // ZLM /index/api/webrtc expects a complete non-trickle SDP with gathered host candidates.
+    // ZLM 的 /index/api/webrtc 接口要求提供已收集完 host 候选地址的完整非 Trickle SDP。
     await waitIceGatheringComplete(peer, 1500)
     if (seq !== playSeq) return
     const localSdp = peer.localDescription?.sdp || offer.sdp
@@ -391,7 +391,7 @@ async function pollAlarmClipAttachment(alarmId, prevCount, seq) {
           return
         }
       } catch {
-        /* ignore transient poll error */
+        /* 忽略瞬时轮询错误 */
       }
     }
     if (!clipPollCancelled && seq === cameraSeq) {
@@ -415,7 +415,7 @@ async function recordAlarmClip() {
       const current = await api(`/api/v1/alarms/${encodeURIComponent(alarmId)}`)
       prevAttachmentCount = Array.isArray(current?.attachments) ? current.attachments.length : 0
     } catch {
-      /* ignore pre-check error */
+      /* 忽略预检错误 */
     }
     if (seq !== cameraSeq) return
     const res = await api(`/api/v1/alarms/${encodeURIComponent(alarmId)}/cameras/${encodeURIComponent(cameraId)}/record-clip`, {

@@ -8,17 +8,15 @@ type ThingField struct {
 	Unit        string `json:"unit,omitempty"`
 	Description string `json:"description,omitempty"`
 	Required    bool   `json:"required,omitempty"`
-	// Min and Max bound the valid values of a numeric field; values outside
-	// are marked as data quality issues, not rejected.
+	// Min 和 Max 限定数值字段的有效范围；超出范围的值会标记为数据质量异常，而非直接拒收。
 	Min *float64 `json:"min,omitempty"`
 	Max *float64 `json:"max,omitempty"`
-	// AlarmLow and AlarmHigh are the field's alarm thresholds, given to
-	// rule authors and AI analysis as context. Rules still decide alarms.
+	// AlarmLow 和 AlarmHigh 为字段的告警参考阈值，供规则编写与 AI 研判参考；实际告警仍由规则判定。
 	AlarmLow  *float64 `json:"alarmLow,omitempty"`
 	AlarmHigh *float64 `json:"alarmHigh,omitempty"`
 }
 
-// Numeric reports whether the field holds numbers.
+// Numeric 判断该字段是否为数值类型。
 func (f ThingField) Numeric() bool { return f.DataType == "number" || f.DataType == "integer" }
 
 type ThingOperation struct {
@@ -61,8 +59,7 @@ type DeviceCommand struct {
 	UpdatedAt int64          `json:"updatedAt"`
 }
 
-// ObservedOutcome projects a bounded wait without inventing an execution result.
-// A later authenticated reply can still supply the actual terminal outcome.
+// ObservedOutcome 在不伪造执行结果的前提下投射有界等待状态；后续到达的已鉴权设备回复仍可补充最终结果。
 func (c DeviceCommand) ObservedOutcome(now int64) DeviceCommand {
 	if c.Status == "QUEUED" {
 		c.Status, c.LastError = "UNKNOWN", "现场命令执行器已移除，历史命令不会自动重发；请核实设备状态"

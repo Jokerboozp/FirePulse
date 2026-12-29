@@ -2,11 +2,12 @@ package postgres
 
 import (
 	"fmt"
-	"iot-platform/internal/ports"
 	"strings"
+
+	"iot-platform/internal/ports"
 )
 
-// List and count share predicates, so filters are applied before pagination.
+// 列表查询与总数统计共用筛选条件，确保在分页前先应用过滤。
 func rawFilterSQL(f ports.RawFilter) (string, []any) {
 	from := "raw_archive_index r"
 	var args []any
@@ -23,10 +24,10 @@ func rawFilterSQL(f ports.RawFilter) (string, []any) {
 		}
 	}
 	if f.DeviceIDs != nil {
-		add("r.device_id=ANY($%d)", f.DeviceIDs)
+		add("r.device_id=ANY($%d::text[])", pgTextArray(f.DeviceIDs))
 	}
 	if f.MessageIDs != nil {
-		add("r.message_id=ANY($%d)", f.MessageIDs)
+		add("r.message_id=ANY($%d::text[])", pgTextArray(f.MessageIDs))
 	}
 	if f.Protocol != "" {
 		add("lower(r.protocol)=lower($%d)", f.Protocol)
@@ -41,8 +42,8 @@ func rawFilterSQL(f ports.RawFilter) (string, []any) {
 		add("r.received_at <= $%d", f.End)
 	}
 	if f.ParseStatus != "" || f.MessageType != "" || f.Parser != "" {
-		// Same latest-message ordering as GetStandardMessagesByRawIDs. A lateral
-		// single row avoids duplicate raw rows when parsing produced several results.
+		// 与 GetStandardMessagesByRawIDs 保持一致的最新消息排序；
+		// 通过 LATERAL 单行关联避免单条原始报文解析出多条结果时产生重复行。
 		from += ` LEFT JOIN LATERAL (SELECT message_id,message_type,body->>'parser' AS parser FROM standard_message WHERE tenant_id=r.tenant_id AND raw_message_id=r.message_id ORDER BY ts DESC,message_id DESC LIMIT 1) s ON TRUE`
 		switch f.ParseStatus {
 		case "PARSED":

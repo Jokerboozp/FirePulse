@@ -58,10 +58,9 @@ func ExtractKnowledgeText(filename string, data []byte) (string, error) {
 	}
 }
 
-// SpreadsheetRows reads displayed cell values from an Excel (.xlsx) workbook
-// using excelize/v2, handling shared strings, inline strings and merged cells
-// while preserving column alignment. For minimal worksheet-only OOXML archives
-// (without workbook metadata), it falls back to reading xl/worksheets directly.
+// SpreadsheetRows 使用 excelize/v2 读取 Excel（.xlsx）工作簿中的显示单元格值，
+// 正确处理共享字符串、内联字符串和合并单元格并保持列对齐；
+// 对于缺少工作簿元数据的极简仅含工作表的 OOXML 压缩包，回退为直接解析 xl/worksheets。
 func SpreadsheetRows(data []byte) ([][]string, error) {
 	f, err := excelize.OpenReader(bytes.NewReader(data))
 	if err != nil {
@@ -307,11 +306,9 @@ type KnowledgeTextChunk struct {
 	Text           string
 }
 
-// ChunkKnowledgeTextDetailed splits extracted text semantically using Eino's
-// Markdown header splitter and Recursive character splitter (default 500 runes,
-// 80 overlap to fit cross-encoder rerankers), falling back to rune windowing
-// when a segment has no natural separator. Exact rune offsets in the trimmed
-// source text are preserved for inspection and persistence invariants.
+// ChunkKnowledgeTextDetailed 使用 Eino 的 Markdown 标题切分器与递归字符切分器进行语义切分
+// （默认每块 500 字符、重叠 80 字符以适配交叉编码重排模型）；当片段缺少自然分隔符时回退至
+// 字符滑窗切分，并严格保留在去除首尾空白后的原文中的精确 rune 偏移量，以满足检查与持久化不变量。
 func ChunkKnowledgeTextDetailed(text string, size, overlap int) []KnowledgeTextChunk {
 	if size <= 0 {
 		size = KnowledgeChunkSize
@@ -340,14 +337,12 @@ func ChunkKnowledgeTextDetailed(text string, size, overlap int) []KnowledgeTextC
 		return chunkByRuneWindow(sourceRunes, size, overlap)
 	}
 
-	// Align semantic segments in order. If the splitter normalizes or skips
-	// source text, preserve the entire document using the window fallback.
+	// 按顺序对齐语义片段；若切分器改写或跳过了原文内容，则回退至窗口切分以保留全文。
 	out := make([]KnowledgeTextChunk, 0, len(rawSegments))
 	prevStart, prevEnd := -1, 0
 	appendSegment := func(seg string) bool {
 		needle := []rune(seg)
-		// Repeated passages may match many times. Only accept a match that
-		// advances both offsets, respects overlap and skips at most whitespace.
+		// 重复段落在原文中可能出现多次，仅接受同时推进起止偏移、符合重叠窗口且最多跳过空白字符的匹配。
 		first := max(prevStart+1, prevEnd-overlap, prevEnd+1-len(needle))
 		for start := first; start+len(needle) <= len(sourceRunes); start++ {
 			if start > prevEnd && !unicode.IsSpace(sourceRunes[start-1]) {
@@ -390,7 +385,7 @@ func splitWithEino(text string, size, overlap int) []string {
 	ctx := context.Background()
 	docs := []*schema.Document{{Content: text}}
 
-	// Stage 1: Markdown header-aware splitting when Markdown headings are present.
+	// 阶段 1：存在 Markdown 标题时按标题层级感知切分。
 	if strings.Contains(text, "# ") || strings.Contains(text, "## ") {
 		if mdSplitter, err := markdown.NewHeaderSplitter(ctx, &markdown.HeaderConfig{
 			Headers: map[string]string{
@@ -407,7 +402,7 @@ func splitWithEino(text string, size, overlap int) []string {
 		}
 	}
 
-	// Stage 2: Recursive semantic splitting on paragraphs, table rows and Chinese/ASCII punctuation.
+	// 阶段 2：按段落、表格行以及中英文标点进行递归语义切分。
 	recSplitter, err := recursive.NewSplitter(ctx, &recursive.Config{
 		ChunkSize:   size,
 		OverlapSize: overlap,

@@ -10,14 +10,14 @@ import (
 	"iot-platform/internal/model"
 )
 
-// PublicAddresses tells which device-facing platform addresses are configured.
+// PublicAddresses 指示平台面向设备的对外访问地址是否已配置。
 type PublicAddresses struct {
 	HTTP bool
 	MQTT bool
 }
 
-// Preflight lists what must be in place before a device of the template can
-// report data. It never writes resources and does not contact field devices.
+// Preflight 列出该模板下设备上报数据前必须就绪的前置条件。
+// 预检不会写入任何资源，也不会主动连接现场设备。
 type Preflight struct {
 	Product           model.Product               `json:"product"`
 	Plan              AccessPlan                  `json:"plan"`
@@ -30,8 +30,7 @@ type Preflight struct {
 	Reusable          bool                        `json:"reusable"`
 }
 
-// SharedListeners returns the template's listener profiles that several devices
-// can use, with the runtime status of the local listener process.
+// SharedListeners 返回该模板下可供多台设备复用的共享监听配置，并附带本地监听进程的运行状态。
 func (s *Service) SharedListeners(ctx context.Context, tenant, productID string) ([]model.DeviceAccessProfile, error) {
 	profiles, err := s.Repo.ListDeviceAccessProfiles(ctx, tenant)
 	if err != nil {
@@ -71,8 +70,7 @@ func (s *Service) listenerStatus(p model.DeviceAccessProfile) string {
 	return status
 }
 
-// Preflight evaluates a saved template, or a template still being defined in
-// the wizard when draft is non-nil.
+// Preflight 评估已保存模板的接入就绪度；当 draft 非空时评估向导中的模板草稿。
 func (s *Service) Preflight(ctx context.Context, tenant, productID string, draft *NewProduct, addresses PublicAddresses) (Preflight, error) {
 	var product model.Product
 	var plan AccessPlan

@@ -27,8 +27,8 @@ func (r *countingProtocolRepo) GetProtocolRelease(ctx context.Context, tenant, p
 	return r.Repository.GetProtocolRelease(ctx, tenant, protocol, version)
 }
 
-// Bindings and releases are read once per window, missing bindings included,
-// and a change made through this process is visible at once.
+// 绑定关系与协议版本在每个缓存窗口内仅读取一次（包含缺失绑定），
+// 且本进程触发的变更会立即生效。
 func TestProtocolMetadataIsCachedUntilChanged(t *testing.T) {
 	ctx := context.Background()
 	repo := &countingProtocolRepo{Repository: memory.NewRepository()}
@@ -82,7 +82,7 @@ func TestLookupCacheInvalidationDuringLoad(t *testing.T) {
 		})
 	}()
 	<-started
-	// A waiting caller may leave without canceling the owner's lookup.
+	// 等待中的调用方可自行超时退出，且不会取消主加载者的查询。
 	waiting, cancel := context.WithTimeout(ctx, 10*time.Millisecond)
 	defer cancel()
 	_, err := cache.get(waiting, "tenant-a", "product", time.Minute, false, func(context.Context) (string, error) {

@@ -7,7 +7,7 @@ import (
 	"strings"
 )
 
-// Caller holds r.mu. Build once per query rather than scanning messages per row.
+// 调用方须持有 r.mu。每次查询集中构建一次，避免逐行扫描标准消息。
 func (r *Repository) rawFilterStandards(f ports.RawFilter) map[string]model.StandardMessage {
 	if f.ParseStatus == "" && f.MessageType == "" && f.Parser == "" {
 		return nil

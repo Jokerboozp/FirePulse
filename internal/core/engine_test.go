@@ -23,8 +23,7 @@ import (
 	"iot-platform/internal/ports"
 )
 
-// recordingBus records published topics; the engine's background outbox
-// publishes concurrently with the test's own ingest.
+// recordingBus 记录发布过的主题；引擎后台发件箱会与测试写入并发发布。
 type recordingBus struct {
 	*local.Bus
 	mu     sync.Mutex
@@ -107,8 +106,7 @@ func TestParsedMessageFanoutRequiresSuccessfulParsing(t *testing.T) {
 	}
 	afterEvent := len(bus.seen())
 	failure := model.RawMessage{MessageID: "raw_fanout_failure", TenantID: "t1", ProductID: "json_sensor", DeviceID: "device_fanout", Protocol: "json", PayloadFormat: "json", ReceivedAt: 1002, Payload: json.RawMessage(`[]`)}
-	// Device state updates of the earlier messages may still be published
-	// meanwhile; only parsed-data topics must not grow.
+	// 此前消息触发的设备状态更新可能仍在后台发布；此处仅校验解析数据主题不再增长。
 	parsedTopics := func() int {
 		n := 0
 		for _, published := range realtime.Snapshot() {
@@ -163,8 +161,7 @@ func TestGatewayAutomaticallyRegistersChildDevice(t *testing.T) {
 	if child.DeviceRole != "CHILD" || child.GatewayID != "gateway_1" || !child.AutoRegistered || child.RegistrationSource != "GATEWAY_AUTO" || child.ProductID != "sensor_product" {
 		t.Fatalf("unexpected child registration %#v", child)
 	}
-	// Registration mismatches are permanent so durable inboxes quarantine
-	// them instead of retrying them at the head of their queue forever.
+	// 注册不匹配属于永久性错误，持久化收件箱会将其隔离，避免在队头无限重试阻塞后续消息。
 	for name, bad := range map[string]model.RawMessage{
 		"unknown gateway":  {MessageID: "raw_bad_1", TenantID: "t1", ProductID: "sensor_product", DeviceID: "child_2", GatewayID: "gateway_missing", Protocol: "json", PayloadFormat: "json", Payload: json.RawMessage(`{}`)},
 		"not a gateway":    {MessageID: "raw_bad_2", TenantID: "t1", ProductID: "sensor_product", DeviceID: "child_3", GatewayID: "child_1", Protocol: "json", PayloadFormat: "json", Payload: json.RawMessage(`{}`)},
@@ -257,8 +254,8 @@ func TestAlarmCannotBeAcknowledgedTwice(t *testing.T) {
 		t.Fatal("a closed alarm was verified again")
 	}
 
-	// Same-minute truncated arrival time (seconds=0) is accepted and clamped to FirstTriggeredAt,
-	// whereas an earlier minute or future timestamp is rejected.
+	// 接受同一分钟截断的到场时间（秒为 0）并钳制到 FirstTriggeredAt，
+	// 而早于该分钟或晚于当前时间的输入必须被拒绝。
 	e.Clock = fixedClock{at: time.Date(2026, 12, 25, 12, 5, 10, 0, time.UTC)}
 	triggeredAt := time.Date(2026, 12, 25, 12, 4, 37, 500_000_000, time.UTC).UnixMilli()
 	sameMinuteTruncated := time.Date(2026, 12, 25, 12, 4, 0, 0, time.UTC).UnixMilli()
@@ -318,8 +315,7 @@ func (r *releaseOutageRepository) MarkRawParseResult(ctx context.Context, tenant
 	return r.Repository.MarkRawParseResult(ctx, tenant, id, receivedAt, at, parseError)
 }
 
-// A database outage while loading the protocol version is retried through the
-// bus instead of being stored as a permanent parse failure.
+// 加载协议版本期间发生数据库故障时，应交由消息总线重试，而非记录为永久解析失败。
 func TestRepositoryOutageDuringParseIsRetriedNotMarkedFailed(t *testing.T) {
 	repo := &releaseOutageRepository{Repository: memory.NewRepository()}
 	e := newRuleTestEngine(t, repo, &ruleTestClock{now: time.Unix(1000, 0)})
@@ -332,8 +328,7 @@ func TestRepositoryOutageDuringParseIsRetriedNotMarkedFailed(t *testing.T) {
 	}
 }
 
-// While paused by backpressure, ingest refuses new messages with a retryable
-// error and archives nothing; after resuming it accepts them again.
+// 背压暂停期间，接入接口以可重试错误拒绝新报文且不归档；恢复后重新接收。
 func TestIngestPausedRefusesThenResumes(t *testing.T) {
 	repo := memory.NewRepository()
 	e := newRuleTestEngine(t, repo, &ruleTestClock{now: time.Unix(1000, 0)})
@@ -388,7 +383,7 @@ func TestAlarmReportsIncludeRepeatedTriggers(t *testing.T) {
 			ctx := context.Background()
 			repo, bus := memory.NewRepository(), local.NewBus()
 			e := New(repo, nil, bus, local.NewRealtime(), nil, nil)
-			// New alarms copy the device's or component's site position.
+			// 新告警会复制设备或部件所在的单位/点位位置信息。
 			placement := e.Locator
 			unit, err := placement.SaveUnit(ctx, "t", "admin", model.SiteUnit{Name: "示例单位"})
 			if err != nil {
@@ -453,7 +448,7 @@ func TestAlarmReportsIncludeRepeatedTriggers(t *testing.T) {
 			if err != nil || len(alarms) != 1 || alarms[0].TriggerCount != 2 {
 				t.Fatalf("changed alarm aggregation: %+v %v", alarms, err)
 			}
-			// The alarm keeps the description of its first trigger.
+			// 告警保留首次触发时的描述内容。
 			wantContent := map[bool]string{false: "首次报警", true: "探测器（一楼）"}[kind == "component"]
 			if alarms[0].Content != wantContent || reports[0].Content != wantContent {
 				t.Fatalf("alarm content %q / %q, want %q", alarms[0].Content, reports[0].Content, wantContent)
@@ -536,13 +531,13 @@ func TestComponentAlarmLifecycleAndRecoveryIsolation(t *testing.T) {
 	active(2)
 	send("normal-A", 2000, c("A", false, false))
 	active(2)
-	// Registration/connection status cannot recover either component.
+	// 注册/连接状态报文不能恢复任一部件告警。
 	b, _ := json.Marshal(model.StandardMessage{MessageID: "online", TenantID: "t", ProductID: "p", DeviceID: "controller", MessageType: model.StateChange, Timestamp: 2500, Properties: map[string]any{"connectionStatus": "CONNECTED"}})
 	if err := e.handleStandard(ctx, b); err != nil {
 		t.Fatal(err)
 	}
 	active(2)
-	// Recovery of one category must leave the other category active.
+	// 恢复某一告警类别时，另一类别必须保持活动状态。
 	send("recover-fire", 3000, model.ComponentStatus{ID: "B", Alarms: map[string]bool{"FIRE": false}})
 	active(1)
 	send("old-alarm", 1500, c("B", true, true))
@@ -574,7 +569,7 @@ func TestComponentAlarmLifecycleAndRecoveryIsolation(t *testing.T) {
 	if got.Status != "RECOVERED" {
 		t.Fatal(got)
 	}
-	// More than the old 100-row recovery limit, each addressed independently.
+	// 超过旧版 100 条恢复上限，且每个部件独立寻址恢复。
 	for batch := 0; batch < 2; batch++ {
 		items := []model.ComponentStatus{}
 		for i := 0; i < 80; i++ {
@@ -702,7 +697,7 @@ func TestMQTTArchiveReceiptRetryAndConflict(t *testing.T) {
 	}
 }
 
-// countingRepo counts the lookups the hot path should avoid.
+// countingRepo 统计热路径应避免的多余查询次数。
 type countingRepo struct {
 	*memory.Repository
 	rawIndexReads, productReads atomic.Int64
@@ -746,7 +741,7 @@ func TestHotPathSkipsRedundantLookups(t *testing.T) {
 	if reads := repo.productReads.Load(); reads > 1 {
 		t.Fatalf("parsing read the product %d times for one product", reads)
 	}
-	// A retransmission is still recognised through the index.
+	// 重传报文仍可通过归档索引准确识别。
 	dup := model.RawMessage{MessageID: "hot-0", TenantID: "t", ProductID: "json_sensor", DeviceID: "d", Protocol: "json", PayloadFormat: "json", ReceivedAt: 1000, Payload: json.RawMessage(`{"properties":{"t":1}}`)}
 	if _, created, err := e.IngestRaw(ctx, dup); err != nil || created || repo.rawIndexReads.Load() != 1 {
 		t.Fatalf("duplicate created=%v err=%v reads=%d", created, err, repo.rawIndexReads.Load())
@@ -770,7 +765,7 @@ func (a *flakyDeleter) DeleteObject(ctx context.Context, bucket, key string) err
 	return a.Archive.DeleteObject(ctx, bucket, key)
 }
 
-// A file whose delete fails stays queued until the cleanup job removes it.
+// 删除失败的文件会保留在清理队列中，直到清理任务将其移除。
 func TestDeleteObjectLaterQueuesFailedDeletes(t *testing.T) {
 	ctx := context.Background()
 	archive, err := local.NewArchive(t.TempDir())
@@ -802,9 +797,8 @@ func TestDeleteObjectLaterQueuesFailedDeletes(t *testing.T) {
 	}
 }
 
-// Parsed values are checked against the product's thing model: mismatches are
-// tagged and counted, and the message is still forwarded. Products without a
-// thing model are not checked.
+// 解析后的属性值按产品物模型校验：不匹配项会被打标签并计数，同时消息照常转发；
+// 未定义物模型的产品不执行该检查。
 func TestThingModelQualityIsMarkedNotRejected(t *testing.T) {
 	ctx := context.Background()
 	repo := memory.NewRepository()
@@ -860,15 +854,13 @@ func TestThingModelQualityIsMarkedNotRejected(t *testing.T) {
 			t.Fatalf("%s quality=%q want %q", raw.MessageID, got.Tags[QualityTag], tc.want)
 		}
 	}
-	// The engine's raw retry job may deliver a message twice during the test,
-	// so only the series are checked, not exact counts.
+	// 测试期间引擎的原始报文重试任务可能重复投递消息，因此仅校验指标序列存在，不校验精确计数。
 	if out := registry.Prometheus(); !strings.Contains(out, `parse_quality_total{reason="type"} `) || !strings.Contains(out, `parse_quality_total{reason="range"} `) || !strings.Contains(out, `parse_quality_total{reason="unknown"} `) {
 		t.Fatalf("quality metrics missing:\n%s", out)
 	}
 }
 
-// Verification copies the newest successful AI analysis; values sent with the
-// verification request are ignored.
+// 核实操作自动快照最新一次成功的 AI 分析结果，忽略请求体中传入的伪造字段。
 func TestVerifyAlarmSnapshotsTheAIAnalysis(t *testing.T) {
 	ctx := context.Background()
 	e, repo := newTestEngine(t)
@@ -903,9 +895,8 @@ func TestVerifyAlarmSnapshotsTheAIAnalysis(t *testing.T) {
 	}
 }
 
-// New device states take their reporting timing from the device, then the
-// template, then the defaults; ApplyDeviceTiming moves existing states to a
-// changed configuration and their offline check time with it.
+// 新建设备状态按“设备自身 -> 产品模板 -> 默认值”继承上报时序；
+// ApplyDeviceTiming 将配置变更同步至既有设备状态及其离线检查时间。
 func TestDeviceReportingTimingComesFromTemplateAndDevice(t *testing.T) {
 	ctx := context.Background()
 	e, repo := newTestEngine(t)
@@ -925,8 +916,7 @@ func TestDeviceReportingTimingComesFromTemplateAndDevice(t *testing.T) {
 		}
 	}
 	for i, d := range []struct{ product, device string }{{"json_hydrant", "hydrant-1"}, {"json_hydrant", "hydrant-2"}, {"json_plain", "plain-1"}} {
-		// Current timestamps keep the engine's offline scan from marking the
-		// devices offline while the test runs.
+		// 使用当前时间戳，防止测试运行期间引擎离线扫描误将设备判为离线。
 		raw := model.RawMessage{MessageID: fmt.Sprintf("raw_timing_%d", i), TenantID: "t1", ProductID: d.product, DeviceID: d.device, Protocol: "json", PayloadFormat: "json", ReceivedAt: time.Now().UnixMilli(), Payload: json.RawMessage(`{"properties":{"pressure":0.3}}`)}
 		if _, _, err := e.IngestRaw(ctx, raw); err != nil {
 			t.Fatal(err)
@@ -976,8 +966,7 @@ type countingMetrics map[string]int
 
 func (m countingMetrics) Inc(name string) { m[name]++ }
 
-// A stored alarm stays authoritative when notifying it fails, and a failed
-// audit write does not fail the audited action; both are counted.
+// 通知投递失败不影响已落库告警的权威性，审计写入失败也不应令原操作失败；两类失败均计入指标。
 func TestEventDeliveryAndAuditFailuresAreCounted(t *testing.T) {
 	metrics := countingMetrics{}
 	e := &Engine{Repo: failingAuditRepo{memory.NewRepository()}, Bus: failingBus{local.NewBus()}, Realtime: local.NewRealtime(), Metrics: metrics, Log: slog.New(slog.NewTextHandler(io.Discard, nil))}
@@ -988,8 +977,7 @@ func TestEventDeliveryAndAuditFailuresAreCounted(t *testing.T) {
 	}
 }
 
-// The device stays ALARM while any alarm is still open and returns to
-// ONLINE only after the last one is recovered or closed.
+// 只要存在任一未关闭告警，设备便保持 ALARM 状态，直至最后一条告警恢复或关闭后才回到 ONLINE。
 func TestDeviceStatusFollowsRemainingOpenAlarms(t *testing.T) {
 	ctx := context.Background()
 	repo := memory.NewRepository()
@@ -1051,8 +1039,7 @@ func (r *deviceLookupCountingRepository) GetManagedDevice(ctx context.Context, t
 	return r.Repository.GetManagedDevice(ctx, tenant, id)
 }
 
-// A controller report with many components looks the device up once, not
-// once per component and alarm kind.
+// 控制器携带大量部件上报时，仅查询设备信息一次，而非按部件和告警类型逐一查询。
 func TestComponentReportLooksUpTheDeviceOnce(t *testing.T) {
 	ctx := context.Background()
 	repo := &deviceLookupCountingRepository{Repository: memory.NewRepository()}
@@ -1120,8 +1107,8 @@ func TestMaintenanceAndDisabledSuppressNewAlarmsAcrossAllPaths(t *testing.T) {
 		Conditions: []model.RuleCondition{{Field: "smoke", Operator: "==", Value: true}},
 	})
 
-	// 1) Device in maintenance silence must suppress rule, direct ALARM_REPORT, and new component alarms,
-	// while still allowing recovery of an already open component alarm.
+	// 1) 处于维护静默期的设备必须抑制规则告警、直报 ALARM_REPORT 及新的部件告警，
+	// 但仍允许已存在的部件告警正常恢复。
 	if err := repo.SaveManagedDevice(ctx, model.ManagedDevice{
 		ID: "dev-maint", TenantID: "t1", ProductID: "p1", Name: "检修烟感", Status: "ENABLED",
 		AccessKey: "ak-dev-maint", MaintenanceUntil: now + 3600_000,
@@ -1148,7 +1135,7 @@ func TestMaintenanceAndDisabledSuppressNewAlarmsAcrossAllPaths(t *testing.T) {
 		t.Fatalf("maintenance device must not raise new alarms, got=%+v err=%v", alarms, err)
 	}
 
-	// 2) Disabled device (or child of disabled gateway) must not raise new alarms either.
+	// 2) 已停用设备（或已停用网关下的子设备）同样不得触发新告警。
 	if err := repo.SaveManagedDevice(ctx, model.ManagedDevice{ID: "gw-dis", TenantID: "t1", ProductID: "p1", Name: "停用网关", DeviceRole: "GATEWAY", Status: "DISABLED", AccessKey: "ak-gw-dis"}); err != nil {
 		t.Fatal(err)
 	}
@@ -1164,7 +1151,7 @@ func TestMaintenanceAndDisabledSuppressNewAlarmsAcrossAllPaths(t *testing.T) {
 		t.Fatalf("child of disabled gateway must not raise alarms, got=%+v err=%v", alarms, err)
 	}
 
-	// 3) RECORD_CAMERA_CLIP rule action validates and invokes RecordAlarmClip hook.
+	// 3) RECORD_CAMERA_CLIP 规则动作通过校验并调用 RecordAlarmClip 钩子。
 	clipCh := make(chan int, 1)
 	e.RecordAlarmClip = func(_ context.Context, _ model.Alarm, seconds int) error {
 		clipCh <- seconds

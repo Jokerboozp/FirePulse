@@ -213,7 +213,7 @@ func (s *Server) recordAlarmCameraClip(w http.ResponseWriter, r *http.Request) {
 	write(w, 200, map[string]any{"status": "recording", "seconds": in.Seconds})
 }
 
-// --- Media Proxies (WebRTC SDP & WS/HTTP-FLV) ---
+// --- 媒体代理（WebRTC SDP 与 WS/HTTP-FLV） ---
 
 func (s *Server) cameraStreamWebRTC(w http.ResponseWriter, r *http.Request) {
 	tk, ok := s.authenticatePlayToken(w, r)
@@ -237,7 +237,7 @@ func (s *Server) cameraStreamWebRTC(w http.ResponseWriter, r *http.Request) {
 }
 
 var flvProxyClient = &http.Client{
-	Timeout: 0, // live stream body is long-lived; connect and header waits are bounded below
+	Timeout: 0, // 实时流响应体长连接无总超时；建连与响应头等待时间在下方受限
 	Transport: &http.Transport{
 		DialContext:           (&net.Dialer{Timeout: 5 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
 		ResponseHeaderTimeout: 10 * time.Second,
@@ -274,7 +274,7 @@ func (s *Server) cameraStreamFLV(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	// Disable server write deadline for long-lived live streams.
+	// 实时视频为长连接，取消服务端写入截止时间。
 	rc := http.NewResponseController(w)
 	_ = rc.SetWriteDeadline(time.Time{})
 
@@ -326,7 +326,7 @@ func (s *Server) cameraStreamFLV(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Plain HTTP-FLV fallback proxy
+	// 普通 HTTP-FLV 降级代理
 	upstreamURL := s.cameras.ZLM().InternalFLVURL(tk.App, tk.Stream)
 	req, err := http.NewRequestWithContext(r.Context(), http.MethodGet, upstreamURL, nil)
 	if err != nil {
@@ -365,7 +365,7 @@ func (s *Server) cameraStreamFLV(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// --- Snapshot directly into Alarm Attachments ---
+// --- 抓拍并直接保存为告警附件 ---
 
 func (s *Server) captureAlarmCameraSnapshot(w http.ResponseWriter, r *http.Request) {
 	if !s.requireCameras(w) {
@@ -399,7 +399,7 @@ func (s *Server) captureAlarmCameraSnapshot(w http.ResponseWriter, r *http.Reque
 	s.persistAlarmAttachment(w, r, c, alarmID, fileLabel, data, contentType, ext, "store camera snapshot attachment failed", "抓拍附件保存失败，请检查对象存储", "cameraId", cameraID)
 }
 
-// --- ZLMediaKit Webhooks ---
+// --- ZLMediaKit Webhook 回调 ---
 
 func (s *Server) zlmHook(w http.ResponseWriter, r *http.Request) {
 	if s.cameras == nil {

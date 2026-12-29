@@ -2,47 +2,42 @@ package postgres
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgxpool"
-
 	"iot-platform/internal/model"
 )
 
-// Set IOT_TEST_POSTGRES_DSN to run the migration against a disposable PostgreSQL database.
+// 设置 IOT_TEST_POSTGRES_DSN 后，针对可销毁的 PostgreSQL 测试库运行迁移测试。
 func TestMigrateLegacyAIAnalysisTenantOwnership(t *testing.T) {
 	dsn := os.Getenv("IOT_TEST_POSTGRES_DSN")
 	if dsn == "" {
 		t.Skip("IOT_TEST_POSTGRES_DSN is not configured")
 	}
 	ctx := context.Background()
-	admin, err := pgxpool.New(ctx, dsn)
+	admin, err := openGormDB(dsn, PoolOptions{MaxConns: 4})
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer admin.Close()
+	defer closeGormDB(admin)
 
 	schemaName := fmt.Sprintf("migration_test_%d", time.Now().UnixNano())
-	identifier := pgx.Identifier{schemaName}.Sanitize()
-	if _, err = admin.Exec(ctx, "CREATE SCHEMA "+identifier); err != nil {
+	identifier := quoteIdent(schemaName)
+	if err = admin.WithContext(ctx).Exec("CREATE SCHEMA " + identifier).Error; err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _, _ = admin.Exec(context.Background(), "DROP SCHEMA "+identifier+" CASCADE") }()
+	defer func() {
+		_ = admin.WithContext(context.Background()).Exec("DROP SCHEMA " + identifier + " CASCADE").Error
+	}()
 
-	config, err := pgxpool.ParseConfig(dsn)
+	db, err := openGormDB(dsnWithSearchPath(t, dsn, schemaName), PoolOptions{MaxConns: 8})
 	if err != nil {
 		t.Fatal(err)
 	}
-	config.ConnConfig.RuntimeParams["search_path"] = schemaName
-	pool, err := pgxpool.NewWithConfig(ctx, config)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer pool.Close()
+	defer closeGormDB(db)
 
 	legacy := `
 CREATE TABLE alarm_record (
@@ -64,15 +59,14 @@ INSERT INTO alarm_ai_analysis(alarm_id,body) VALUES
   ('alarm_b','{"alarmId":"alarm_b"}'),
   ('alarm_ambiguous','{"alarmId":"alarm_ambiguous"}'),
   ('alarm_orphan','{"alarmId":"alarm_orphan"}');`
-	if _, err = pool.Exec(ctx, legacy); err != nil {
+	if err = db.WithContext(ctx).Exec(legacy).Error; err != nil {
 		t.Fatal(err)
 	}
-	if err = (&Repository{pool: pool}).Migrate(ctx); err != nil {
+	if err = (&Repository{db: db}).Migrate(ctx); err != nil {
 		t.Fatal(err)
 	}
 
-	// Unmatched legacy analyses are kept aside, so the alarm foreign key holds
-	// for every remaining row.
+	// 未匹配到归属的历史分析记录会被单独移出隔离，使剩余记录均满足告警外键约束。
 	for alarmID, wantTenant := range map[string]string{
 		"alarm_a":         "tenant_a",
 		"alarm_b":         "tenant_b",
@@ -84,7 +78,7 @@ INSERT INTO alarm_ai_analysis(alarm_id,body) VALUES
 			table = "alarm_ai_analysis_orphaned"
 		}
 		var got string
-		if err = pool.QueryRow(ctx, `SELECT tenant_id FROM `+table+` WHERE alarm_id=$1`, alarmID).Scan(&got); err != nil {
+		if err = db.WithContext(ctx).Raw(`SELECT tenant_id FROM `+table+` WHERE alarm_id=$1`, alarmID).Row().Scan(&got); err != nil {
 			t.Fatal(table, alarmID, err)
 		}
 		if got != wantTenant {
@@ -92,35 +86,35 @@ INSERT INTO alarm_ai_analysis(alarm_id,body) VALUES
 		}
 	}
 	var validated bool
-	if err = pool.QueryRow(ctx, `SELECT count(*) = 2 AND bool_and(convalidated) FROM pg_constraint WHERE conname IN ('alarm_ai_analysis_alarm_fk','alarm_analysis_job_alarm_fk') AND conrelid IN ('alarm_ai_analysis'::regclass,'alarm_analysis_job'::regclass)`).Scan(&validated); err != nil || !validated {
+	if err = db.WithContext(ctx).Raw(`SELECT count(*) = 2 AND bool_and(convalidated) FROM pg_constraint WHERE conname IN ('alarm_ai_analysis_alarm_fk','alarm_analysis_job_alarm_fk') AND conrelid IN ('alarm_ai_analysis'::regclass,'alarm_analysis_job'::regclass)`).Row().Scan(&validated); err != nil || !validated {
 		t.Fatalf("alarm foreign keys must be validated: %v %v", validated, err)
 	}
-	if _, err = pool.Exec(ctx, `INSERT INTO alarm_ai_analysis(tenant_id,alarm_id,body) VALUES('tenant_a','alarm_ambiguous','{}'),('tenant_b','alarm_ambiguous','{}')`); err != nil {
+	if err = db.WithContext(ctx).Exec(`INSERT INTO alarm_ai_analysis(tenant_id,alarm_id,body) VALUES('tenant_a','alarm_ambiguous','{}'),('tenant_b','alarm_ambiguous','{}')`).Error; err != nil {
 		t.Fatalf("composite tenant/alarm primary key was not installed: %v", err)
 	}
-	// New analyses must name an existing alarm and go away with it.
-	if _, err = pool.Exec(ctx, `INSERT INTO alarm_ai_analysis(tenant_id,alarm_id,body) VALUES('tenant_b','alarm_a','{}')`); err == nil {
+	// 新增分析必须引用已存在的告警，并随告警删除而级联清除。
+	if err = db.WithContext(ctx).Exec(`INSERT INTO alarm_ai_analysis(tenant_id,alarm_id,body) VALUES('tenant_b','alarm_a','{}')`).Error; err == nil {
 		t.Fatal("analysis of another tenant's alarm was accepted")
 	}
-	if _, err = pool.Exec(ctx, `DELETE FROM alarm_record WHERE tenant_id='tenant_b' AND id='alarm_ambiguous'`); err != nil {
+	if err = db.WithContext(ctx).Exec(`DELETE FROM alarm_record WHERE tenant_id='tenant_b' AND id='alarm_ambiguous'`).Error; err != nil {
 		t.Fatal(err)
 	}
 	var remaining int
-	if err = pool.QueryRow(ctx, `SELECT count(*) FROM alarm_ai_analysis WHERE tenant_id='tenant_b' AND alarm_id='alarm_ambiguous'`).Scan(&remaining); err != nil || remaining != 0 {
+	if err = db.WithContext(ctx).Raw(`SELECT count(*) FROM alarm_ai_analysis WHERE tenant_id='tenant_b' AND alarm_id='alarm_ambiguous'`).Row().Scan(&remaining); err != nil || remaining != 0 {
 		t.Fatalf("analysis outlived its alarm: %d %v", remaining, err)
 	}
 	var legacyScope string
-	if err = pool.QueryRow(ctx, `SELECT knowledge_scope FROM alarm_ai_analysis WHERE tenant_id='tenant_a' AND alarm_id='alarm_a'`).Scan(&legacyScope); err != nil {
+	if err = db.WithContext(ctx).Raw(`SELECT knowledge_scope FROM alarm_ai_analysis WHERE tenant_id='tenant_a' AND alarm_id='alarm_a'`).Row().Scan(&legacyScope); err != nil {
 		t.Fatal(err)
 	}
 	if legacyScope != "legacy-tenant-knowledge" {
 		t.Fatalf("pre-scope analysis must stay restricted as tenant knowledge, got scope %q", legacyScope)
 	}
-	// The knowledge-free variant of the same alarm is stored beside the restricted one.
-	if _, err = pool.Exec(ctx, `INSERT INTO alarm_ai_analysis(tenant_id,alarm_id,knowledge_scope,body) VALUES('tenant_a','alarm_a','','{}')`); err != nil {
+	// 同一告警的无知识库版本可与受限知识库版本并存存储。
+	if err = db.WithContext(ctx).Exec(`INSERT INTO alarm_ai_analysis(tenant_id,alarm_id,knowledge_scope,body) VALUES('tenant_a','alarm_a','','{}')`).Error; err != nil {
 		t.Fatalf("knowledge scope was not added to the analysis primary key: %v", err)
 	}
-	repo := &Repository{pool: pool}
+	repo := &Repository{db: db}
 	if err = repo.Migrate(ctx); err != nil {
 		t.Fatalf("analysis scope migration must be repeatable: %v", err)
 	}
@@ -152,45 +146,43 @@ func TestMigrateDeviceSystemTagsToFields(t *testing.T) {
 		t.Skip("IOT_TEST_POSTGRES_DSN is not configured")
 	}
 	ctx := context.Background()
-	admin, err := pgxpool.New(ctx, dsn)
+	admin, err := openGormDB(dsn, PoolOptions{MaxConns: 4})
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer admin.Close()
+	defer closeGormDB(admin)
 	schemaName := fmt.Sprintf("device_fields_test_%d", time.Now().UnixNano())
-	identifier := pgx.Identifier{schemaName}.Sanitize()
-	if _, err = admin.Exec(ctx, "CREATE SCHEMA "+identifier); err != nil {
+	identifier := quoteIdent(schemaName)
+	if err = admin.WithContext(ctx).Exec("CREATE SCHEMA " + identifier).Error; err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _, _ = admin.Exec(context.Background(), "DROP SCHEMA "+identifier+" CASCADE") }()
-	config, err := pgxpool.ParseConfig(dsn)
+	defer func() {
+		_ = admin.WithContext(context.Background()).Exec("DROP SCHEMA " + identifier + " CASCADE").Error
+	}()
+
+	db, err := openGormDB(dsnWithSearchPath(t, dsn, schemaName), PoolOptions{MaxConns: 8})
 	if err != nil {
 		t.Fatal(err)
 	}
-	config.ConnConfig.RuntimeParams["search_path"] = schemaName
-	pool, err := pgxpool.NewWithConfig(ctx, config)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer pool.Close()
-	r := &Repository{pool: pool}
+	defer closeGormDB(db)
+	r := &Repository{db: db}
 	if err = r.Migrate(ctx); err != nil {
 		t.Fatal(err)
 	}
 	legacy := `{"id":"child","tenantId":"t","productId":"p","name":"子设备","status":"ENABLED","deviceRole":"CHILD","gatewayId":"gw","tags":{"floor":"1","connector":"TCP_CHILD","connectorProfileId":"gw-tcp","childAddress":"3","childType":"smoke","onboardingRequestHash":"h"}}`
-	if _, err = pool.Exec(ctx, `INSERT INTO device_registry(tenant_id,id,product_id,status,access_key,secret_hash,body) VALUES('t','child','p','ENABLED','k','',$1)`, legacy); err != nil {
+	if err = db.WithContext(ctx).Exec(`INSERT INTO device_registry(tenant_id,id,product_id,status,access_key,secret_hash,body) VALUES('t','child','p','ENABLED','k','',$1)`, legacy).Error; err != nil {
 		t.Fatal(err)
 	}
-	if _, err = pool.Exec(ctx, `INSERT INTO iot_product(tenant_id,id,status,protocol_package_id,body) VALUES('t','gw','ENABLED','','{"id":"gw","tenantId":"t","category":"gateway"}')`); err != nil {
+	if err = db.WithContext(ctx).Exec(`INSERT INTO iot_product(tenant_id,id,status,protocol_package_id,body) VALUES('t','gw','ENABLED','','{"id":"gw","tenantId":"t","category":"gateway"}')`).Error; err != nil {
 		t.Fatal(err)
 	}
-	if _, err = pool.Exec(ctx, `INSERT INTO device_registry(tenant_id,id,product_id,status,access_key,secret_hash,body) VALUES('t','legacy-gw','gw','ENABLED','k2','','{"id":"legacy-gw","tenantId":"t","productId":"gw","status":"ENABLED"}')`); err != nil {
+	if err = db.WithContext(ctx).Exec(`INSERT INTO device_registry(tenant_id,id,product_id,status,access_key,secret_hash,body) VALUES('t','legacy-gw','gw','ENABLED','k2','','{"id":"legacy-gw","tenantId":"t","productId":"gw","status":"ENABLED"}')`).Error; err != nil {
 		t.Fatal(err)
 	}
-	if _, err = pool.Exec(ctx, `INSERT INTO protocol_release(tenant_id,protocol_id,version,status,parser_type,body) VALUES('t','meter','1','PUBLISHED','modbus_tcp_parser_v2','{"protocolId":"meter","version":"1","status":"PUBLISHED"}')`); err != nil {
+	if err = db.WithContext(ctx).Exec(`INSERT INTO protocol_release(tenant_id,protocol_id,version,status,parser_type,body) VALUES('t','meter','1','PUBLISHED','modbus_tcp_parser_v2','{"protocolId":"meter","version":"1","status":"PUBLISHED"}')`).Error; err != nil {
 		t.Fatal(err)
 	}
-	if _, err = pool.Exec(ctx, `INSERT INTO iot_product(tenant_id,id,status,protocol_package_id,body) VALUES('t','meter-product','ENABLED','meter@1','{"id":"meter-product","tenantId":"t","protocolPackageId":"meter@1"}')`); err != nil {
+	if err = db.WithContext(ctx).Exec(`INSERT INTO iot_product(tenant_id,id,status,protocol_package_id,body) VALUES('t','meter-product','ENABLED','meter@1','{"id":"meter-product","tenantId":"t","protocolPackageId":"meter@1"}')`).Error; err != nil {
 		t.Fatal(err)
 	}
 	for i := 0; i < 2; i++ {
@@ -198,9 +190,13 @@ func TestMigrateDeviceSystemTagsToFields(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	var tags map[string]string
+	var tagsRaw []byte
 	var connector string
-	if err = pool.QueryRow(ctx, `SELECT body->>'connector', body->'tags' FROM device_registry WHERE id='child'`).Scan(&connector, &tags); err != nil {
+	if err = db.WithContext(ctx).Raw(`SELECT body->>'connector', body->'tags' FROM device_registry WHERE id='child'`).Row().Scan(&connector, &tagsRaw); err != nil {
+		t.Fatal(err)
+	}
+	var tags map[string]string
+	if err = json.Unmarshal(tagsRaw, &tags); err != nil {
 		t.Fatal(err)
 	}
 	if connector != "TCP_CHILD" || len(tags) != 1 || tags["floor"] != "1" {

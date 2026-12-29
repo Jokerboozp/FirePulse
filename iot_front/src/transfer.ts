@@ -5,9 +5,8 @@ import { errorMessage } from './presentation.js'
 export type ProgressHandler = (loaded: number, total: number) => void
 
 /**
- * Downloads a file with the session credentials, reporting received bytes as
- * onProgress(loaded, total); total comes from Content-Length and is 0 when the
- * server does not send it. The file is handed to the browser once complete.
+ * 携带当前会话凭据下载文件，并通过 onProgress(loaded, total) 上报已接收字节数；
+ * total 取自 Content-Length，服务端未返回时为 0。下载完成后交由浏览器保存。
  */
 export async function downloadWithProgress(
   path: string,
@@ -45,8 +44,8 @@ export async function downloadWithProgress(
 }
 
 /**
- * Uploads a form with XMLHttpRequest, which reports the bytes actually sent;
- * credentials and errors match api(). The signal aborts the upload.
+ * 使用 XMLHttpRequest 上传表单，上报实际已发送字节数；
+ * 凭据与错误处理与 api() 一致，传入 signal 可中止上传。
  */
 export function uploadWithProgress<T = any>(
   path: string,
@@ -90,7 +89,7 @@ export function uploadWithProgress<T = any>(
   })
 }
 
-/** "45%" while a transfer with a known size runs, "1.2 MB" when the size is unknown. */
+/** 已知总大小时显示如 "45%"，未知总大小时显示已传输量（如 "1.2 MB"）。 */
 export function transferText(loaded: number, total: number): string {
   if (total > 0) return `${Math.min(100, Math.floor((loaded / total) * 100))}%`
   return loaded >= 1 << 20 ? `${(loaded / (1 << 20)).toFixed(1)} MB` : `${Math.max(1, Math.round(loaded / 1024))} KB`

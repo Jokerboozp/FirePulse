@@ -16,8 +16,7 @@ import (
 	"iot-platform/internal/model"
 )
 
-// inspectionReports limits concurrent inspection report requests and caches
-// rendered PDF reports.
+// inspectionReports 限制巡检报告请求的并发数，并缓存已渲染的 PDF 报告。
 type inspectionReports struct {
 	pdfs     *inspectionPDFCache
 	requests chan struct{}
@@ -57,7 +56,7 @@ func (s *Server) healthInspection(w http.ResponseWriter, r *http.Request) {
 	write(w, http.StatusOK, job.Report)
 }
 
-// A PDF download never starts a new inspection or loads all device rows.
+// 下载 PDF 不会触发新一轮巡检，也不会加载全部设备行。
 func (s *Server) healthInspectionPDF(w http.ResponseWriter, r *http.Request) {
 	extendWriteDeadline(w, r, s.ai.BusinessRunBudget()+30*time.Second)
 	select {

@@ -6,26 +6,23 @@ import (
 	"iot-platform/internal/model"
 )
 
-// DeviceFilter narrows the managed device list on the server side. Empty fields
-// do not restrict the result.
+// DeviceFilter 在服务端筛选托管设备列表，空字段不施加过滤约束。
 type DeviceFilter struct {
 	TenantID string
-	// Role matches the stored DIRECT, GATEWAY or CHILD role; an empty role is DIRECT.
+	// Role 匹配存储的 DIRECT、GATEWAY 或 CHILD 角色；空角色视为 DIRECT。
 	Role string
-	// RestrictProducts limits the result to ProductIDs; an empty list then matches nothing.
+	// RestrictProducts 将结果限定在 ProductIDs 范围内；此时空列表不匹配任何设备。
 	RestrictProducts bool
 	ProductIDs       []string
-	// RestrictDevices limits the result to DeviceIDs (a user's device grant);
-	// an empty list then matches nothing.
+	// RestrictDevices 将结果限定在 DeviceIDs（用户设备授权范围）内；此时空列表不匹配任何设备。
 	RestrictDevices bool
 	DeviceIDs       []string
-	// Query matches the device ID or name, case-insensitively.
+	// Query 按设备 ID 或名称做大小写不敏感匹配。
 	Query string
-	// Status matches the enable status; Runtime matches the business status and
-	// treats a device without state as NEVER_SEEN.
+	// Status 匹配设备启用状态；Runtime 匹配业务运行状态，无状态记录的设备视为 NEVER_SEEN。
 	Status  string
 	Runtime string
-	// Tag matches either "key=value" or a tag key/value equal to Tag.
+	// Tag 支持按 "key=value" 精确匹配，或匹配任意等于 Tag 的标签键或标签值。
 	Tag string
 }
 
@@ -36,7 +33,7 @@ func (f DeviceFilter) EffectiveRole(d model.ManagedDevice) string {
 	return d.DeviceRole
 }
 
-// Matches applies the same rules as the SQL implementation.
+// Matches 按与 SQL 查询一致的规则在内存中匹配设备。
 func (f DeviceFilter) Matches(d model.ManagedDevice, state *model.DeviceState) bool {
 	if f.TenantID != "" && d.TenantID != f.TenantID {
 		return false

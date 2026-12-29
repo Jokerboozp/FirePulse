@@ -36,7 +36,7 @@ function removeKeys(storage, keys) {
     try {
       storage.removeItem(key)
     } catch {
-      /* ignore storage cleanup failures */
+      /* 忽略存储清理失败 */
     }
   }
 }
@@ -78,7 +78,7 @@ export function saveAIHistory(storage, session, state, workflowId = '') {
     storage.setItem(key, encoded)
     return 'saved'
   } catch {
-    // Usually the storage quota: keep the latest exchange rather than nothing.
+    // 通常是超出浏览器存储配额：尽量保留最近一轮对话，而非全部丢弃。
     try {
       storage.setItem(key, JSON.stringify({ ...payload, messages: payload.messages.slice(-10), runs: [] }))
       return 'reduced'
@@ -111,7 +111,7 @@ export function loadAIHistory(storage, session, now = Date.now(), workflowId = '
     try {
       storage.removeItem(key)
     } catch {
-      /* ignore storage cleanup failures */
+      /* 忽略存储清理失败 */
     }
     return null
   }

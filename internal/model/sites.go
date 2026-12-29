@@ -2,14 +2,11 @@ package model
 
 import "slices"
 
-// Sites describe where devices are installed: a fire safety unit (the
-// managed organisation or premises), its buildings, their floors with an
-// optional floor plan image, and points that place a device or one of its
-// components on a floor. A device's unit is taken from its device-level
-// point (ComponentID empty); unit grants in user and role device scopes use
-// that relation.
+// 场所（Sites）描述设备的安装位置：消防重点单位（被管理机构或场所）、建筑、楼层（可附平面图），
+// 以及将设备或其部件标注到楼层的点位。设备的归属单位取自其设备级点位（ComponentID 为空），
+// 用户与角色设备范围中的按单位授权即基于该关联。
 
-// SiteRecord carries identity and optimistic concurrency for site records.
+// SiteRecord 承载场所记录的标识与乐观并发控制字段。
 type SiteRecord struct {
 	ID        string `json:"id"`
 	Version   int64  `json:"version"`
@@ -38,8 +35,7 @@ type SiteBuilding struct {
 	Notes       string `json:"notes,omitempty"`
 }
 
-// FloorPlan is the floor plan image kept in object storage under a key
-// derived from the tenant, floor and SHA256.
+// FloorPlan 表示楼层平面图，以租户、楼层及 SHA256 派生的对象键存于对象存储中。
 type FloorPlan struct {
 	ContentType string `json:"contentType"`
 	SHA256      string `json:"sha256"`
@@ -53,14 +49,13 @@ type SiteFloor struct {
 	SiteRecord
 	BuildingID string `json:"buildingId"`
 	Name       string `json:"name"`
-	// Level orders floors; negative values are basements.
+	// Level 用于楼层排序，负数表示地下室。
 	Level int        `json:"level"`
 	Plan  *FloorPlan `json:"plan,omitempty"`
 }
 
-// SitePoint places a device, or one component of it, in a unit and
-// optionally on a floor plan. X and Y are fractions of the plan's width and
-// height, so a replaced image of the same layout keeps the markers.
+// SitePoint 将设备或其单个部件标注到单位及可选的楼层平面图上。
+// X 和 Y 为相对平面图宽高的比例坐标，替换同布局底图后标注点位仍可保持对齐。
 type SitePoint struct {
 	SiteRecord
 	UnitID      string   `json:"unitId"`
@@ -73,8 +68,7 @@ type SitePoint struct {
 	Y           *float64 `json:"y,omitempty"`
 }
 
-// SiteState is one tenant's sites, saved with optimistic concurrency like
-// the fire safety state.
+// SiteState 表示单个租户的全部场所数据，采用乐观并发控制持久化。
 type SiteState struct {
 	Revision  int64          `json:"revision"`
 	Units     []SiteUnit     `json:"units"`
@@ -83,8 +77,7 @@ type SiteState struct {
 	Points    []SitePoint    `json:"points"`
 }
 
-// Clone copies the record lists so a change can be applied without touching
-// a shared snapshot; records are replaced, never modified in place.
+// Clone 复制各记录切片，使修改不会影响共享快照；记录仅整条替换，不原地修改。
 func (s SiteState) Clone() SiteState {
 	s.Units = slices.Clone(s.Units)
 	s.Buildings = slices.Clone(s.Buildings)
@@ -93,14 +86,13 @@ func (s SiteState) Clone() SiteState {
 	return s
 }
 
-// SiteChange is one record to write or delete; Value is nil for a delete.
+// SiteChange 表示一条待写入或删除的场所记录变更；Value 为 nil 表示删除。
 type SiteChange struct {
 	Kind, ID string
 	Value    any
 }
 
-// SiteChanges lists the records that differ between base and next. Records
-// are compared by value, so a record copied unchanged from base is skipped.
+// SiteChanges 计算 base 与 next 之间的差异记录；按值比较，未变更的记录自动跳过。
 func SiteChanges(base, next SiteState) []SiteChange {
 	var out []SiteChange
 	out = diffSites(out, "unit", base.Units, next.Units, func(v SiteUnit) string { return v.ID })
@@ -128,8 +120,7 @@ func diffSites[T comparable](out []SiteChange, kind string, base, next []T, id f
 	return out
 }
 
-// AlarmLocation is the site position copied into an alarm when it is
-// raised, so later changes to sites do not rewrite alarm history.
+// AlarmLocation 是告警触发时复制到告警中的场所位置快照，避免后续场所调整改写历史告警位置。
 type AlarmLocation struct {
 	UnitID       string   `json:"unitId"`
 	UnitName     string   `json:"unitName"`
@@ -141,7 +132,6 @@ type AlarmLocation struct {
 	PointName    string   `json:"pointName,omitempty"`
 	X            *float64 `json:"x,omitempty"`
 	Y            *float64 `json:"y,omitempty"`
-	// Current marks a position looked up when reading an alarm that was
-	// raised before its device was placed.
+	// Current 标记该位置是在读取时按当前点位补查所得（告警触发时设备尚未标注点位）。
 	Current bool `json:"current,omitempty"`
 }

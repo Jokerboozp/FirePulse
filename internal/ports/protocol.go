@@ -6,8 +6,7 @@ import (
 	"iot-platform/internal/model"
 )
 
-// ProtocolStore keeps protocol packages, definitions, releases,
-// template bindings and access profiles.
+// ProtocolStore 管理协议包、协议定义、发布版本、模板协议绑定及设备接入配置。
 type ProtocolStore interface {
 	SaveProtocolPackage(context.Context, model.ProtocolPackage) error
 	GetProtocolPackage(context.Context, string, string) (model.ProtocolPackage, error)

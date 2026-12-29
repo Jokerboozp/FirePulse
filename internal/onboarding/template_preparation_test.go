@@ -97,7 +97,7 @@ func TestTemplateFingerprintPinsStandardPlanPublicAddress(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			// Changing the unused endpoint does not change the selected channel's fingerprint.
+			// 修改未选用的接入端点不会改变当前所选通道的模板指纹。
 			if plan.Connector == "MQTT" {
 				s.PublicHTTP = "https://unused-changed.example.test"
 			} else {
@@ -223,7 +223,7 @@ func TestVerifyParentEvidencePropagatesBindingError(t *testing.T) {
 	if err := repo.SaveManagedDevice(ctx, model.ManagedDevice{TenantID: "t", ID: "gw", ProductID: "gw-prod", Name: "主机1", Status: "ENABLED", DeviceRole: "GATEWAY", Connector: "HTTP", AccessKey: "gw-key", CreatedAt: oldAt - 10_000, UpdatedAt: oldAt - 10_000}); err != nil {
 		t.Fatal(err)
 	}
-	// Archive an old parent frame from before the binding update.
+	// 归档一条早于协议绑定更新时间的旧主设备报文。
 	raws["gw-old"] = model.RawMessage{TenantID: "t", ProductID: "gw-prod", DeviceID: "gw", MessageID: "gw-old", Source: "standard-http", ProtocolID: parser.StandardProtocolID, ProtocolVersion: "1.0.0"}
 	if _, err := repo.SaveRawIndex(ctx, model.RawArchiveIndex{TenantID: "t", ProductID: "gw-prod", DeviceID: "gw", MessageID: "gw-old", ReceivedAt: oldAt}); err != nil {
 		t.Fatal(err)
@@ -231,13 +231,13 @@ func TestVerifyParentEvidencePropagatesBindingError(t *testing.T) {
 	if err := repo.SaveStandardMessage(ctx, model.StandardMessage{TenantID: "t", ProductID: "gw-prod", DeviceID: "gw", MessageID: "std-gw-old", RawMessageID: "gw-old", MessageType: model.PropertyReport, Timestamp: oldAt}); err != nil {
 		t.Fatal(err)
 	}
-	// Without the error, binding.UpdatedAt excludes gw-old.
+	// 无错误时，binding.UpdatedAt 会排除旧报文 gw-old。
 	ok, err := s.verifyParentEvidence(ctx, "t", "gw", oldAt-5000)
 	if err != nil || ok {
 		t.Fatalf("expected old frame excluded by binding.UpdatedAt, got ok=%v err=%v", ok, err)
 	}
-	// Simulate a transient error on the second binding lookup inside verifyParentEvidence
-	// (after productSnapshot/Plan succeeded). It must return the error rather than accept gw-old.
+	// 在 verifyParentEvidence 内部（productSnapshot/Plan 之后）模拟绑定查询临时错误，
+	// 必须返回错误而不能放行 gw-old。
 	dbErr := errors.New("transient db error")
 	s.Repo = &failNthBindingRepo{Store: repo, productID: "gw-prod", failOn: 1, err: dbErr}
 	if ok, err := s.verifyParentEvidence(ctx, "t", "gw", oldAt-5000); ok || !errors.Is(err, dbErr) {

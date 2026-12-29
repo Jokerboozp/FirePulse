@@ -81,7 +81,7 @@ func newClient(broker, clientID string, credentials mqtt.CredentialsProvider, in
 	return adapter, nil
 }
 
-// ClientID is the broker session identity, used to read its broker-side counters.
+// ClientID 返回 Broker 会话标识，用于查询该会话在 Broker 侧的计数指标。
 func (c *Client) ClientID() string { return c.clientID }
 
 func (c *Client) Publish(ctx context.Context, topic string, payload []byte, qos byte, retained bool) error {
@@ -127,9 +127,8 @@ func (c *Client) SubscribeRaw(handler func(context.Context, model.RawMessage) er
 	})
 }
 
-// decodeRawMQTTPayload accepts either a model.RawMessage JSON envelope (with a
-// top-level "payload" field) or a raw business payload (JSON or text/bytes)
-// published directly by devices using custom Go MQTT protocol packages.
+// decodeRawMQTTPayload 同时支持 model.RawMessage JSON 信封（含顶层 "payload" 字段），
+// 以及使用自定义 Go MQTT 协议包的设备直接发布的原始业务载荷（JSON 或文本/字节）。
 func decodeRawMQTTPayload(payload []byte) (model.RawMessage, error) {
 	trimmed := bytes.TrimSpace(payload)
 	if len(trimmed) == 0 {
@@ -217,8 +216,8 @@ func (c *Client) Close() error {
 	return nil
 }
 
-// Legacy embedded constructor only. Production uses the durable inbox and its
-// fixed workers; neither path starts an application goroutine per message.
+// 仅用于旧版内嵌构造函数。生产环境使用持久化收件箱及其固定 Worker，
+// 两条路径均不会为每条消息单独启动应用 goroutine。
 func (c *Client) startDispatch() {
 	c.jobs = make(chan func(), 128)
 	c.stop = make(chan struct{})

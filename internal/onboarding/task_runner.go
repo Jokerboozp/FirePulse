@@ -13,8 +13,8 @@ import (
 	"iot-platform/internal/model"
 )
 
-// Run resumes durable tasks after restart. At most two batches run in this
-// process; each batch executes one row at a time and holds a renewable lease.
+// Run 在进程重启后恢复持久化批量任务。本进程最多并发执行两个批次，
+// 每个批次逐行处理并持有可续期租约。
 func (s *TaskService) Run(ctx context.Context) {
 	owner := "onboarding-" + idgen.NewString()
 	tick := time.NewTicker(2 * time.Second)
@@ -129,8 +129,8 @@ func (s *TaskService) RunBatch(ctx context.Context, tenant, id, worker string) e
 	b.RetryIndices = nil
 	b.Error = ""
 	b.Succeeded, b.Failed, b.Pending = 0, 0, 0
-	// Recount once on every resume: a process may have committed a row but not
-	// its summary. Row records are the durable source of aggregate counts.
+	// 每次恢复时重新汇总一次：进程可能已提交单行结果但尚未更新批次汇总，
+	// 行记录是汇总计数的持久化真相源。
 	for i := 0; i < b.Total; i++ {
 		if i%25 == 0 {
 			lease, ok, err = s.Service.Repo.AcquireExecutionLease(ctx, tenant, "onboarding/"+id, worker, "", 30*time.Second)
@@ -142,9 +142,8 @@ func (s *TaskService) RunBatch(ctx context.Context, tenant, id, worker string) e
 		if e != nil {
 			return e
 		}
-		// Enrollment and the row result have separate commits. Recover only an
-		// already persisted matching device before checking template readiness;
-		// a later template upgrade must not hide a completed registration.
+		// 设备登记与行结果分两次提交。在检查模板就绪前先恢复已落库的匹配设备，
+		// 避免后续模板升级掩盖已完成的登记。
 		r, e = s.recoverCommittedBatchRow(ctx, v, b, i, r)
 		if e != nil {
 			return e
@@ -274,9 +273,8 @@ func (s *TaskService) RunBatch(ctx context.Context, tenant, id, worker string) e
 	return err
 }
 
-// recoverCommittedBatchRow cannot register or modify a device. The original
-// request digest must match the existing device before the unfinished row can
-// become registered; its lost one-time secret is never regenerated.
+// recoverCommittedBatchRow 不会新建或修改设备。只有原始请求摘要与已存设备一致时，
+// 未完成行才会恢复为已登记；丢失的一次性密钥绝不重新生成。
 func (s *TaskService) recoverCommittedBatchRow(ctx context.Context, task model.OnboardingRecord, batch batchBody, index int, record model.OnboardingRecord) (model.OnboardingRecord, error) {
 	if record.Status != "RUNNING" {
 		return record, nil
@@ -333,8 +331,8 @@ func (s *TaskService) scheduleCredentialExpiry(ctx context.Context, row model.On
 	return err
 }
 
-// ExpireCredentialDeliveries erases ciphertext after its delivery window even
-// when the browser never returns. The queue contains only row IDs and deadlines.
+// ExpireCredentialDeliveries 即使浏览器再未返回，也会在交付窗口过期后擦除密文；
+// 队列中仅保存行 ID 与过期时间。
 func (s *TaskService) ExpireCredentialDeliveries(ctx context.Context) error {
 	jobs, err := s.Service.Repo.ListPendingOnboardingRecords(ctx, deliveryExpiryKind, 100)
 	if err != nil {

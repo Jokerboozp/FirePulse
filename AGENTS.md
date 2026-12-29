@@ -49,10 +49,10 @@
 
 | 层级 | 路径 | 职责与边界 |
 |---|---|---|
-| **精简内核（Core Kernel）** | `cmd/iot-platform/`、`internal/platformapp/`、`internal/plugin/`、`internal/httpapi/`、`internal/auth/`、`internal/devicescope/`、`internal/core/`、`internal/sites/`、`internal/notify/`、`internal/model/`、`internal/ports/`、`internal/config/`、`internal/netguard/`、`internal/ratelimit/` | 进程装配、插件注册与能力裁剪、租户与设备范围权限、单位建筑楼层点位、设备/告警状态机、业务通知与安全边界 |
+| **精简内核（Core Kernel）** | `cmd/iot-platform/`、`internal/platformapp/`、`internal/plugin/`、`internal/httpapi/`、`internal/auth/`、`internal/devicescope/`、`internal/core/`、`internal/sites/`、`internal/notify/`、`internal/model/`、`internal/ports/`、`internal/config/`、`internal/netguard/`、`internal/ratelimit/` | 进程装配、基于 Gin 的 HTTP 路由与中间件、插件注册与能力裁剪、租户与设备范围权限、单位建筑楼层点位、设备/告警状态机、业务通知与安全边界 |
 | **云端 AI 与知识库** | `internal/aiworkflow/`、`internal/adapters/ai/eino/`、`internal/aitools/`、`internal/aiprompt/`、`internal/aioutput/`、`internal/mcpserver/`、`internal/adapters/knowledge/`、`internal/adapters/embedding/` | 可插拔告警归因（`DiagnosisProvider`）、两段式智能巡检（`InspectionChecker`）、知识库 RAG 与只读受控 AI 工具 |
 | **协议包 SDK 与运行态** | `pkg/protocolsdk/`、`cmd/proto-pack/`、`internal/parser/`、`internal/protocolworker/`、`internal/protocolruntime/`、`internal/protocolrunner/`、`internal/onboarding/`、`internal/connector/` | 类 JetLinks Go 协议包 SDK、本地打包、内置标准协议包、常驻 Worker 池、TCP/UDP 监听与可选隔离运行器 |
-| **存储与传输适配** | `internal/adapters/postgres/`、`internal/adapters/local/`、`internal/adapters/memory/`、`internal/adapters/mqtt/`、`internal/durablequeue/`、`internal/retention/` | 默认 PostgreSQL(pgvector + pg_bigm + PG Bus) + 本地文件卷；可选 MQTT(EMQX) 接入 |
+| **存储与传输适配** | `internal/adapters/postgres/`、`internal/adapters/local/`、`internal/adapters/memory/`、`internal/adapters/mqtt/`、`internal/durablequeue/`、`internal/retention/` | 默认基于 GORM（`AutoMigrate` + 编号 SQL 迁移）的 PostgreSQL（`pgvector` + `pg_bigm` + PG Bus）+ 本地文件卷；可选 MQTT（EMQX）接入 |
 | **前端与部署** | `iot_front/`、`scripts/`、`compose*.yaml`、`deploy/` | Vue 3 + Vite + TypeScript（Reka UI / 自研轻量 `src/ui` / Tailwind / Lucide），按 `/api/v1/capabilities` 动态裁剪导航，保留原始报文与模拟测试独立菜单 |
 
 修改业务时沿“页面 / API → 业务逻辑 → 依赖接口 → 存储或外部适配器”追踪完整链路。多个页面出现同类症状，优先查共享 API、公共状态和仓储实现。
@@ -72,7 +72,7 @@
 ## 5. 后端、接口与数据约束
 
 - 沿用已有分层、命名、错误响应和 API 契约；优先复用公共能力，不在页面或 HTTP handler 中复制已有业务逻辑。
-- 涉及字段、状态、分页或筛选时，同时检查后端模型、持久化、查询、API 和前端调用。已有字段名优先保留；确需数据库变更时提供与实际存储匹配的可执行迁移及必要说明，**不删改既有已编号的 SQL 迁移文件**。
+- 涉及字段、状态、分页或筛选时，同时检查后端模型、持久化、查询、API 和前端调用。已有字段名优先保留；确需数据库变更时同步维护 `internal/adapters/postgres/models.go` 与匹配的编号 SQL 迁移及必要说明，**不删改既有已编号的 SQL 迁移文件**。
 - **租户与设备范围底线**：所有读取、写入、下载、回放、AI 研判与巡检均必须保留租户隔离及权限检查，不能只依赖前端隐藏按钮；不直接信任请求体中的租户或跨资源 ID。普通用户受用户级 `devicescope` 约束（`internal/devicescope/`，按请求上下文传递，严禁写入全局状态），主子设备分别授权，未设置范围默认无设备，按单位授权在请求时动态展开。
 - **原始报文与标准消息边界**：保持 `RawMessage → 原始归档/索引 → PG Bus 队列 → Parser(协议包) → StandardMessage → 存储/规则/告警` 职责划分；原文详情与回放使用 `rawMessageId`，不与标准消息 ID 混用；解析失败保留原文，不伪造标准消息。
 - **告警状态机边界**：设备主动上报 `ALARM_REPORT` 即使无匹配规则也保留设备来源告警；确认、恢复和关闭须正确重算设备状态及剩余活动告警，并支持沉淀结构化真实根因供后续 AI 归因复用。设备关系使用主子设备关联，不引入独立孪生拓扑或设备影子。

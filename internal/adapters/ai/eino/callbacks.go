@@ -19,8 +19,8 @@ import (
 	"iot-platform/internal/ports"
 )
 
-// One observer owns the entire tree. Never attach a second usage callback
-// to Runner: ADK can copy the same stream to its event and history readers.
+// 整棵执行树共用同一个 observer。切勿再向 Runner 挂载第二个用量回调：
+// ADK 可能会把同一条流复制到其事件与历史读取端。
 type runObserver struct {
 	runID, workflowID string
 	emit              func(ports.AIWorkflowEvent) error
@@ -136,9 +136,8 @@ func (o *runObserver) record(msg *schema.Message) {
 	o.usage.Add(usageFromMeta(msg))
 }
 
-// recordStreamUsage applies monotonic per-call usage updates so providers that
-// emit prompt usage early and completion usage on the final chunk never lose
-// output tokens or double-count identical chunks.
+// recordStreamUsage 按单调递增方式累计单次调用的 Token 用量，确保在早段分片
+// 返回输入用量、末尾分片返回输出用量的提供方下既不漏计也不重复累计。
 func (o *runObserver) recordStreamUsage(prev *model.AIUsage, cur model.AIUsage, counted *bool) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
@@ -217,8 +216,7 @@ func (t observedTool) InvokableRun(ctx context.Context, args string, opts ...too
 	result, err := t.InvokableTool.InvokableRun(ctx, args, opts...)
 	success := err == nil
 	var expertPublicErr string
-	// Optional experts may fail without turning a read-only investigation into
-	// a failed root run. Preserve the failed tool event and never send raw errors.
+	// 可选专家失败不应导致只读排查的根运行整体失败；保留失败工具事件且不向外暴露原始错误。
 	if t.expert && err != nil {
 		logReason, publicErr, modelHint := expertFailureInfo(err)
 		expertPublicErr = publicErr

@@ -1,5 +1,4 @@
-// Package sites manages where devices are installed: units, buildings,
-// floors with floor plans, and points that place devices or components.
+// Package sites 管理设备安装位置层级：单位、建筑、含平面图的楼层，以及设备与部件点位。
 package sites
 
 import (
@@ -33,7 +32,7 @@ func conflict(message string) error {
 	return fmt.Errorf("%w: %s", ErrConflict, message)
 }
 
-// Service validates every change against the tenant's whole site state.
+// Service 基于租户完整的单位建筑状态快照校验并应用每次变更。
 type Service struct {
 	store  ports.SiteStore
 	now    func() time.Time
@@ -42,8 +41,7 @@ type Service struct {
 	points map[string]pointIndex
 }
 
-// pointIndex lists the points of each device in a snapshot, so locating an
-// alarm does not scan every point of the tenant.
+// pointIndex 按设备索引快照中的点位下标，避免告警定位时扫描租户全量点位。
 type pointIndex struct {
 	revision int64
 	byDevice map[string][]int
@@ -53,8 +51,7 @@ func New(store ports.SiteStore) *Service {
 	return &Service{store: store, now: time.Now, cache: map[string]model.SiteState{}, points: map[string]pointIndex{}}
 }
 
-// Snapshot returns the tenant's sites for reading; callers must not modify
-// it. It is reused while the stored revision is unchanged.
+// Snapshot 返回租户的只读单位建筑状态快照（调用方不得修改）；版本号未变时直接复用缓存。
 func (s *Service) Snapshot(ctx context.Context, tenant string) (model.SiteState, error) {
 	revision, err := s.store.SiteRevision(ctx, tenant)
 	if err != nil {
@@ -74,17 +71,16 @@ func (s *Service) Snapshot(ctx context.Context, tenant string) (model.SiteState,
 	return state, nil
 }
 
-// maxCachedTenants bounds the snapshot cache.
+// maxCachedTenants 限制快照缓存容纳的租户数量上限。
 const maxCachedTenants = 4096
 
-// remember caches a snapshot unless a newer one is already cached.
+// remember 缓存租户快照（若已有更新版本则不覆盖）。
 func (s *Service) remember(tenant string, state model.SiteState) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	previous, exists := s.cache[tenant]
 	if !exists && state.Revision == 0 {
-		// A tenant without stored sites has nothing worth keeping; tenant
-		// names from unauthenticated requests must not fill the cache.
+		// 尚未保存任何数据的租户无需缓存，避免未认证请求中的随机租户名占满缓存。
 		return
 	}
 	if !exists && len(s.cache) >= maxCachedTenants {
@@ -99,19 +95,18 @@ func (s *Service) remember(tenant string, state model.SiteState) {
 	}
 }
 
-// Revision returns the tenant's site revision.
+// Revision 返回租户当前单位建筑数据的版本号。
 func (s *Service) Revision(ctx context.Context, tenant string) (int64, error) {
 	return s.store.SiteRevision(ctx, tenant)
 }
 
-// apply reloads and repeats the change after a competing commit.
+// apply 在发生并发提交冲突时重新加载快照并重试变更。
 func (s *Service) apply(ctx context.Context, tenant string, change func(*model.SiteState, int64) (any, error)) (any, error) {
 	if strings.TrimSpace(tenant) == "" {
 		return nil, invalid("租户不能为空")
 	}
 	for attempt := 0; attempt < 8; attempt++ {
-		// The change works on a copy of the cached snapshot, and the store
-		// writes only the records that differ from it.
+		// 变更在缓存快照的副本上执行，仓储层仅写入与基线快照存在差异的记录。
 		base, err := s.Snapshot(ctx, tenant)
 		if err != nil {
 			return nil, err
@@ -154,8 +149,7 @@ func texts(checks ...func() error) error {
 	return nil
 }
 
-// stamp prepares the record for saving: a new identity, or the next version
-// of old when the caller edited the version it read.
+// stamp 为待保存记录填充元信息：新建时生成 ID 与初始版本，编辑时校验并递增版本号。
 func stamp(in *model.SiteRecord, old *model.SiteRecord, actor string, now int64) error {
 	if old == nil {
 		*in = model.SiteRecord{ID: idgen.NewString(), Version: 1, CreatedAt: now, UpdatedAt: now, UpdatedBy: actor}
@@ -222,7 +216,7 @@ func findVersioned[T any](items []T, id string, version int64, label string, rec
 	return index, nil
 }
 
-// SaveUnit creates a unit when in.ID is empty, otherwise edits it.
+// SaveUnit 在 in.ID 为空时新建单位，否则更新已有单位。
 func (s *Service) SaveUnit(ctx context.Context, tenant, actor string, in model.SiteUnit) (model.SiteUnit, error) {
 	if err := texts(func() error { return text(&in.Name, "单位名称", true, 100) }, func() error { return text(&in.Code, "单位编码", false, 64) },
 		func() error { return text(&in.Address, "地址", false, 200) }, func() error { return text(&in.Contact, "联系人", false, 50) },
@@ -258,7 +252,7 @@ func requireVersion(record model.SiteRecord, version int64) error {
 	return nil
 }
 
-// DeleteUnit removes a unit that has no buildings or points.
+// DeleteUnit 删除名下无建筑且无设备点位的单位。
 func (s *Service) DeleteUnit(ctx context.Context, tenant, id string, version int64) error {
 	_, err := s.apply(ctx, tenant, func(state *model.SiteState, _ int64) (any, error) {
 		index, err := findVersioned(state.Units, id, version, "单位", unitRecord)
@@ -346,7 +340,7 @@ func (s *Service) DeleteBuilding(ctx context.Context, tenant, id string, version
 	return err
 }
 
-// SaveFloor edits the floor's name and level; the plan is set separately.
+// SaveFloor 编辑楼层名称与序号；平面图通过独立接口设置。
 func (s *Service) SaveFloor(ctx context.Context, tenant, actor string, in model.SiteFloor) (model.SiteFloor, error) {
 	if err := text(&in.Name, "楼层名称", true, 50); err != nil {
 		return in, err
@@ -387,8 +381,7 @@ func (s *Service) SaveFloor(ctx context.Context, tenant, actor string, in model.
 	return result.(model.SiteFloor), nil
 }
 
-// SetFloorPlan records an uploaded plan and returns the floor and the plan
-// it replaced, if any.
+// SetFloorPlan 记录上传的楼层平面图，并返回更新后的楼层及被替换的旧平面图（如有）。
 func (s *Service) SetFloorPlan(ctx context.Context, tenant, actor, id string, version int64, plan model.FloorPlan) (model.SiteFloor, *model.FloorPlan, error) {
 	var previous *model.FloorPlan
 	result, err := s.apply(ctx, tenant, func(state *model.SiteState, now int64) (any, error) {
@@ -411,8 +404,7 @@ func (s *Service) SetFloorPlan(ctx context.Context, tenant, actor, id string, ve
 	return result.(model.SiteFloor), previous, nil
 }
 
-// DeleteFloor removes a floor without points and returns its plan so the
-// caller can remove the image.
+// DeleteFloor 删除无设备点位的楼层，并返回其原有平面图以便调用方清理图片文件。
 func (s *Service) DeleteFloor(ctx context.Context, tenant, id string, version int64) (*model.FloorPlan, error) {
 	var plan *model.FloorPlan
 	_, err := s.apply(ctx, tenant, func(state *model.SiteState, _ int64) (any, error) {
@@ -436,8 +428,7 @@ func validFraction(v *float64) bool {
 	return v != nil && !math.IsNaN(*v) && *v >= 0 && *v <= 1
 }
 
-// placePoint fills the unit and building from the floor or building and
-// checks the coordinates.
+// placePoint 根据楼层或建筑补齐所属建筑与单位，并校验平面图坐标。
 func placePoint(state *model.SiteState, v *model.SitePoint) error {
 	if v.FloorID != "" {
 		index := find(state.Floors, v.FloorID, floorRecord)
@@ -522,9 +513,8 @@ func (s *Service) DeletePoint(ctx context.Context, tenant, id string, version in
 	return removed, err
 }
 
-// DeviceUnits maps each placed device to its unit; a device-level point takes
-// precedence over component points, while devices placed only through
-// component points (such as FACP controllers) inherit their unit.
+// DeviceUnits 返回已布点设备到所属单位的映射；设备级点位优先于部件点位，
+// 仅通过部件布点的设备（如消防主机控制器）则继承部件所属单位。
 func DeviceUnits(state model.SiteState) map[string]string {
 	out := make(map[string]string, len(state.Points))
 	for _, p := range state.Points {
@@ -537,7 +527,7 @@ func DeviceUnits(state model.SiteState) map[string]string {
 	return out
 }
 
-// Locate returns the position of a component, falling back to its device.
+// Locate 返回指定部件的位置，未单独布点时回退到所属设备的位置。
 func Locate(state model.SiteState, deviceID, componentID string) *model.AlarmLocation {
 	var candidates []int
 	for i := range state.Points {
@@ -548,8 +538,7 @@ func Locate(state model.SiteState, deviceID, componentID string) *model.AlarmLoc
 	return locate(state, candidates, componentID)
 }
 
-// locate picks the component's point among the device's points (indices in
-// state.Points, ascending), falling back to the device-level point.
+// locate 从设备的点位候选下标（按 state.Points 升序）中优先匹配部件点位，否则回退到设备级点位。
 func locate(state model.SiteState, candidates []int, componentID string) *model.AlarmLocation {
 	var point *model.SitePoint
 	for _, i := range candidates {
@@ -582,8 +571,7 @@ func locate(state model.SiteState, candidates []int, componentID string) *model.
 	return location
 }
 
-// AlarmLocation resolves a device or component position. A storage failure leaves the
-// alarm without a location rather than failing the alarm.
+// AlarmLocation 解析设备或部件的安装位置；存储异常时返回 nil，避免阻断告警流程。
 func (s *Service) AlarmLocation(ctx context.Context, tenant, deviceID, componentID string) *model.AlarmLocation {
 	state, err := s.Snapshot(ctx, tenant)
 	if err != nil {
@@ -611,8 +599,7 @@ func (s *Service) AlarmLocation(ctx context.Context, tenant, deviceID, component
 	return locate(state, index.byDevice[deviceID], componentID)
 }
 
-// SortState orders records for display: units and buildings by name,
-// floors by level descending, points by device.
+// SortState 按展示顺序整理记录：单位与建筑按名称升序，楼层按序号降序，点位按设备与部件升序。
 func SortState(state *model.SiteState) {
 	sort.SliceStable(state.Units, func(i, j int) bool { return state.Units[i].Name < state.Units[j].Name })
 	sort.SliceStable(state.Buildings, func(i, j int) bool { return state.Buildings[i].Name < state.Buildings[j].Name })
@@ -625,12 +612,11 @@ func SortState(state *model.SiteState) {
 	})
 }
 
-// maxNearbyDevices bounds the devices listed around an alarm.
+// maxNearbyDevices 限制单次告警周边关联查询返回的设备数量上限。
 const maxNearbyDevices = 500
 
-// DevicesNear lists the other devices placed on the same floor as loc, or in
-// the same building when loc has no floor. A location without a building
-// has no neighbours: a whole unit is too wide to suggest linked alarms.
+// DevicesNear 返回与 loc 同楼层的其他设备；loc 无楼层时退回同建筑。
+// 无建筑归属的位置不返回周边设备：整个单位范围过大，不适合作为联动依据。
 func (s *Service) DevicesNear(ctx context.Context, tenant string, loc model.AlarmLocation, exclude string) []string {
 	if loc.BuildingID == "" {
 		return nil

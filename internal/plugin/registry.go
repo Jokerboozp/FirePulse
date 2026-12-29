@@ -1,9 +1,7 @@
-// Package plugin provides the lightweight compile-time registration + runtime
-// config toggle microkernel for the fire-safety IoT AI platform.
+// Package plugin 提供物联网消防 AI 平台的轻量级“编译期注册 + 运行期配置开关”微内核。
 //
-// Plugins are registered as plain Go implementations and toggled via
-// IOT_ENABLED_PLUGINS (empty = all defaults enabled; "-id" disables specific
-// plugins; explicit positive IDs enable only the listed plugins).
+// 插件以普通 Go 实现注册，通过 IOT_ENABLED_PLUGINS 控制启停
+// （空值表示默认全部启用；"-id" 表示禁用指定插件；显式正向 ID 列表表示仅启用所列插件）。
 package plugin
 
 import (
@@ -13,15 +11,14 @@ import (
 	"time"
 )
 
-// ModulePlugin represents an optional platform business module (e.g. sites,
-// notifications, knowledge, ai-assistant, inspection).
+// ModulePlugin 表示平台的可选业务模块（如 sites、notifications、knowledge、ai-assistant、inspection）。
 type ModulePlugin interface {
 	ID() string
 	Name() string
 	MenuIDs() []string
 }
 
-// ToolParam describes one typed parameter of a plugin-registered read-only tool.
+// ToolParam 描述插件注册的只读工具中的一个类型化参数。
 type ToolParam struct {
 	Name        string
 	Type        string // "string" | "number" | "boolean"
@@ -29,44 +26,40 @@ type ToolParam struct {
 	Required    bool
 }
 
-// ReadOnlyToolSpec describes a controlled read-only AI/MCP tool contributed by
-// a ModulePlugin. Implementations must respect tenant and devicescope from ctx
-// and must never mutate state or control devices.
+// ReadOnlyToolSpec 描述由 ModulePlugin 提供的受控只读 AI/MCP 工具。
+// 实现必须遵守 ctx 中的租户与 devicescope 约束，严禁修改状态或控制设备。
 type ReadOnlyToolSpec struct {
 	Name        string
-	Scope       string // optional explicit MCP scope; defaults to "mcp:tool:" + Name
+	Scope       string // 可选的显式 MCP 权限范围；默认取 "mcp:tool:" + Name
 	Description string
 	Parameters  []ToolParam
 	Invoke      func(ctx context.Context, args map[string]any) (any, error)
 }
 
-// ToolRegistrar is an optional extension for ModulePlugin that contributes
-// read-only AI/MCP tools when the module is enabled.
+// ToolRegistrar 是 ModulePlugin 的可选扩展接口，用于在模块启用时注册只读 AI/MCP 工具。
 type ToolRegistrar interface {
 	ReadOnlyTools() []ReadOnlyToolSpec
 }
 
-// JobRunner schedules background jobs bound to the host process lifecycle.
+// JobRunner 负责调度与宿主进程生命周期绑定的后台任务。
 type JobRunner interface {
 	RunSingleton(name string, interval time.Duration, fn func(context.Context) error)
 	Go(fn func(context.Context))
 }
 
-// JobRegistrar is an optional extension for ModulePlugin that registers
-// module-scoped background jobs when the module is enabled.
+// JobRegistrar 是 ModulePlugin 的可选扩展接口，用于在模块启用时注册模块级后台任务。
 type JobRegistrar interface {
 	RegisterJobs(runner JobRunner)
 }
 
-// EvidenceBlock is a single named evidence section produced by a DiagnosisProvider
-// for cloud AI alarm root-cause attribution.
+// EvidenceBlock 是由 DiagnosisProvider 生成的单个具名证据块，用于云端 AI 告警原因归因。
 type EvidenceBlock struct {
 	Key   string `json:"key"`
 	Title string `json:"title,omitempty"`
 	Data  any    `json:"data"`
 }
 
-// DiagnosisRequest carries the alarm and tenant context into DiagnosisProvider.
+// DiagnosisRequest 向 DiagnosisProvider 传递告警与租户上下文信息。
 type DiagnosisRequest struct {
 	TenantID       string
 	AlarmID        string
@@ -83,7 +76,7 @@ type DiagnosisRequest struct {
 	Metadata       map[string]any
 }
 
-// DiagnosisProvider is a pluggable alarm root-cause evidence collector.
+// DiagnosisProvider 是可插拔的告警归因证据收集器。
 type DiagnosisProvider interface {
 	ID() string
 	Name() string
@@ -91,7 +84,7 @@ type DiagnosisProvider interface {
 	Collect(ctx context.Context, req DiagnosisRequest) (EvidenceBlock, error)
 }
 
-// InspectionRequest scopes a deterministic smart-inspection scan.
+// InspectionDevice 封装单台待巡检设备的配置、状态与采样数据。
 type InspectionDevice struct {
 	Device     model.ManagedDevice
 	Product    model.Product
@@ -101,19 +94,19 @@ type InspectionDevice struct {
 	Samples    model.InspectionSamples
 }
 
+// InspectionRequest 定义一次确定性智能巡检扫描的范围与输入。
 type InspectionRequest struct {
-	Page []InspectionDevice // read-only page already filtered by tenant and target
+	Page []InspectionDevice // 已按租户与目标条件过滤后的只读分页设备数据
 
 	TenantID       string
 	SiteID         string
 	BuildingID     string
 	DeviceCategory string
-	Checkers       []string // optional explicit subset of checker IDs
+	Checkers       []string // 可选的显式巡检器 ID 子集
 	Now            int64
 }
 
-// InspectionFinding is a structured risk/defect found by a deterministic
-// InspectionChecker before cloud AI cross-device aggregation.
+// InspectionFinding 是在云端 AI 跨设备聚合之前，由确定性 InspectionChecker 产出的结构化隐患/缺陷。
 type InspectionFinding struct {
 	CheckerID      string         `json:"checkerId"`
 	Severity       string         `json:"severity"` // HIGH | MEDIUM | LOW
@@ -128,14 +121,14 @@ type InspectionFinding struct {
 	Evidence       map[string]any `json:"evidence,omitempty"`
 }
 
-// InspectionChecker is a pluggable deterministic full-fleet inspection rule.
+// InspectionChecker 是可插拔的确定性全量设备巡检规则接口。
 type InspectionChecker interface {
 	ID() string
 	Name() string
 	Check(ctx context.Context, req InspectionRequest) ([]InspectionFinding, error)
 }
 
-// PluginMeta is a public capability descriptor returned by /api/v1/capabilities.
+// PluginMeta 是 /api/v1/capabilities 返回的公开能力描述符。
 type PluginMeta struct {
 	ID      string   `json:"id"`
 	Name    string   `json:"name"`
@@ -143,7 +136,7 @@ type PluginMeta struct {
 	Menus   []string `json:"menus,omitempty"`
 }
 
-// Capabilities is the runtime feature-set advertised to the frontend.
+// Capabilities 是向前端宣告的运行期功能集合。
 type Capabilities struct {
 	Modules            []PluginMeta `json:"modules"`
 	EnabledMenus       []string     `json:"enabledMenus"`
@@ -151,7 +144,7 @@ type Capabilities struct {
 	InspectionCheckers []PluginMeta `json:"inspectionCheckers"`
 }
 
-// Registry holds compile-time registered plugins filtered by runtime toggles.
+// Registry 维护编译期注册并受运行期开关过滤的各类插件。
 type Registry struct {
 	allowOnly map[string]bool
 	disabled  map[string]bool
@@ -161,13 +154,13 @@ type Registry struct {
 	checkers  []InspectionChecker
 }
 
-// NewRegistry builds a plugin registry controlled by enabledConfig (typically
-// config.Config.EnabledPlugins, from IOT_ENABLED_PLUGINS).
+// NewRegistry 根据 enabledConfig（通常来自 IOT_ENABLED_PLUGINS 的 config.Config.EnabledPlugins）
+// 构建插件注册表。
 //
-// Semantics:
-//   - Empty slice: all registered plugins are enabled.
-//   - Entries starting with "-": disable those specific plugin IDs (all others enabled).
-//   - Positive entries (no leading "-"): only those plugin IDs are enabled.
+// 语义约定：
+//   - 空切片：启用所有已注册插件。
+//   - 以 "-" 开头的条目：禁用对应插件 ID（其余默认启用）。
+//   - 正向条目（无 "-" 前缀）：仅启用明确列出的插件 ID。
 func NewRegistry(enabledConfig []string) *Registry {
 	r := &Registry{
 		allowOnly: map[string]bool{},
@@ -187,7 +180,7 @@ func NewRegistry(enabledConfig []string) *Registry {
 	return r
 }
 
-// Enabled reports whether a module plugin ID is active under the current config.
+// Enabled 返回指定模块插件 ID 在当前配置下是否启用。
 func (r *Registry) Enabled(id string) bool {
 	if r == nil || id == "core" {
 		return true
@@ -229,10 +222,8 @@ func (r *Registry) subPluginEnabled(parentModuleID, subID string, siblingIDs []s
 	if r.allowOnly[subID] {
 		return true
 	}
-	// If the user explicitly whitelisted one or more sibling sub-plugins,
-	// only those whitelisted siblings are active; otherwise inherit the parent
-	// module's enabled state so `IOT_ENABLED_PLUGINS=sites,ai-diagnosis` keeps
-	// all diagnosis providers active.
+	// 若用户显式白名单指定了一个或多个同级子插件，则仅启用这些白名单子插件；
+	// 否则继承父模块的启用状态，使 IOT_ENABLED_PLUGINS=sites,ai-diagnosis 保持所有归因提供器开启。
 	for _, sibling := range siblingIDs {
 		if r.allowOnly[sibling] {
 			return false
@@ -310,8 +301,7 @@ func (r *Registry) ActiveInspectionCheckers() []InspectionChecker {
 	return out
 }
 
-// ActiveReadOnlyTools collects read-only AI/MCP tools contributed by enabled
-// ModulePlugins that implement ToolRegistrar.
+// ActiveReadOnlyTools 收集所有已启用且实现 ToolRegistrar 的 ModulePlugin 注册的只读 AI/MCP 工具。
 func (r *Registry) ActiveReadOnlyTools() []ReadOnlyToolSpec {
 	if r == nil {
 		return nil
@@ -339,8 +329,8 @@ func (r *Registry) ActiveReadOnlyTools() []ReadOnlyToolSpec {
 	return out
 }
 
-// StartModuleJobs invokes RegisterJobs on enabled ModulePlugins that implement
-// JobRegistrar so background tasks automatically follow IOT_ENABLED_PLUGINS.
+// StartModuleJobs 对已启用且实现 JobRegistrar 的 ModulePlugin 调用 RegisterJobs，
+// 使后台任务自动跟随 IOT_ENABLED_PLUGINS 配置启停。
 func (r *Registry) StartModuleJobs(runner JobRunner) {
 	if r == nil || runner == nil {
 		return
@@ -355,7 +345,7 @@ func (r *Registry) StartModuleJobs(runner JobRunner) {
 	}
 }
 
-// StaticModule is a convenience ModulePlugin descriptor for built-in modules.
+// StaticModule 是面向内置模块的便捷 ModulePlugin 描述实现。
 type StaticModule struct {
 	ModuleID   string
 	ModuleName string
@@ -366,7 +356,7 @@ func (m StaticModule) ID() string        { return m.ModuleID }
 func (m StaticModule) Name() string      { return m.ModuleName }
 func (m StaticModule) MenuIDs() []string { return m.Menus }
 
-// DefaultModules returns the standard fire-safety platform modules.
+// DefaultModules 返回消防平台标准模块列表。
 func DefaultModules() []ModulePlugin {
 	return []ModulePlugin{
 		StaticModule{ModuleID: "core", ModuleName: "设备与告警核心", Menus: []string{"dashboard", "alarms", "devices", "products", "protocols", "rules", "access"}},
@@ -380,7 +370,7 @@ func DefaultModules() []ModulePlugin {
 	}
 }
 
-// Capabilities builds the public capability manifest for /api/v1/capabilities.
+// Capabilities 构建供 /api/v1/capabilities 返回的公开能力清单。
 func (r *Registry) Capabilities() Capabilities {
 	caps := Capabilities{
 		Modules:            []PluginMeta{},

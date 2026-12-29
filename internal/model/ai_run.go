@@ -1,6 +1,6 @@
 package model
 
-// AIUsage is the token usage the model provider reported for a run.
+// AIUsage 表示模型服务商上报的单次运行 token 用量。
 type AIUsage struct {
 	InputTokens     int64 `json:"inputTokens"`
 	OutputTokens    int64 `json:"outputTokens"`
@@ -8,7 +8,7 @@ type AIUsage struct {
 	ReasoningTokens int64 `json:"reasoningTokens"`
 }
 
-// Add accumulates another usage report.
+// Add 累加另一份用量记录。
 func (u *AIUsage) Add(other AIUsage) {
 	u.InputTokens += other.InputTokens
 	u.OutputTokens += other.OutputTokens
@@ -16,7 +16,7 @@ func (u *AIUsage) Add(other AIUsage) {
 	u.ReasoningTokens += other.ReasoningTokens
 }
 
-// AI run statuses recorded in AIRunRecord.Status.
+// 记录在 AIRunRecord.Status 中的 AI 运行状态常量。
 const (
 	AIRunSucceeded = "SUCCEEDED"
 	AIRunFailed    = "FAILED"
@@ -24,8 +24,7 @@ const (
 	AIRunTimeout   = "TIMEOUT"
 )
 
-// AIRunRecord is the finished record of one workflow run. It holds metadata
-// and sizes only, never prompts, answers or credentials.
+// AIRunRecord 是单次工作流运行的结束记录。仅保存元数据与字节大小，绝不存储提示词、回答内容或凭据。
 type AIRunRecord struct {
 	RunID         string  `json:"runId"`
 	TenantID      string  `json:"tenantId"`
@@ -36,7 +35,7 @@ type AIRunRecord struct {
 	InputBytes    int     `json:"inputBytes"`
 	OutputBytes   int     `json:"outputBytes"`
 	Usage         AIUsage `json:"usage"`
-	// UsageReported is false when the runtime did not return token usage.
+	// UsageReported 为 false 表示运行时未返回 token 用量。
 	UsageReported bool   `json:"usageReported"`
 	ToolCalls     int    `json:"toolCalls"`
 	DurationMs    int64  `json:"durationMs"`
@@ -46,7 +45,7 @@ type AIRunRecord struct {
 	FinishedAt    int64  `json:"finishedAt"`
 }
 
-// AIRunUsage sums the runs of one workflow on one report day.
+// AIRunUsage 汇总单个工作流在某一报表日的运行情况。
 type AIRunUsage struct {
 	Day        string  `json:"day"`
 	WorkflowID string  `json:"workflowId"`

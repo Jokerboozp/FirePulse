@@ -8,8 +8,8 @@ import (
 	"iot-platform/internal/ports"
 )
 
-// localRunRegistry tracks cancel functions of runs executing inside this API
-// process so StopWorkflowRun or a PG NOTIFY cancels the exact run immediately.
+// localRunRegistry 维护当前 API 进程内正在执行的工作流取消函数，
+// 以便 StopWorkflowRun 或 PG NOTIFY 立即中止对应的运行实例。
 type localRunRegistry struct {
 	mu   sync.RWMutex
 	runs map[string]localRunEntry

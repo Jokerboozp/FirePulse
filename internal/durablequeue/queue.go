@@ -25,14 +25,12 @@ type Queue struct {
 	mu             sync.Mutex
 	root           string
 	maxBytes, used int64
-	// items counts active, rejected and corrupt entries, which all use capacity.
+	// items 统计活跃、已拒绝与已损坏的全部条目，这些条目均计入容量上限。
 	maxItems, items int
 	lock            *os.File
 	closed          bool
-	// order is the first-reception order of active entries; Next serves its
-	// head so a backlog drains first in, first out. Entries leave active
-	// when acknowledged, rejected, quarantined or discarded and are skipped
-	// lazily. The directory lock makes this process the only writer.
+	// order 记录活跃条目的首次接收顺序，Next 按队头出队以保证积压消息先进先出。
+	// 条目在确认、拒绝、隔离或丢弃后移出 active，并在出队时惰性跳过；目录锁保证当前进程是唯一写入者。
 	order             []string
 	active            map[string]bool
 	rejected, corrupt int
@@ -55,8 +53,7 @@ func OpenQueue(root string, maxBytes int64, maxItems int) (*Queue, error) {
 		q.Close()
 		return nil, err
 	}
-	// Each entry is written once (identical retransmissions keep the file),
-	// so its modification time is its first reception.
+	// 每条记录只写入一次（相同内容的重传直接复用原文件），因此文件修改时间即首次接收时间。
 	written := map[string]time.Time{}
 	for _, entry := range entries {
 		if !queueEntry(entry.Name()) {
@@ -97,7 +94,7 @@ func (q *Queue) enqueue(name string) {
 	}
 }
 
-// head returns the oldest active entry, dropping settled names on the way.
+// head 返回最早的活跃条目，并顺带清理已结算的文件名。
 func (q *Queue) head() (string, bool) {
 	for len(q.order) > 0 {
 		if name := q.order[0]; q.active[name] {
@@ -123,8 +120,8 @@ func queueName(raw model.RawMessage) string {
 	return hex.EncodeToString(h[:]) + ".json"
 }
 
-// PutReceived stamps the first transport reception and preserves it on an
-// identical retransmission. All other fields must still match byte-for-byte.
+// PutReceived 记录首次传输接收时间，并在内容完全一致的重传时保持不变；
+// 其他字段仍必须逐字节匹配。
 func (q *Queue) PutReceived(raw model.RawMessage) error {
 	if raw.TenantID == "" || raw.MessageID == "" {
 		return errors.New("raw identity is required")
@@ -166,15 +163,14 @@ func (q *Queue) PutReceived(raw model.RawMessage) error {
 		if !bytes.Equal(old, b) {
 			return model.ErrRawConflict
 		}
-		// A prior write may have renamed successfully but failed its directory
-		// flush. Retrying the receipt must complete that flush before success.
+		// 先前的写入可能已完成重命名但在目录刷盘时失败；重试接收前必须先补完目录刷盘。
 		return syncDirectory(q.root)
 	}
 	if q.items >= q.maxItems || q.used+int64(len(b)) > q.maxBytes {
 		return ErrQueueFull
 	}
 	if err := atomicFile(target, b); err != nil {
-		// Keep capacity accounting correct after a post-rename flush failure.
+		// 避免重命名后刷盘失败导致容量计数失准。
 		if info, statErr := os.Stat(target); statErr == nil {
 			q.used += info.Size()
 			q.items++
@@ -188,7 +184,7 @@ func (q *Queue) PutReceived(raw model.RawMessage) error {
 	return nil
 }
 
-// Next returns the oldest unsettled entry, in first-reception order.
+// Next 按首次接收顺序返回最早的未结算条目。
 func (q *Queue) Next() (model.RawMessage, bool, error) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
@@ -210,7 +206,7 @@ func (q *Queue) Next() (model.RawMessage, bool, error) {
 		} else if !os.IsNotExist(err) {
 			return raw, false, err
 		}
-		// Removed outside the queue; nothing remains to deliver.
+		// 文件已在队列外部被移除，无需再投递。
 		delete(q.active, name)
 	}
 	if !info.Mode().IsRegular() {
@@ -237,8 +233,7 @@ func (q *Queue) Next() (model.RawMessage, bool, error) {
 		reason = "identity checksum mismatch"
 	}
 	if reason != "" {
-		// Retain the exact bytes in a separate quarantine. Operator retry of
-		// server rejections must never requeue unreadable or mismatched data.
+		// 将原始字节完整保留在独立损坏隔离区；运维重放服务端拒绝项时绝不得把损坏或不匹配数据重新入队。
 		if _, err := os.Lstat(path + ".corrupt"); err == nil {
 			return raw, false, errors.New("corrupt quarantine already exists")
 		} else if !os.IsNotExist(err) {
@@ -305,7 +300,7 @@ func atomicFile(path string, b []byte) error {
 	return syncDirectory(filepath.Dir(path))
 }
 
-// Reject retains permanent failures on disk while allowing later messages to upload.
+// Reject 将永久失败的消息保留在磁盘隔离区，同时放行后续消息继续处理。
 func (q *Queue) Reject(raw model.RawMessage) error {
 	q.mu.Lock()
 	defer q.mu.Unlock()
@@ -326,7 +321,7 @@ func (q *Queue) Rejected() int {
 	return q.rejected
 }
 
-// RetryRejected is an explicit operator action after correcting assignments or data.
+// RetryRejected 供运维人员在修正配置或数据后显式重放已拒绝条目。
 func (q *Queue) RetryRejected() error {
 	q.mu.Lock()
 	defer q.mu.Unlock()

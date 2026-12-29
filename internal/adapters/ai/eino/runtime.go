@@ -27,7 +27,7 @@ const (
 	defaultStreamTimeout = 90 * time.Second
 )
 
-// Options configures the embedded Eino AI workflow runtime.
+// Options 配置进程内嵌的 Eino AI 工作流运行时。
 type Options struct {
 	MultiAgentScenes  string
 	Engine            *core.Engine
@@ -41,9 +41,8 @@ type Options struct {
 	ModelFactory      ModelFactory
 }
 
-// Runtime implements ports.AIWorkflowRuntime, ports.AIWorkflowManager,
-// ports.AIWorkflowProviderRuntime, and ports.AIWorkflowRunManager directly
-// inside the Go process using CloudWeGo Eino.
+// Runtime 基于 CloudWeGo Eino 在 Go 进程内直接实现 ports.AIWorkflowRuntime、
+// ports.AIWorkflowManager、ports.AIWorkflowProviderRuntime 与 ports.AIWorkflowRunManager。
 type Runtime struct {
 	scenes        map[string]bool
 	engine        *core.Engine
@@ -55,8 +54,8 @@ type Runtime struct {
 	defaultTO     time.Duration
 	modelFactory  ModelFactory
 
-	// providerConfig is swapped atomically so hot provider switches never block
-	// or fail with 409 RUNS_ACTIVE while in-flight runs finish on their snapshot.
+	// providerConfig 采用原子指针切换，热切换模型配置不会阻塞或触发 409 RUNS_ACTIVE，
+	// 进行中的运行将继续使用其启动时的配置快照完成。
 	providerConfig atomic.Pointer[ports.AIPluginConfig]
 
 	builtins   map[string]ports.AIWorkflowManifest
@@ -73,8 +72,7 @@ var (
 	_ ports.AIWorkflowRunManager      = (*Runtime)(nil)
 )
 
-// New creates an in-process Eino AI workflow runtime with embedded built-in
-// Agents and optional PostgreSQL-backed stores.
+// New 创建进程内 Eino AI 工作流运行时，加载内嵌的内置 Agent 及可选 PostgreSQL 存储。
 func New(opts Options) (*Runtime, error) {
 	builtins, err := loadBuiltinManifests()
 	if err != nil {
@@ -111,8 +109,7 @@ func New(opts Options) (*Runtime, error) {
 	return r, nil
 }
 
-// StartStopListener subscribes to PostgreSQL NOTIFY stop signals when a
-// PostgresActiveRunStore is configured.
+// StartStopListener 在配置了 PostgresActiveRunStore 时订阅 PostgreSQL NOTIFY 停止信号。
 func (r *Runtime) StartStopListener(ctx context.Context) {
 	if r.activeRuns == nil {
 		return
@@ -148,7 +145,7 @@ func loadBuiltinManifests() (map[string]ports.AIWorkflowManifest, error) {
 	return out, nil
 }
 
-// CurrentConfig returns the active provider configuration snapshot.
+// CurrentConfig 返回当前生效的模型提供方配置快照。
 func (r *Runtime) CurrentConfig() ports.AIPluginConfig {
 	if p := r.providerConfig.Load(); p != nil {
 		return *p
@@ -156,8 +153,7 @@ func (r *Runtime) CurrentConfig() ports.AIPluginConfig {
 	return ports.AIPluginConfig{}
 }
 
-// ConfigureProvider validates and atomically swaps the provider configuration
-// for subsequent runs without interrupting in-flight runs.
+// ConfigureProvider 校验并原子切换后续运行使用的模型提供方配置，不中断进行中的运行。
 func (r *Runtime) ConfigureProvider(_ context.Context, cfg ports.AIPluginConfig) error {
 	validated, err := ValidateProviderConfig(cfg, r.localAIHosts)
 	if err != nil {
@@ -167,7 +163,7 @@ func (r *Runtime) ConfigureProvider(_ context.Context, cfg ports.AIPluginConfig)
 	return nil
 }
 
-// Health reports that the in-process Eino runtime is ready.
+// Health 上报进程内 Eino 运行时已就绪。
 func (r *Runtime) Health(_ context.Context) error {
 	return nil
 }
@@ -294,7 +290,7 @@ func (r *Runtime) StopWorkflowRun(ctx context.Context, tenant, runID string) err
 	return nil
 }
 
-// StreamChat owns one ADK run, including all expert calls and any JSON correction.
+// StreamChat 驱动单次 ADK 运行，包含所有专家调用及必要的 JSON 纠偏。
 func (r *Runtime) StreamChat(ctx context.Context, req ports.AIWorkflowRequest, emit func(ports.AIWorkflowEvent) error) (ports.AIWorkflowResult, error) {
 	all, err := r.catalog(ctx)
 	if err != nil {
@@ -338,8 +334,8 @@ func (r *Runtime) StreamChat(ctx context.Context, req ports.AIWorkflowRequest, e
 	runCtx, cancelRun := context.WithCancelCause(runCtx)
 	defer cancelRun(nil)
 
-	// Bind scoped Claims from MCPToken into the tool execution context so
-	// in-process tools obey the exact same scope and knowledge boundaries as /mcp.
+	// 将 MCPToken 中带作用域的 Claims 绑定到工具执行上下文，
+	// 使进程内工具严格遵守与 /mcp 相同的权限与知识边界。
 	if r.tokenVerifier != nil && strings.TrimSpace(req.MCPToken) != "" {
 		claims, verifyErr := r.tokenVerifier.Parse(req.MCPToken)
 		if verifyErr != nil {

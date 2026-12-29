@@ -2,7 +2,7 @@ package model
 
 import "time"
 
-// Tables purged by the retention job; the names are the PostgreSQL tables.
+// 保留期清理任务涉及的 PostgreSQL 数据表名常量。
 const (
 	RetentionStandardMessages = "standard_message"
 	RetentionRawIndex         = "raw_archive_index"
@@ -13,29 +13,26 @@ const (
 	RetentionAudit            = "audit_log"
 	RetentionAIToolCalls      = "ai_tool_call_log"
 	RetentionAIRuns           = "ai_workflow_run"
-	// RetentionAIConversations purges whole conversations by last activity;
-	// their messages are removed with them.
+	// RetentionAIConversations 按最近活跃时间整段清理会话，其下消息一并级联删除。
 	RetentionAIConversations = "ai_conversation"
 	RetentionNotifications   = "notification_task"
-	// RetentionStandardKeys holds the recent standard message IDs that
-	// deduplicate concurrent inserts into the partitioned standard_message.
+	// RetentionStandardKeys 保存近期标准消息 ID，用于分区表 standard_message 并发写入去重。
 	RetentionStandardKeys = "standard_message_key"
-	// Finished control-plane tasks: device commands, onboarding batches,
-	// replays and health inspections.
+	// 已结束的控制面任务表：设备命令、接入批次、回放任务与健康巡检任务。
 	RetentionDeviceCommands    = "device_command"
 	RetentionOnboarding        = "onboarding_record"
 	RetentionReplays           = "replay_task"
 	RetentionHealthInspections = "health_inspection_job"
 )
 
-// TablePartition is one monthly partition covering [From, To).
+// TablePartition 表示覆盖 [From, To) 时间范围的单个月度分区。
 type TablePartition struct {
 	Name string
 	From time.Time
 	To   time.Time
 }
 
-// DeadLetter is one message moved to a dead-letter topic iot.dlq.<group>.
+// DeadLetter 表示被移入死信主题 iot.dlq.<group> 的单条消息。
 type DeadLetter struct {
 	Group           string    `json:"group"`
 	Partition       int       `json:"partition"`

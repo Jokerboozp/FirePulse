@@ -8,14 +8,14 @@ import (
 
 var errInvalidUUID = errors.New("invalid UUID")
 
-// Prefixed generates an internal ID with a 96-bit random suffix.
+// Prefixed 生成带 96 位随机后缀的内部 ID。
 func Prefixed(prefix string) string {
 	var b [12]byte
 	rand.Read(b[:])
 	return prefix + "_" + hex.EncodeToString(b[:])
 }
 
-// NewString returns a random RFC 4122 version 4 UUID string.
+// NewString 返回随机生成的 RFC 4122 v4 UUID 字符串。
 func NewString() string {
 	var b [16]byte
 	if _, err := rand.Read(b[:]); err != nil {
@@ -36,7 +36,7 @@ func NewString() string {
 	return string(out[:])
 }
 
-// Parse validates standard 36-byte hyphenated or 32-byte hex UUID strings.
+// Parse 校验标准 36 字节连字符格式或 32 字节十六进制格式的 UUID 字符串。
 func Parse(s string) error {
 	switch len(s) {
 	case 36:

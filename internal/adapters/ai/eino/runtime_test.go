@@ -150,13 +150,13 @@ func TestStructuredGraphRetriesValidationOnce(t *testing.T) {
 	cm := &stubChatModel{
 		generateFn: func(_ context.Context, call int, in []*schema.Message) (*schema.Message, error) {
 			if call == 1 {
-				// First attempt returns invalid JSON so validate node routes back once.
+				// 首次调用返回不合规 JSON，触发校验节点回退重试一次。
 				return &schema.Message{
 					Role:    schema.Assistant,
 					Content: `{"name":"bad"}`,
 				}, nil
 			}
-			// Second attempt must receive the validation feedback message.
+			// 第二次调用必须收到包含校验错误反馈的消息。
 			if len(in) < 4 {
 				t.Errorf("expected correction turn in messages, got %d messages", len(in))
 			}
@@ -203,7 +203,7 @@ func TestADKConversationHistoryAndStopRun(t *testing.T) {
 	rt, _, repo, _ := newTestSetup(t, cm)
 	ctx := context.Background()
 
-	// Seed prior conversation history.
+	// 预置历史对话记录。
 	_ = repo.AppendAIConversationTurn(ctx, model.AIConversation{
 		ID: "conv-1", TenantID: "t1", Actor: "alice", WorkflowID: "ops-assistant", AccessVersion: "v1", UpdatedAt: time.Now().UnixMilli(),
 	}, []model.AIConversationMessage{
@@ -236,7 +236,7 @@ func TestADKConversationHistoryAndStopRun(t *testing.T) {
 	if err != nil || len(runs) != 1 || runs[0].RunID != "run-stop-1" {
 		t.Fatalf("ListWorkflowRuns = %+v, err = %v", runs, err)
 	}
-	// Hot provider swap must succeed even while a run is active (no 409 RUNS_ACTIVE).
+	// 有活跃运行时热切换模型提供方也必须成功（不返回 409 RUNS_ACTIVE）。
 	if err := rt.ConfigureProvider(ctx, ports.AIPluginConfig{
 		Provider: "deepseek",
 		BaseURL:  "https://api.deepseek.com",
@@ -318,7 +318,7 @@ func TestBuildMessagesMultimodalSwitch(t *testing.T) {
 		},
 	}
 
-	// Default supportsVision=false must send plain text only.
+	// 默认 supportsVision=false 时只发送纯文本消息。
 	if _, err := rt.StreamChat(ctx, req, nil); err != nil {
 		t.Fatalf("StreamChat plain failed: %v", err)
 	}
@@ -330,7 +330,7 @@ func TestBuildMessagesMultimodalSwitch(t *testing.T) {
 		t.Fatalf("expected plain text message when supportsVision=false, got %+v", plainUser)
 	}
 
-	// Enabling supportsVision sends text + at most 2 image parts.
+	// 开启 supportsVision 后发送文本加最多 2 张图片分片。
 	if err := rt.ConfigureProvider(ctx, ports.AIPluginConfig{
 		Provider:       "openai-compatible",
 		BaseURL:        "https://api.example.com/v1",
@@ -592,7 +592,7 @@ func TestADKReviewFallbackAndSceneToggle(t *testing.T) {
 				return schema.StreamReaderFromArray([]*schema.Message{schema.AssistantMessage(valid, nil)}), nil
 			},
 		}
-		rt, _, _, _ := newTestSetup(t, cm) // empty scenes = rollback to single-agent ADK
+		rt, _, _, _ := newTestSetup(t, cm) // 空场景配置表示回退到单智能体 ADK
 		res, err := rt.StreamChat(context.Background(), ports.AIWorkflowRequest{
 			RunID: "single", WorkflowID: model.AlarmAnalysisWorkflowID, TenantID: "t1", Question: "root", OneShot: true,
 			Review: &ports.AIReview{Evidence: [2]map[string]any{{"signal": 1}, {"nearby": 2}}, AllowedKeys: map[string]bool{"signal": true}},
@@ -698,7 +698,7 @@ func TestADKReviewFallbackAndSceneToggle(t *testing.T) {
 			case 2:
 				return schema.AssistantMessage("", []schema.ToolCall{{ID: "e1", Type: "function", Function: schema.FunctionCall{Name: "trend_expert", Arguments: `{"request":"call_1"}`}}})
 			case 3:
-				return schema.AssistantMessage("", nil) // empty expert content must fail cleanly
+				return schema.AssistantMessage("", nil) // 专家返回空内容时应干净地失败降级
 			default:
 				return schema.AssistantMessage("已展示趋势并说明局限", nil)
 			}
@@ -758,7 +758,7 @@ func TestADKReviewFallbackAndSceneToggle(t *testing.T) {
 					schema.AssistantMessage("", []schema.ToolCall{{ID: "e1", Type: "function", Function: schema.FunctionCall{Name: "trend_expert", Arguments: `{"request":"证据编号 call_1（sim-1432 battery）"}`}}}),
 				}), nil
 			case 3:
-				// If trend_expert used streaming instead of Generate, this branch is hit.
+				// 若 trend_expert 误用流式而非 Generate，则会命中该分支。
 				expertStreamed = true
 				return schema.StreamReaderFromArray([]*schema.Message{schema.AssistantMessage("streamed", nil)}), nil
 			default:

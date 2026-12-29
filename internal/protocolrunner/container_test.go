@@ -13,7 +13,7 @@ import (
 	"time"
 )
 
-// hostileWorker probes what an uploaded worker can reach and reports it.
+// hostileWorker 探测上传的 Worker 可访问的资源并上报结果。
 const hostileWorker = `package main
 
 import (
@@ -36,9 +36,8 @@ func main() {
 }
 `
 
-// IOT_TEST_PROTOCOL_RUNNER_SOCKET points at a runner started as in
-// compose.yaml (protocol-runner service). The test uploads a prebuilt worker,
-// bypassing the build-time import check, to verify runtime isolation.
+// IOT_TEST_PROTOCOL_RUNNER_SOCKET 指向按 compose.yaml（protocol-runner 服务）启动的运行器。
+// 本测试上传预编译 Worker（绕过构建期导入检查），用于验证运行期隔离边界。
 func TestContainerRunnerIsolatesHostileWorkers(t *testing.T) {
 	socket := os.Getenv("IOT_TEST_PROTOCOL_RUNNER_SOCKET")
 	if socket == "" {

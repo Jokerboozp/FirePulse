@@ -1,6 +1,6 @@
 import type { AIWorkflowEvent } from './types/api.ts'
 
-/** A parsed server-sent event: the JSON payload plus the SSE event name and id. */
+/** 解析后的 SSE 事件：包含 JSON 载荷以及 SSE 事件名与编号。 */
 export type StreamEvent = AIWorkflowEvent & { eventId?: string; [key: string]: unknown }
 
 class StreamError extends Error {
@@ -27,8 +27,8 @@ function eventFromBlock(block: string): StreamEvent | null {
   }
   if (!data.length) return null
   const raw = data.join('\n')
-  // The workflow contract has explicit run.completed/run.failed events. A legacy
-  // sentinel must not turn a failed run into a successful one.
+  // 工作流契约已明确定义 run.completed / run.failed 事件，
+  // 禁止兼容哨兵把失败运行误判为成功。
   if (raw === '[DONE]') return null
   let payload: any
   try {

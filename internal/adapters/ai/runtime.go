@@ -8,9 +8,8 @@ import (
 	"iot-platform/internal/ports"
 )
 
-// RuntimeProvider is a small atomic switch in front of a concrete provider.
-// Model management uses it for connection tests and health checks; business
-// workflows use the selected configuration through Eino.
+// RuntimeProvider 是具体模型提供方之上的轻量原子切换封装。
+// 模型管理用它执行连通性测试与健康检查；业务工作流则通过 Eino 使用当前选定配置。
 type RuntimeProvider struct {
 	mu       sync.RWMutex
 	registry *ProviderRegistry
@@ -19,8 +18,8 @@ type RuntimeProvider struct {
 }
 
 func NewRuntimeProvider(registry *ProviderRegistry, config ports.AIPluginConfig) (*RuntimeProvider, error) {
-	// First installation must remain usable so an administrator can enter the key.
-	// Configure and registry.Create still require a valid key before activation.
+	// 首次安装时须保持可用，以便管理员进入界面填写密钥。
+	// Configure 与 registry.Create 在激活前仍要求有效密钥。
 	if normalizeProvider(config.Provider) == "deepseek" && strings.TrimSpace(config.APIKey) == "" {
 		return &RuntimeProvider{registry: registry, client: unconfiguredDeepSeek{}, config: normalizeConfig(config)}, nil
 	}
@@ -52,9 +51,8 @@ func (r *RuntimeProvider) CurrentConfig() ports.AIPluginConfig {
 	return r.config
 }
 
-// Configure validates and installs the client without contacting the provider.
-// Connection tests and health checks are explicit operations, so an unavailable
-// model endpoint does not prevent saving its configuration.
+// Configure 校验并安装模型客户端，但不主动请求远端服务。
+// 连通性测试和健康检查为显式操作，避免远端端点暂时不可达时阻塞配置保存。
 func (r *RuntimeProvider) Configure(_ context.Context, config ports.AIPluginConfig) error {
 	config = normalizeConfig(config)
 	client, err := r.registry.Create(config)

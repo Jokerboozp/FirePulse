@@ -2,8 +2,7 @@ package model
 
 import "strings"
 
-// DeviceOverview counts a tenant's registered devices and their latest
-// states. Empty values are counted under "UNKNOWN".
+// DeviceOverview 统计单个租户下已登记设备及其最新状态，空值统一归入 "UNKNOWN"。
 type DeviceOverview struct {
 	Total                  int            `json:"total"`
 	ByStatus               map[string]int `json:"byStatus"`
@@ -17,8 +16,7 @@ type DeviceOverview struct {
 	LatestSeenAt           int64          `json:"latestSeenAt"`
 }
 
-// AlarmOverview counts the alarms matching a filter; Recent counts those
-// triggered at or after the requested time.
+// AlarmOverview 统计符合筛选条件的告警；Recent 统计在指定时间及之后触发的告警数。
 type AlarmOverview struct {
 	Total          int            `json:"total"`
 	Active         int            `json:"active"`
@@ -29,10 +27,10 @@ type AlarmOverview struct {
 	BySource       map[string]int `json:"bySource"`
 }
 
-// HighRiskAlarmLevels are the alarm levels counted as high risk.
+// HighRiskAlarmLevels 定义计入高风险统计的告警等级列表。
 var HighRiskAlarmLevels = []string{"HIGH", "CRITICAL", "EMERGENCY"}
 
-// OverviewKey normalizes a counted value.
+// OverviewKey 规范化聚合统计的键值。
 func OverviewKey(value string) string {
 	if value = strings.TrimSpace(value); value == "" {
 		return "UNKNOWN"
@@ -48,8 +46,7 @@ func NewAlarmOverview() AlarmOverview {
 	return AlarmOverview{ByStatus: map[string]int{}, ByLevel: map[string]int{}, BySource: map[string]int{}}
 }
 
-// AddAlarm counts one alarm; stores that aggregate in the database return
-// the same totals.
+// AddAlarm 将单条告警累加进总览统计；支持数据库聚合的存储实现返回一致结果。
 func (o *AlarmOverview) AddAlarm(a Alarm, since int64) {
 	o.Total++
 	o.ByStatus[OverviewKey(a.Status)]++

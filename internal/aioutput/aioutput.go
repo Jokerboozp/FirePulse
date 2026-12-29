@@ -1,5 +1,5 @@
-// Package aioutput parses structured answers written by models. It is shared by
-// the AI business workflows and MCP tools so both accept the same shapes.
+// Package aioutput 解析模型输出的结构化结果。AI 业务工作流与 MCP 工具共用本包，
+// 确保两者接受一致的数据结构。
 package aioutput
 
 import (
@@ -15,14 +15,11 @@ import (
 	"iot-platform/internal/model"
 )
 
-// ExtractJSON returns the most complete top-level JSON object inside a model
-// answer (preferring the largest valid object, breaking ties toward the last,
-// so brief inline JSON snippets in reasoning prose or field notes do not shadow
-// the actual structured output). Braces are matched outside strings, so text
-// before or after the object does not shift its bounds. When no object is valid,
-// trailing commas before a closing bracket are removed once, a common model
-// slip. Without a complete object the answer is returned unchanged and fails to
-// decode.
+// ExtractJSON 提取模型回复中最完整的顶层 JSON 对象（优先选取最长的合法对象，
+// 长度相同时取靠后的，避免推理文本或字段说明中的简短内联 JSON 遮蔽真正的结构化输出）。
+// 括号匹配会跳过字符串内部，因此前后文本不会影响边界定位。若未找到合法对象，
+// 会尝试移除右括号前多余的尾逗号一次，以兼容常见模型格式失误。
+// 若仍无完整对象，则原样返回以便后续解码报错。
 func ExtractJSON(s string) string {
 	if object, ok := bestJSONObject(s); ok {
 		return object
@@ -58,8 +55,7 @@ func bestJSONObject(s string) (string, bool) {
 	return best, found
 }
 
-// withoutTrailingCommas drops commas, outside strings, that are followed only
-// by whitespace and a closing brace or bracket.
+// withoutTrailingCommas 移除字符串外部、后面仅跟空白符和闭合括号的多余尾逗号。
 func withoutTrailingCommas(s string) string {
 	var b strings.Builder
 	inString, escaped := false, false
@@ -86,8 +82,7 @@ func withoutTrailingCommas(s string) string {
 	return b.String()
 }
 
-// matchingBrace returns the index of the brace closing the object that opens
-// at start, or -1.
+// matchingBrace 返回与 start 处左大括号配对的右大括号下标，未找到时返回 -1。
 func matchingBrace(s string, start int) int {
 	depth, inString, escaped := 0, false, false
 	for i := start; i < len(s); i++ {
@@ -113,19 +108,18 @@ func matchingBrace(s string, start int) int {
 	return -1
 }
 
-// Bounds of an alarm analysis; longer lists and items are cut, not rejected.
+// 告警研判结果的条数与长度上限；超长列表或条目会被截断而非直接拒绝。
 const (
 	MaxAnalysisItems    = 10
 	MaxAnalysisItemRune = 500
 	MaxAnalysisSummary  = 1000
 )
 
-// AlarmRiskLevels are the risk levels an alarm analysis may report.
+// AlarmRiskLevels 定义告警研判允许输出的风险等级集合。
 var AlarmRiskLevels = []string{"CRITICAL", "HIGH", "MEDIUM", "LOW", "INFO"}
 
-// DecodeAlarmAnalysis parses a model answer into an alarm analysis. The risk
-// level must be one of AlarmRiskLevels (any case); the caller sets the prompt
-// version.
+// DecodeAlarmAnalysis 将模型回复解析为告警研判结构。风险等级必须属于
+// AlarmRiskLevels（不区分大小写）；提示词版本由调用方填充。
 func DecodeAlarmAnalysis(content, alarmID, modelName string) (model.AIAnalysis, error) {
 	var raw map[string]json.RawMessage
 	if err := json.Unmarshal([]byte(ExtractJSON(content)), &raw); err != nil {
@@ -144,7 +138,7 @@ func DecodeAlarmAnalysis(content, alarmID, modelName string) (model.AIAnalysis, 
 			delete(raw, "suspectedFalseAlarm")
 		}
 	}
-	// Only the platform may supply identity, provenance and evidence.
+	// 身份、来源和证据字段只能由平台填充，丢弃模型输出中的其他键。
 	for key := range raw {
 		switch key {
 		case "summary", "riskLevel", "confidence", "possibleReasons", "suggestions", "causes", "suspectedFalseAlarm", "falseAlarmBasis", "uncertainty":
@@ -201,8 +195,7 @@ func DecodeAlarmAnalysis(content, alarmID, modelName string) (model.AIAnalysis, 
 	return out, nil
 }
 
-// boundItems drops empty entries and keeps at most MaxAnalysisItems items of
-// at most MaxAnalysisItemRune runes.
+// boundItems 过滤空项，并保留最多 MaxAnalysisItems 条、每条不超过 MaxAnalysisItemRune 个字符的内容。
 func boundItems(items []string) []string {
 	out := make([]string, 0, min(len(items), MaxAnalysisItems))
 	for _, item := range items {
@@ -233,9 +226,8 @@ func normalizeAIConfidence(raw json.RawMessage) json.RawMessage {
 			}
 		}
 	}
-	// Confidence is presentation metadata. If the model emits a label such
-	// as “较高” instead of a number, keep the useful analysis and expose zero
-	// confidence rather than discarding the complete result.
+	// 置信度仅作展示元信息；若模型输出了“较高”等文本标签而非数值，
+	// 则保留有效研判内容并将置信度置为 0，避免整条结果被丢弃。
 	return json.RawMessage("0")
 }
 
@@ -273,7 +265,7 @@ func normalizeAIBool(raw json.RawMessage) (json.RawMessage, bool) {
 	return nil, false
 }
 
-// DecodeRuleDraft parses and normalises a model-written rule draft.
+// DecodeRuleDraft 解析并规范化模型生成的规则草稿。
 func DecodeRuleDraft(content string) (model.AlarmRule, error) {
 	var raw map[string]any
 	if err := json.Unmarshal([]byte(ExtractJSON(content)), &raw); err != nil {

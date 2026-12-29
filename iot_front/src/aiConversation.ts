@@ -92,10 +92,10 @@ export interface Identity {
   user: string
   accessVersion: string
 }
-/** A stream event after normalization across workflow runtime outputs. */
+/** 经工作流运行时输出归一化后的流式事件。 */
 type StreamEvent = { type: string; [key: string]: any }
 type Stream = (path: string, options: RequestInit, onEvent: (event: any) => void) => Promise<void>
-/** A stored conversation turn (GET /api/v1/ai/conversations/:id). */
+/** 已保存的对话轮次（GET /api/v1/ai/conversations/:id）。 */
 interface StoredTurn {
   seq: number
   role: string
@@ -247,7 +247,7 @@ function createAIConversation({ identity, storage, stream }: ConversationOptions
   const conversationId = ref('')
   const selectedWorkflowId = ref('')
   const sending = ref(false)
-  // Set once when the browser storage is full and history is kept partly or not at all.
+  // 当浏览器存储空间已满且历史仅部分保存或未能保存时，仅提示一次。
   const historyWarning = ref('')
   const listeners = new Set<() => void>()
   const pendingTextStates = new Map<ChatMessage, { value: string; timer: ReturnType<typeof setTimeout> | 0 }>()

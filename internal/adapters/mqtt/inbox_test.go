@@ -135,7 +135,7 @@ func TestDurableReceiveRestartRetryAndQuarantine(t *testing.T) {
 	if !m.acked.Load() || inboxDepth(d) != 1 {
 		t.Fatal("ACK was not backed by durable receipt")
 	}
-	// Simulate loss of all process memory before handler registration.
+	// 模拟在处理器注册前丢失全部进程内存。
 	c.cancel()
 	d.close()
 	d, err = openInbox(root, 8<<20, 80)
@@ -314,9 +314,8 @@ func TestInboxReadFailureIsVisibleAndRecovers(t *testing.T) {
 		t.Fatal(err)
 	}
 	c := inboxClient(t, d)
-	// A queued entry replaced by a non-regular file makes Next fail on every
-	// platform. Renaming the queue root fails before the test starts on
-	// Windows because its lock file remains open for the lifetime of the queue.
+	// 将队列中的条目替换为非普通文件可在所有平台稳定触发 Next 失败。
+	// 在 Windows 上由于队列生命周期内锁文件保持打开，重命名队列根目录会在测试开始前失败。
 	topic := "/iot/up/t/p/d/event"
 	if err = d.put(topic, []byte(`{"v":1}`)); err != nil {
 		t.Fatal(err)
@@ -343,8 +342,7 @@ func TestInboxReadFailureIsVisibleAndRecovers(t *testing.T) {
 	eventually(t, func() bool { return d.health() == nil })
 }
 
-// The durable ACK must complete before the Paho delivery callback returns.
-// Business processing remains on the asynchronous durable queue.
+// 持久化 ACK 必须在 Paho 投递回调返回前完成；业务处理仍在异步持久化队列中执行。
 func TestDurableReceiveAcknowledgesWithinCallback(t *testing.T) {
 	d, err := openInbox(t.TempDir(), 8<<20, 8000)
 	if err != nil {
@@ -366,8 +364,8 @@ func TestDurableReceiveAcknowledgesWithinCallback(t *testing.T) {
 	}
 }
 
-// Opt-in: starts an isolated real broker with password authentication and ACLs.
-// Never connects to the user's configured broker or starts the business stack.
+// 可选测试：启动独立的真实 Broker（启用密码认证与 ACL），
+// 绝不连接用户配置的 Broker 或启动完整业务栈。
 func TestDurableMQTTRealBrokerAuthenticationRestartAndOfflineDelivery(t *testing.T) {
 	if os.Getenv("IOT_TEST_MQTT_DOCKER") != "1" {
 		t.Skip("set IOT_TEST_MQTT_DOCKER=1 for isolated real Mosquitto")
@@ -507,8 +505,8 @@ exec mosquitto -c /mosquitto/config/mosquitto.conf
 	eventually(t, func() bool { return inboxDepth(c.inbox) == 1 })
 	c.Close()
 	blocked.Store(false)
-	// Drop all in-process work and restart broker too. The receiver's fsynced
-	// envelope must survive independently of broker memory/session redelivery.
+	// 丢弃全部进程内工作并同时重启 Broker，验证接收端已 fsync 的信封
+	// 能够独立于 Broker 内存或会话重投而存活。
 	run("restart", name)
 	for i := 0; i < 30; i++ {
 		c, err = NewDurableWithCredentials(broker, inboxRoot, credentials)
@@ -550,7 +548,7 @@ exec mosquitto -c /mosquitto/config/mosquitto.conf
 	if handled.Load() != before {
 		t.Fatal("unauthorized topic reached receiver")
 	}
-	// A full receiver inbox must withhold ACK and obtain a real broker redelivery.
+	// 接收端收件箱已满时必须暂不 ACK，以触发真实 Broker 重投。
 	c.Close()
 	limitedRoot := t.TempDir()
 	limited, err := openInbox(limitedRoot, 8<<20, 8)
@@ -589,9 +587,8 @@ exec mosquitto -c /mosquitto/config/mosquitto.conf
 
 }
 
-// Opt-in against an existing broker only. This never creates a container and
-// uses an isolated exact topic and temporary durable inbox. It disconnects only
-// the subscriber created by this test while its delivery callback is active.
+// 可选测试：仅针对已存在的 Broker 执行，不创建容器，使用隔离的精确主题与临时持久化收件箱；
+// 仅在投递回调执行期间断开本测试创建的订阅客户端。
 func TestExistingBrokerDisconnectDuringDurableCallback(t *testing.T) {
 	env := os.Getenv("IOT_TEST_EXISTING_MQTT_ENV")
 	if env == "" {
@@ -649,7 +646,7 @@ func TestExistingBrokerDisconnectDuringDurableCallback(t *testing.T) {
 	}
 	admin := Admin{URL: cfg.EMQXAPIURL, Key: cfg.EMQXAPIKey, Secret: cfg.EMQXAPISecret}
 	_, err = admin.request(ctx, "DELETE", "/clients/"+sub.ClientID(), nil, nil)
-	// The callback still owns the ACK closure during broker-side disconnection.
+	// Broker 侧断连期间，回调仍持有 ACK 闭包。
 	time.Sleep(100 * time.Millisecond)
 	close(release)
 	if err != nil {
@@ -681,9 +678,8 @@ func TestInboxDirectoryIsExclusiveToOneProcess(t *testing.T) {
 	again.close()
 }
 
-// A message that keeps failing with a retryable error is quarantined after
-// maxPendingAge so the rest of its shard is not blocked forever; a permanent
-// error is quarantined at once.
+// 持续返回可重试错误的消息在超过 maxPendingAge 后会被隔离，
+// 避免永久阻塞所在分片的后续消息；永久错误则会立即隔离。
 func TestInboxQuarantinesStuckHeadAndKeepsShardFlowing(t *testing.T) {
 	d, err := openInbox(t.TempDir(), 8<<20, 8000)
 	if err != nil {

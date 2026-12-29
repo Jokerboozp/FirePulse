@@ -15,7 +15,7 @@ import (
 	"golang.org/x/text/transform"
 )
 
-// CatalogChannel represents one video channel returned in a GB/T 28181 Catalog MESSAGE.
+// CatalogChannel 表示 GB/T 28181 Catalog MESSAGE 返回的单个视频通道。
 type CatalogChannel struct {
 	DeviceID     string `xml:"DeviceID"`
 	Name         string `xml:"Name"`
@@ -26,7 +26,7 @@ type CatalogChannel struct {
 	Parental     string `xml:"Parental"`
 }
 
-// RecordItem represents one historical recording segment returned in a GB/T 28181 RecordInfo MESSAGE.
+// RecordItem 表示 GB/T 28181 RecordInfo MESSAGE 返回的单条历史录像片段。
 type RecordItem struct {
 	DeviceID  string `xml:"DeviceID" json:"deviceId"`
 	Name      string `xml:"Name" json:"name"`
@@ -38,7 +38,7 @@ type RecordItem struct {
 	Type      string `xml:"Type" json:"type"`
 }
 
-// MANSCDPEnvelope holds decoded fields from a GB/T 28181 MANSCDP XML message.
+// MANSCDPEnvelope 保存解码后的 GB/T 28181 MANSCDP XML 消息字段。
 type MANSCDPEnvelope struct {
 	XMLName    xml.Name         `xml:""`
 	CmdType    string           `xml:"CmdType"`
@@ -50,7 +50,7 @@ type MANSCDPEnvelope struct {
 	RecordList []RecordItem     `xml:"RecordList>Item"`
 }
 
-// DecodeMANSCDP decodes a UTF-8 or GB2312/GBK/GB18030 MANSCDP XML body.
+// DecodeMANSCDP 解码 UTF-8 或 GB2312/GBK/GB18030 编码的 MANSCDP XML 正文。
 func DecodeMANSCDP(data []byte) (MANSCDPEnvelope, error) {
 	var env MANSCDPEnvelope
 	dec := xml.NewDecoder(bytes.NewReader(data))
@@ -85,8 +85,8 @@ func DecodeMANSCDP(data []byte) (MANSCDPEnvelope, error) {
 	return env, nil
 }
 
-// EncodePTZCommand encodes a standard GB/T 28181 8-byte A9 PTZ command (16 uppercase hex chars).
-// Supported commands: up, down, left, right, zoom_in, zoom_out, stop. Speed is clamped to [1, 255].
+// EncodePTZCommand 编码标准 GB/T 28181 8 字节 A9 PTZ 指令（16 位大写十六进制字符）。
+// 支持指令：up、down、left、right、zoom_in、zoom_out、stop；速度限制在 [1, 255]。
 func EncodePTZCommand(cmd string, speed int) (string, error) {
 	if speed <= 0 {
 		speed = 128
@@ -171,12 +171,12 @@ func buildSessionSDP(sessionName, channelID, rtpIP string, rtpPort int, tcpPassi
 	return []byte(b.String())
 }
 
-// BuildPlaybackSDP builds the GB/T 28181 historical playback SDP body (s=Playback).
+// BuildPlaybackSDP 构建 GB/T 28181 历史回放 SDP 正文（s=Playback）。
 func BuildPlaybackSDP(channelID, rtpIP string, rtpPort int, tcpPassive bool, ssrc string, startUnix, endUnix int64) []byte {
 	return buildSessionSDP("Playback", channelID, rtpIP, rtpPort, tcpPassive, ssrc, startUnix, endUnix)
 }
 
-// FormatPlaybackSSRC formats a 10-digit GB/T 28181 playback SSRC (prefix '1').
+// FormatPlaybackSSRC 生成 10 位 GB/T 28181 录像回放 SSRC（前缀为 '1'）。
 func FormatPlaybackSSRC(sipDomain string, seq uint32) string {
 	return "1" + FormatSSRC(sipDomain, seq)[1:]
 }
@@ -188,12 +188,12 @@ func buildCatalogQueryXML(deviceID string, sn uint32) []byte {
 	))
 }
 
-// BuildPlaySDP builds the GB/T 28181 live-play SDP body sent in SIP INVITE.
+// BuildPlaySDP 构建 SIP INVITE 使用的 GB/T 28181 实时点播 SDP 正文。
 func BuildPlaySDP(channelID, rtpIP string, rtpPort int, tcpPassive bool, ssrc string) []byte {
 	return buildSessionSDP("Play", channelID, rtpIP, rtpPort, tcpPassive, ssrc, 0, 0)
 }
 
-// FormatSSRC formats a 10-digit GB/T 28181 live-play SSRC (0 + 5 domain digits + 4 seq digits).
+// FormatSSRC 生成 10 位 GB/T 28181 实时点播 SSRC（0 + 5 位域编码 + 4 位序号）。
 func FormatSSRC(sipDomain string, seq uint32) string {
 	digits := make([]byte, 0, 5)
 	for i := 0; i < len(sipDomain); i++ {
@@ -220,7 +220,7 @@ func randomHex(nBytes int) string {
 	return hex.EncodeToString(buf)
 }
 
-// ParseDigestHeader parses a SIP Authorization: Digest ... header into key-value pairs.
+// ParseDigestHeader 将 SIP Authorization: Digest 请求头解析为键值对。
 func ParseDigestHeader(header string) map[string]string {
 	out := map[string]string{}
 	header = strings.TrimSpace(header)
@@ -264,7 +264,7 @@ func ParseDigestHeader(header string) map[string]string {
 	return out
 }
 
-// VerifyDigestAuth validates a SIP REGISTER Digest MD5 Authorization header.
+// VerifyDigestAuth 校验 SIP REGISTER 的 Digest MD5 Authorization 请求头。
 func VerifyDigestAuth(method, authHeader, expectedUser, expectedRealm, expectedPassword, expectedNonce string) bool {
 	params := ParseDigestHeader(authHeader)
 	username := params["username"]

@@ -112,8 +112,7 @@ func (a *Archive) GetObject(_ context.Context, bucket, key string) (io.ReadClose
 }
 func (a *Archive) Health(context.Context) error { _, err := os.Stat(a.root); return err }
 
-// objectPath resolves key inside the bucket directory and rejects keys that
-// would leave it (.. segments or absolute paths).
+// objectPath 在桶目录内解析 key，并拒绝试图逃逸目录的 key（如 .. 段或绝对路径）。
 func (a *Archive) objectPath(bucket, key string) (string, error) {
 	base, err := filepath.Abs(filepath.Join(a.root, safe(bucket)))
 	if err != nil {

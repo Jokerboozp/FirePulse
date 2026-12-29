@@ -7,8 +7,8 @@ import (
 	"time"
 )
 
-// Configure before Start. Counts include every listener for a device: closing
-// one of several sessions must not project a false disconnect.
+// 须在 Start 之前配置。连接计数汇总设备在所有监听器上的会话：
+// 关闭多条会话中的一条不得误报为设备离线。
 func (r *Listeners) SetConnectionReporter(f func(context.Context, string, string, string, bool, int64) error) {
 	r.connectionReporter = f
 }

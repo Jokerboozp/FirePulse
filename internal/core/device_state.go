@@ -21,7 +21,7 @@ func (e *Engine) nowMilli() int64 {
 	return time.Now().UnixMilli()
 }
 
-// DeviceOrGatewayDisabled reports whether the device or its parent gateway is DISABLED.
+// DeviceOrGatewayDisabled 判断设备自身或其所属主网关是否处于 DISABLED 状态。
 func (e *Engine) DeviceOrGatewayDisabled(ctx context.Context, tenant, deviceID string) bool {
 	_, disabled, _ := e.loadManagedDeviceDisabled(ctx, tenant, deviceID)
 	return disabled
@@ -46,8 +46,8 @@ func (e *Engine) loadManagedDeviceDisabled(ctx context.Context, tenant, deviceID
 	return dev, false, nil
 }
 
-// MarkDeviceDisabled forcefully transitions a disabled device (or child of a
-// disabled gateway) to OFFLINE/DISCONNECTED regardless of historical open alarms.
+// MarkDeviceDisabled 将已停用设备（或已停用网关下的子设备）强制置为 OFFLINE/DISCONNECTED，
+// 不受历史未关闭告警的影响。
 func (e *Engine) MarkDeviceDisabled(ctx context.Context, tenant, productID, deviceID, reason string) error {
 	if e == nil || e.Repo == nil || tenant == "" || deviceID == "" {
 		return nil
@@ -61,10 +61,8 @@ func (e *Engine) MarkDeviceDisabled(ctx context.Context, tenant, productID, devi
 	return err
 }
 
-// markDeviceDisabledLocked updates a disabled device's state while the caller
-// already holds lockDeviceState(tenant, deviceID). Callers must release the
-// lock before invoking publishStateChange so MQTT echoes cannot re-enter the
-// same bucket lock.
+// markDeviceDisabledLocked 在调用方已持有 lockDeviceState(tenant, deviceID) 时更新停用设备状态。
+// 调用方必须先释放锁再调用 publishStateChange，避免 MQTT 回环消息重入同一桶锁导致死锁。
 func (e *Engine) markDeviceDisabledLocked(ctx context.Context, tenant, productID, deviceID, reason string) (before, after model.DeviceState, written bool, err error) {
 	now := e.nowMilli()
 	if reason == "" {
@@ -99,8 +97,7 @@ func (e *Engine) markDeviceDisabledLocked(ctx context.Context, tenant, productID
 	})
 }
 
-// MarkGatewayAndChildrenDisabled marks the device offline and, if it is a gateway,
-// cascades offline state to all registered child devices under it.
+// MarkGatewayAndChildrenDisabled 将设备置为离线；若该设备为主网关，则级联将其下全部子设备置为离线。
 func (e *Engine) MarkGatewayAndChildrenDisabled(ctx context.Context, dev model.ManagedDevice) error {
 	if err := e.MarkDeviceDisabled(ctx, dev.TenantID, dev.ProductID, dev.ID, "设备已停用"); err != nil {
 		return err
@@ -144,9 +141,8 @@ func (e *Engine) touchState(ctx context.Context, msg model.StandardMessage) erro
 	return err
 }
 
-// nextMessageState applies one processed message to the device state and
-// reports whether it must be written. With reconcile the business status
-// follows the device's open alarms.
+// nextMessageState 将一条已处理消息应用到设备状态，并返回是否需要持久化。
+// 当 reconcile 为 true 时，业务状态会根据设备是否存在未关闭告警进行校准。
 func nextMessageState(state *model.DeviceState, found bool, msg model.StandardMessage, reconcile, open bool) bool {
 	if !found {
 		interval, tolerance := state.ReportIntervalSec, state.OfflineToleranceSec
@@ -155,7 +151,7 @@ func nextMessageState(state *model.DeviceState, found bool, msg model.StandardMe
 		}
 		*state = model.DeviceState{TenantID: msg.TenantID, ProductID: msg.ProductID, DeviceID: msg.DeviceID, ReportIntervalSec: interval, OfflineToleranceSec: tolerance, ConnectionStatus: "UNKNOWN"}
 	}
-	// Late retransmissions remain archived but must not roll back current state.
+	// 迟到的重传报文仍会归档，但不得回退当前设备状态。
 	late := msg.Timestamp < state.LastSeenAt
 	if late && !reconcile {
 		return false
@@ -254,10 +250,9 @@ func (e *Engine) UpdateDeviceState(ctx context.Context, state model.DeviceState)
 	return err
 }
 
-// updateDeviceStateLocked merges state into the stored state (preserving
-// existing timing and identity fields when incoming fields are zero and
-// respecting open alarms), version-checked against concurrent writers.
-// Callers must hold lockDeviceState(state.TenantID, state.DeviceID).
+// updateDeviceStateLocked 将入参状态合并到已持久化状态中（入参为零值时保留既有时序与标识字段，
+// 并尊重未关闭告警），通过版本号校验抵御并发写入。
+// 调用方必须持有 lockDeviceState(state.TenantID, state.DeviceID)。
 func (e *Engine) updateDeviceStateLocked(ctx context.Context, state model.DeviceState) (model.DeviceState, model.DeviceState, bool, error) {
 	if e.DeviceOrGatewayDisabled(ctx, state.TenantID, state.DeviceID) {
 		return e.markDeviceDisabledLocked(ctx, state.TenantID, state.ProductID, state.DeviceID, "设备已停用")
@@ -293,13 +288,12 @@ func (e *Engine) updateDeviceStateLocked(ctx context.Context, state model.Device
 	})
 }
 
-// ScanOffline marks silent devices offline. Each device is re-evaluated on
-// its freshest state inside a version-checked write, so a report that arrived
-// after the listing is never overwritten by the stale snapshot.
+// ScanOffline 将超时静默设备标记为离线。每台设备都会在带版本校验的写入内基于最新状态重新判定，
+// 确保列表查询之后才到达的新上报不会被陈旧快照覆盖。
 func (e *Engine) ScanOffline(ctx context.Context) error {
 	now := e.Clock.Now().UnixMilli()
 	for ctx.Err() == nil {
-		// Only devices whose check time has passed are read, in batches.
+		// 仅分批读取已到达离线检查时刻的设备。
 		states, err := e.Repo.ListOfflineDue(ctx, now, offlineScanBatch)
 		if err != nil {
 			return err
@@ -383,8 +377,7 @@ func (e *Engine) ScanOffline(ctx context.Context) error {
 					if s.OfflineRetryAt == 0 && s.Reason != "所属主设备离线" && s.ProductID != "" {
 						product, prodErr := e.cachedProduct(ctx, s.TenantID, s.ProductID)
 						if (prodErr != nil && !errors.Is(prodErr, model.ErrNotFound)) || (prodErr == nil && product.OfflineAlarmEnabled) {
-							// Persist the retry deadline before creating the alarm so a
-							// prolonged storage outage cannot leave OfflineCheckAt() == 0.
+							// 在创建离线告警前先持久化重试截止时间，防止长时间存储故障导致 OfflineCheckAt() == 0。
 							s.OfflineRetryAt = now + 30000
 							tryOfflineAlarm = true
 						}
@@ -433,8 +426,7 @@ func (e *Engine) ScanOffline(ctx context.Context) error {
 
 const offlineScanBatch = 1000
 
-// parentGatewayOffline reports whether a child device's parent gateway is
-// already offline or silent, so redundant child offline alarms can be suppressed.
+// parentGatewayOffline 判断子设备所属主网关是否已离线或静默，以便抑制冗余的子设备离线告警。
 func (e *Engine) parentGatewayOffline(ctx context.Context, tenantID string, dev model.ManagedDevice) (bool, error) {
 	if dev.DeviceRole != "CHILD" || dev.GatewayID == "" {
 		return false, nil
@@ -449,7 +441,7 @@ func (e *Engine) parentGatewayOffline(ctx context.Context, tenantID string, dev 
 	return gw.BusinessStatus == "OFFLINE" || gw.BusinessStatus == "SUSPECTED_OFFLINE" || gw.DataStatus == "SILENT", nil
 }
 
-// OfflineTimeoutRuleID is the synthetic rule ID for product-configured offline alarms.
+// OfflineTimeoutRuleID 是产品级超时离线告警使用的内置虚拟规则 ID。
 const OfflineTimeoutRuleID = "system:offline-timeout"
 
 func (e *Engine) maybeRaiseOfflineAlarm(ctx context.Context, state model.DeviceState, now int64) error {

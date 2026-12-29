@@ -11,15 +11,15 @@ import (
 	"iot-platform/internal/protocolworker"
 )
 
-// StandardPackageID is the product protocol reference of the built-in HTTP/MQTT protocol.
+// StandardPackageID 是内置 HTTP/MQTT 标准协议在产品中的协议引用标识。
 const StandardPackageID = parser.StandardProtocolID + "@1.0.0"
 
-// Access modes decide what the wizard asks for and how devices reach the platform.
+// 接入模式决定向导采集哪些信息以及设备如何连接平台。
 const (
-	ModeStandard    = "standard"    // platform credentials and standard HTTP/MQTT envelopes
-	ModeManaged     = "managed"     // platform credentials and raw payloads through managed HTTP ingest
-	ModeListener    = "listener"    // Go protocol over a TCP/UDP listener; TCP may also be dialled
-	ModeUnsupported = "unsupported" // the template protocol cannot onboard devices directly
+	ModeStandard    = "standard"    // 使用平台凭据，通过标准 HTTP/MQTT 报文格式接入
+	ModeManaged     = "managed"     // 使用平台凭据，通过托管 HTTP 入口上报原始载荷
+	ModeListener    = "listener"    // 通过 TCP/UDP 监听运行 Go 协议包；TCP 亦支持平台主动拨号
+	ModeUnsupported = "unsupported" // 当前模板协议不支持直接接入设备
 )
 
 type ProtocolSummary struct {
@@ -33,7 +33,7 @@ type ProtocolSummary struct {
 	Published     bool     `json:"published"`
 }
 
-// AccessPlan is derived from a template and its bound protocol version.
+// AccessPlan 根据设备模板及其绑定的协议版本推导接入方案。
 type AccessPlan struct {
 	Mode      string          `json:"mode"`
 	Connector string          `json:"connector"`
@@ -41,8 +41,7 @@ type AccessPlan struct {
 	Dial      bool            `json:"dial"`
 	Reason    string          `json:"reason,omitempty"`
 	Protocol  ProtocolSummary `json:"protocol"`
-	// Release is the resolved protocol version; nil only for the standard
-	// protocol before its tenant release exists.
+	// Release 为解析到的协议版本；仅在租户尚未初始化内置标准协议版本前为 nil。
 	Release *model.ProtocolRelease `json:"-"`
 }
 
@@ -50,13 +49,13 @@ func standardRelease(tenant string, now int64) model.ProtocolRelease {
 	return model.ProtocolRelease{TenantID: tenant, ProtocolID: parser.StandardProtocolID, Version: "1.0.0", Transport: "MQTT_HTTP", PayloadFormat: "json", ParserType: parser.StandardParserName, Status: "PUBLISHED", CreatedAt: now, PublishedAt: now}
 }
 
-// EnsureStandardRelease creates the tenant's built-in standard protocol release
-// on first use, so standard envelopes parse even when no template uses it yet.
+// EnsureStandardRelease 在首次使用时为租户创建内置标准协议版本，
+// 确保尚无模板引用时标准报文也能正常解析。
 func (s *Service) EnsureStandardRelease(ctx context.Context, tenant string) error {
 	release, err := s.Repo.GetProtocolRelease(ctx, tenant, parser.StandardProtocolID, "1.0.0")
 	if errors.Is(err, model.ErrNotFound) {
 		if err = s.Repo.CreateProtocolRelease(ctx, standardRelease(tenant, time.Now().UnixMilli())); err != nil {
-			// Another request may have initialized the same tenant's release.
+			// 其他并发请求可能已初始化同一租户的标准协议版本。
 			release, err = s.Repo.GetProtocolRelease(ctx, tenant, parser.StandardProtocolID, "1.0.0")
 		} else {
 			return nil
@@ -79,8 +78,7 @@ func splitPackageID(id string) (string, string, bool) {
 	return id[:index], id[index+1:], true
 }
 
-// productRelease resolves the protocol version that parses a template's data:
-// the explicit binding first, then the template's protocol reference.
+// productRelease 解析模板数据使用的协议版本：优先查显式绑定，再查模板上的协议引用。
 func (s *Service) productRelease(ctx context.Context, tenant string, product model.Product) (model.ProtocolRelease, error) {
 	if product.ID != "" {
 		if binding, err := s.Repo.GetProductProtocolBinding(ctx, tenant, product.ID); err == nil {
@@ -101,7 +99,7 @@ func (s *Service) productRelease(ctx context.Context, tenant string, product mod
 	if pkg.ParserType == parser.GoProtocolParserName {
 		return s.Repo.GetProtocolRelease(ctx, tenant, pkg.Protocol, pkg.Version)
 	}
-	// Declarative packages from before versioned releases are described by the package itself.
+	// 版本化发布之前的声明式协议包直接由协议包自身元数据描述。
 	return model.ProtocolRelease{TenantID: tenant, ProtocolID: pkg.Protocol, Version: pkg.Version, Transport: pkg.Transport, PayloadFormat: pkg.PayloadFormat, ParserType: pkg.ParserType, Status: pkg.Status, Config: pkg.Config}, nil
 }
 
@@ -114,13 +112,12 @@ func hasNetwork(networks []string, network string) bool {
 	return false
 }
 
-// Plan resolves how devices of a saved template connect to the platform.
+// Plan 解析已保存设备模板的设备接入方式。
 func (s *Service) Plan(ctx context.Context, tenant string, product model.Product) (AccessPlan, error) {
 	return s.plan(ctx, tenant, product, false)
 }
 
-// DraftPlan resolves a template that is still being defined in the wizard. New
-// templates use the built-in standard protocol or a published protocol version.
+// DraftPlan 解析向导中尚未保存的模板草稿；新模板使用内置标准协议或已发布的协议版本。
 func (s *Service) DraftPlan(ctx context.Context, tenant string, product model.Product) (AccessPlan, error) {
 	return s.plan(ctx, tenant, product, true)
 }

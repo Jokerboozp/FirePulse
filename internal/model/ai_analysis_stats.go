@@ -16,8 +16,7 @@ var rootCauseCategoryAliases = map[string]string{
 	"其他":    "OTHER",
 }
 
-// NormalizeRootCauseCategory maps common Chinese root-cause labels to their
-// canonical uppercase enum keys while preserving canonical keys and custom values.
+// NormalizeRootCauseCategory 将常见中文根因标签映射为规范的大写枚举键，同时保留规范键与自定义值。
 func NormalizeRootCauseCategory(raw string) string {
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" {
@@ -35,8 +34,7 @@ func NormalizeRootCauseCategory(raw string) string {
 	return trimmed
 }
 
-// AIAnalysisOutcome counts verified alarms with one AI risk level, one
-// verification result and one prompt version.
+// AIAnalysisOutcome 统计在某一 AI 风险等级、核实结果与提示词版本组合下的已核实告警数。
 type AIAnalysisOutcome struct {
 	TopCategory      string `json:"topCategory,omitempty"`
 	VerifiedCategory string `json:"verifiedCategory,omitempty"`
@@ -47,12 +45,10 @@ type AIAnalysisOutcome struct {
 	Count            int    `json:"count"`
 }
 
-// AIAnalysisStats compares AI risk levels with on-site verification results.
+// AIAnalysisStats 对比 AI 风险等级与现场核实结果。
 //
-// An analysis agrees with the verification when a CRITICAL or HIGH risk was a
-// real fire, or a LOW or INFO risk was not. MEDIUM is a deliberate middle
-// answer and is left out of the agreement rate. MissedFires are real fires
-// the analysis rated LOW or INFO, the most costly disagreement.
+// 当 CRITICAL 或 HIGH 风险对应真实火警，或 LOW、INFO 风险对应非火警时，视为研判与核实一致。
+// MEDIUM 属于刻意保留的中间判断，不计入一致率。MissedFires 表示被评为 LOW 或 INFO 的真实火警，是代价最高的漏判。
 type AIAnalysisStats struct {
 	TopComparable   int                       `json:"topComparable"`
 	TopHits         int                       `json:"topHits"`
@@ -73,8 +69,7 @@ var (
 	aiLowRisk  = []string{"LOW", "INFO"}
 )
 
-// SummarizeAIAnalysis builds the statistics from per-combination counts;
-// verified alarms without an analysis have an empty RiskLevel.
+// SummarizeAIAnalysis 根据各组合计数汇总统计指标；未经 AI 研判的已核实告警其 RiskLevel 为空。
 func SummarizeAIAnalysis(outcomes []AIAnalysisOutcome) AIAnalysisStats {
 	out := AIAnalysisStats{Matrix: map[string]map[string]int{}, ByPromptVersion: map[string]int{}}
 	for _, o := range outcomes {

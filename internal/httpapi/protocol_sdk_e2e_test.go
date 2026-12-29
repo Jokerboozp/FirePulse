@@ -31,9 +31,8 @@ import (
 	"iot-platform/internal/protocolruntime"
 )
 
-// TestPlanAProtocolSDKPackUploadInheritAndIngest proves the 3-step JetLinks-style
-// flow end-to-end: proto-pack -> upload .zip -> product binds & inherits thing
-// model/category/faultCodes -> live raw message decode via resident worker.
+// TestPlanAProtocolSDKPackUploadInheritAndIngest 端到端验证类 JetLinks 3 步流程：
+// proto-pack 打包 -> 上传 .zip -> 产品绑定并继承物模型/品类/故障码 -> 常驻 Worker 实时解码原始报文。
 func TestPlanAProtocolSDKPackUploadInheritAndIngest(t *testing.T) {
 	pack := func(example string) []byte {
 		t.Helper()
@@ -78,7 +77,7 @@ func TestPlanAProtocolSDKPackUploadInheritAndIngest(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		// Step 1: Upload precompiled Go SDK protocol package via one-step endpoint.
+		// 第 1 步：通过一步上传接口上传预编译的 Go SDK 协议包。
 		upload := func(zipData []byte) map[string]any {
 			t.Helper()
 			var body bytes.Buffer
@@ -112,7 +111,7 @@ func TestPlanAProtocolSDKPackUploadInheritAndIngest(t *testing.T) {
 			t.Fatalf("expected 2 passing SDK samples, got %v", uploaded["testCases"])
 		}
 
-		// Step 2: Create product and bind to uploaded protocol release; verify auto-inheritance.
+		// 第 2 步：创建产品并绑定已上传的协议版本，验证自动继承。
 		requestJSON(t, srv.Client(), http.MethodPost, srv.URL+"/api/v1/products", adminToken, map[string]any{"id": "prod-smoke-1", "name": "智慧烟感", "protocolPackageId": "fire-smoke-mqtt@1.0.0"}, 201)
 		product, err := repo.GetProduct(context.Background(), "t1", "prod-smoke-1")
 		if err != nil {
@@ -128,7 +127,7 @@ func TestPlanAProtocolSDKPackUploadInheritAndIngest(t *testing.T) {
 			t.Fatalf("product.Metadata faultCodes not inherited: %+v", product.Metadata)
 		}
 
-		// Step 3: Register device and ingest raw alarm payload -> verify ALARM_REPORT & alarm created.
+		// 第 3 步：登记设备并写入原始告警报文，验证生成 ALARM_REPORT 及告警记录。
 		requestJSON(t, srv.Client(), http.MethodPost, srv.URL+"/api/v1/device-registry", adminToken, map[string]any{"id": "smoke-dev-01", "productId": "prod-smoke-1", "name": "3楼走廊烟感"}, 201)
 		raw := model.RawMessage{
 			MessageID:     "raw_sdk_alarm_1",
@@ -206,7 +205,7 @@ func TestPlanAProtocolSDKPackUploadInheritAndIngest(t *testing.T) {
 		}, api.log)
 		listeners.Start(ctx)
 
-		// 1) water-pressure-tcp
+		// 1) water-pressure-tcp 水压协议包测试
 		conn := dialReady(waterAddr)
 		defer conn.Close()
 		conn.SetDeadline(time.Now().Add(6 * time.Second))
@@ -222,7 +221,7 @@ func TestPlanAProtocolSDKPackUploadInheritAndIngest(t *testing.T) {
 			t.Fatalf("water alarm %v: %v", alarms, err)
 		}
 
-		// 2) gb26875-tcp: split-packet write -> 30-byte 0x03 ACK reply -> FIRE alarm
+		// 2) gb26875-tcp：分包写入 -> 返回 30 字节 0x03 ACK 应答 -> 触发 FIRE 告警
 		gbConn := dialReady(gbAddr)
 		defer gbConn.Close()
 		gbConn.SetDeadline(time.Now().Add(6 * time.Second))
@@ -280,7 +279,7 @@ func TestPlanAProtocolSDKPackUploadInheritAndIngest(t *testing.T) {
 				t.Fatalf("step %d: %d active alarms: %v", i, len(active), err)
 			}
 		}
-		// 3) fire-modbus-tcp: MBAP leakage alarm frame -> ELECTRICAL_FIRE alarm
+		// 3) fire-modbus-tcp：MBAP 漏电告警帧 -> 触发 ELECTRICAL_FIRE 告警
 		mbConn := dialReady(mbAddr)
 		defer mbConn.Close()
 		mbConn.SetDeadline(time.Now().Add(6 * time.Second))
@@ -357,7 +356,7 @@ func TestProtocolUpgradeImpactRegressionAndFloorplanEvents(t *testing.T) {
 	})
 	_, _, _ = repo.UpsertAlarm(ctx, model.Alarm{ID: "alarm-1", TenantID: "t1", DeviceID: "dev-1", AlarmType: "SMOKE_DETECTED", AlarmLevel: "HIGH", Status: "ACTIVE", LastTriggeredAt: now})
 
-	// 1. Upgrade impact preview reports affected devices, property diff, and broken rule.
+	// 1. 升级影响预览返回受影响设备、属性差异以及受影响的告警规则。
 	req := httptest.NewRequest(http.MethodGet, "/api/v2/products/prod-1/protocol-binding/impact?protocolId=demo-proto&version=2.0.0", nil)
 	req.Header.Set("Authorization", "Bearer "+adminToken)
 	rec := httptest.NewRecorder()
@@ -376,7 +375,7 @@ func TestProtocolUpgradeImpactRegressionAndFloorplanEvents(t *testing.T) {
 		t.Fatalf("expected 1 affected rule, got %#v", impact["affectedRules"])
 	}
 
-	// 2. Historical raw regression runs against archived messages.
+	// 2. 针对历史归档原始报文执行回归测试。
 	raw := model.RawMessage{
 		MessageID: "raw-hist-1", TenantID: "t1", ProductID: "prod-1", DeviceID: "dev-1",
 		Protocol: "iot-standard", PayloadFormat: "json", ReceivedAt: now,
@@ -404,7 +403,7 @@ func TestProtocolUpgradeImpactRegressionAndFloorplanEvents(t *testing.T) {
 		t.Fatalf("unexpected regress result: %#v", regOut)
 	}
 
-	// 3. A user with only menu:floorplan receives alarms and device states from /api/v1/events.
+	// 3. 仅拥有 menu:floorplan 权限的用户也可从 /api/v1/events 获取告警与设备状态。
 	roleReq := httptest.NewRequest(http.MethodPost, "/api/v1/access/roles", strings.NewReader(`{"id":"floor-only","name":"平面值班","permissions":["menu:floorplan"]}`))
 	roleReq.Header.Set("Authorization", "Bearer "+adminToken)
 	roleReq.Header.Set("Content-Type", "application/json")
@@ -452,7 +451,7 @@ func TestProtocolUpgradeImpactRegressionAndFloorplanEvents(t *testing.T) {
 }
 
 func TestProtocolVariantsRelativeEntrypointImpactPaginationAndIngressHexRaw(t *testing.T) {
-	// 1. storeProtocolVariants normalizes relative entrypoint paths like "./bin/worker".
+	// 1. storeProtocolVariants 会规范化类似 "./bin/worker" 的相对入口路径。
 	root := t.TempDir()
 	dir := filepath.Join(root, "protocol-releases", "t1", "demo", "1.0.0")
 	if err := os.MkdirAll(dir, 0o700); err != nil {
@@ -482,7 +481,7 @@ func TestProtocolVariantsRelativeEntrypointImpactPaginationAndIngressHexRaw(t *t
 		t.Fatalf("foreign variant missing: %+v", artifact)
 	}
 
-	// 2. previewRaw with hex PayloadFormat accepts hex frames containing A-F even with a non-hex snapshot.
+	// 2. PayloadFormat 为 hex 时，即使快照为非 hex 格式，previewRaw 也应接受含 A-F 的 hex 帧。
 	snap := &model.RawMessage{MessageID: "raw_1", TenantID: "t1", PayloadFormat: "json", Payload: json.RawMessage(`{"a":1}`)}
 	hexRelease := model.ProtocolRelease{TenantID: "t1", ProtocolID: "p", Version: "1.0.0", Transport: "TCP", PayloadFormat: "hex"}
 	raw, err := previewRaw(hexRelease, "dev-1", 1000, "AABBCC", json.RawMessage(`null`), snap)
@@ -493,7 +492,7 @@ func TestProtocolVariantsRelativeEntrypointImpactPaginationAndIngressHexRaw(t *t
 		t.Fatalf("unexpected preview raw: format=%q payload=%s", raw.PayloadFormat, string(raw.Payload))
 	}
 
-	// 3. productProtocolBindingImpact paginates beyond 500 devices for online/offline counts.
+	// 3. productProtocolBindingImpact 在超过 500 台设备时能正确分页统计在线/离线数量。
 	ctx := context.Background()
 	repo := memory.NewRepository()
 	_ = repo.SaveProduct(ctx, model.Product{TenantID: "t1", ID: "prod-many", Name: "批量设备", Status: "ENABLED"})

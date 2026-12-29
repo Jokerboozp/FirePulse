@@ -15,8 +15,7 @@ import (
 
 const (
 	healthInspectionEstimateDefault = 45 * time.Second
-	// A running job refreshes updatedAt every tick. Without a refresh for this
-	// long its process has stopped, so readers mark the job interrupted.
+	// 运行中任务每次心跳都会刷新 updatedAt；超过此时长未刷新说明进程已停止，读取方将其标记为中断。
 	healthInspectionStaleAfter   = 30 * time.Second
 	healthInspectionStoreTimeout = 5 * time.Second
 )
@@ -42,7 +41,7 @@ func (s *Server) runHealthInspection(w http.ResponseWriter, r *http.Request) {
 	write(w, http.StatusAccepted, healthInspectionJobView(job))
 }
 
-// identity is the caller; the job keeps it for its AI advice run.
+// identity 为任务发起人身份，供巡检流程后续生成 AI 建议时复用。
 func (s *Server) startHealthInspectionJob(ctx context.Context, tenantID, actor string, identity ports.AIRunIdentity, resumeID string, scope model.InspectionScope) (model.HealthInspectionJob, error) {
 	existing, found, err := s.loadHealthInspectionJob(ctx, tenantID)
 	if err != nil {
@@ -116,8 +115,7 @@ func (s *Server) startHealthInspectionJob(ctx context.Context, tenantID, actor s
 	return job, nil
 }
 
-// loadHealthInspectionJob returns the tenant's newest job. A running job whose
-// heartbeat stopped is marked interrupted instead of staying running forever.
+// loadHealthInspectionJob 返回租户最新的巡检任务；心跳已停止的运行中任务会标记为中断，避免永久停留在运行态。
 func (s *Server) loadHealthInspectionJob(ctx context.Context, tenantID string) (model.HealthInspectionJob, bool, error) {
 	return loadProgressJob(
 		func() (model.HealthInspectionJob, error) {
@@ -182,8 +180,7 @@ func (s *Server) runHealthInspectionJob(job model.HealthInspectionJob, identity 
 	)
 }
 
-// storeRunningHealthInspectionJob saves a progress heartbeat. A transient store
-// error keeps the job running; it is only abandoned once marked interrupted.
+// storeRunningHealthInspectionJob 保存进度心跳；短暂存储错误不终止任务，仅在任务已被标记中断时放弃。
 func (s *Server) storeRunningHealthInspectionJob(job model.HealthInspectionJob) bool {
 	return storeProgressHeartbeat(s.log, "save health inspection progress failed", job.TenantID, job.ID, "", "", func(ctx context.Context) (bool, error) {
 		return s.engine.Repo.UpdateRunningHealthInspectionJob(ctx, job)
@@ -238,8 +235,7 @@ func healthInspectionJobView(job model.HealthInspectionJob) map[string]any {
 	return view
 }
 
-// Scheduled runs discover active tenants dynamically and merge them with the
-// explicitly configured AdminTenants list so every active tenant gets its own report.
+// 定时巡检动态发现活跃租户，并与显式配置的 AdminTenants 合并，确保每个活跃租户都能生成独立报告。
 func (s *Server) RunScheduledInspectionOnce(ctx context.Context) error {
 	if s.ai == nil || s.plugins == nil {
 		return nil

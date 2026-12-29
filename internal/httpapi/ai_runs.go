@@ -28,7 +28,7 @@ func (s *Server) aiWorkflowRuns(w http.ResponseWriter, r *http.Request) {
 		workflowRunProblem(w, err)
 		return
 	}
-	// Keep the tenant boundary even when a runtime adapter returns extra rows.
+	// 即使运行时适配器返回了额外记录，也严格保持租户隔离边界。
 	visible := []ports.AIWorkflowRun{}
 	for _, item := range items {
 		if item.TenantID == claims(r).TenantID {
@@ -74,8 +74,7 @@ func workflowRunProblem(w http.ResponseWriter, err error) {
 	}
 }
 
-// aiRunFilter reads the run history filters; a missing range covers the
-// last 30 days.
+// aiRunFilter 解析运行历史筛选条件；未指定时间范围时默认覆盖最近 30 天。
 func aiRunFilter(r *http.Request) ports.AIRunFilter {
 	q := r.URL.Query()
 	f := ports.AIRunFilter{TenantID: claims(r).TenantID, WorkflowID: strings.TrimSpace(q.Get("workflowId")), Status: strings.ToUpper(strings.TrimSpace(q.Get("status"))), Start: i64(q.Get("start")), End: i64(q.Get("end"))}
@@ -87,7 +86,7 @@ func aiRunFilter(r *http.Request) ports.AIRunFilter {
 	return f
 }
 
-// aiRunHistory lists finished runs with their sizes, token usage and outcome.
+// aiRunHistory 列出已结束的运行记录及其规模、词元用量与执行结果。
 func (s *Server) aiRunHistory(w http.ResponseWriter, r *http.Request) {
 	if devicescope.Limited(r.Context()) {
 		problem(w, http.StatusForbidden, "查看 AI 运行记录需要当前租户全部设备的访问权限")
@@ -105,7 +104,7 @@ func (s *Server) aiRunHistory(w http.ResponseWriter, r *http.Request) {
 	write(w, http.StatusOK, map[string]any{"items": items, "total": total, "available": true})
 }
 
-// aiRunUsage sums runs per day and workflow for the same filters.
+// aiRunUsage 按相同筛选条件统计每日及各工作流的运行用量。
 func (s *Server) aiRunUsage(w http.ResponseWriter, r *http.Request) {
 	if devicescope.Limited(r.Context()) {
 		problem(w, http.StatusForbidden, "查看 AI 运行记录需要当前租户全部设备的访问权限")

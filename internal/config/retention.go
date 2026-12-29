@@ -8,17 +8,16 @@ import (
 	"time"
 )
 
-// RetentionConfig bounds how long traffic-driven data stays in PostgreSQL.
-// A value of 0 days keeps the data forever. Business records that the operator
-// edits (devices, rules, users) are never purged by this policy.
+// RetentionConfig 限制流量驱动型数据在 PostgreSQL 中的保留时长。
+// 天数为 0 表示永久保留。由运维人员维护的业务记录（设备、规则、用户）
+// 不会被此策略清理。
 type RetentionConfig struct {
 	Enabled bool
-	// At is the time of day ("HH:MM", in Timezone) of the daily run.
+	// At 是每日清理任务的执行时刻（格式 "HH:MM"，按 Timezone 解释）。
 	At string
-	// Timezone defines the daily retention schedule time zone.
+	// Timezone 定义每日数据保留清理任务的时区。
 	Timezone string
-	// BatchSize rows are deleted per statement, with a short pause between
-	// statements so purging never monopolizes the database.
+	// BatchSize 控制每条语句删除的行数，语句间短暂休眠以避免清理独占数据库。
 	BatchSize  int
 	BatchPause time.Duration
 
@@ -29,8 +28,7 @@ type RetentionConfig struct {
 	StateEventDays  int
 	AILogDays       int
 	ReservationDays int
-	// TaskDays keeps finished commands, onboarding batches, replays and
-	// health inspections.
+	// TaskDays 控制已完成指令、接入批次、回放记录和健康巡检记录的保留天数。
 	TaskDays       int
 	retentionError error
 }
@@ -73,7 +71,7 @@ func loadRetention() RetentionConfig {
 	return c
 }
 
-// daysValue accepts 0 (keep forever), unlike intValue.
+// daysValue 与 intValue 不同，允许 0（表示永久保留）。
 func daysValue(name string, fallback int) (int, error) {
 	raw := strings.TrimSpace(os.Getenv(name))
 	if raw == "" {
@@ -86,7 +84,7 @@ func daysValue(name string, fallback int) (int, error) {
 	return v, nil
 }
 
-// Validate reports malformed retention settings.
+// Validate 检查数据保留配置是否合法。
 func (c RetentionConfig) Validate() error {
 	if c.retentionError != nil {
 		return c.retentionError
@@ -97,16 +95,14 @@ func (c RetentionConfig) Validate() error {
 	if _, err := time.LoadLocation(c.Timezone); err != nil {
 		return fmt.Errorf("IOT_RETENTION_TIMEZONE is not a valid time zone")
 	}
-	// Deduplication of retransmitted raw messages relies on the reservation
-	// and the raw index; the reservation must not outlive the raw index.
+	// 重传原始报文的去重依赖预留记录与原始索引；预留记录保留期不能长于原始索引。
 	if c.ReservationDays == 0 || (c.RawDays > 0 && c.ReservationDays > c.RawDays) {
 		return fmt.Errorf("IOT_RETENTION_RESERVATION_DAYS must be between 1 and IOT_RETENTION_RAW_DAYS")
 	}
 	return nil
 }
 
-// Cutoff returns the oldest instant to keep for a retention of days, or the
-// zero time when days is 0 (keep forever).
+// Cutoff 返回指定保留天数下应保留的最早时间点；天数为 0（永久保留）时返回零值时间。
 func Cutoff(now time.Time, days int) time.Time {
 	if days <= 0 {
 		return time.Time{}

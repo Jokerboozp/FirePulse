@@ -1,6 +1,5 @@
-// Package logctx carries request identity into log records: every record
-// logged with a request context gets the request ID and, once authenticated,
-// the tenant and user, so one request's records can be found together.
+// Package logctx 将请求身份信息注入日志记录：所有携带请求上下文的日志都会附加请求 ID，
+// 并在认证通过后附加租户与用户，便于关联查询同一次请求的完整日志。
 package logctx
 
 import (
@@ -13,23 +12,22 @@ import (
 
 type requestIDKey struct{}
 
-// WithRequestID returns ctx carrying the request ID.
+// WithRequestID 返回携带请求 ID 的上下文。
 func WithRequestID(ctx context.Context, id string) context.Context {
 	return context.WithValue(ctx, requestIDKey{}, id)
 }
 
-// RequestID returns the request ID carried by ctx, if any.
+// RequestID 返回 ctx 中携带的请求 ID（若存在）。
 func RequestID(ctx context.Context) string {
 	id, _ := ctx.Value(requestIDKey{}).(string)
 	return id
 }
 
-// Handler adds requestId, tenantId and user from the record's context.
-// Records logged without a context (slog.Info rather than InfoContext) are
-// passed through unchanged.
+// Handler 从日志记录的上下文中提取并附加 requestId、tenantId 和 user 属性。
+// 未携带上下文的日志（如 slog.Info 而非 InfoContext）原样透传。
 type Handler struct{ slog.Handler }
 
-// NewHandler wraps next.
+// NewHandler 包装底层 slog.Handler。
 func NewHandler(next slog.Handler) *Handler { return &Handler{Handler: next} }
 
 func (h *Handler) Handle(ctx context.Context, r slog.Record) error {

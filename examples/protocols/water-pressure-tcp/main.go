@@ -9,12 +9,12 @@ import (
 	"iot-platform/pkg/protocolsdk"
 )
 
-// Frame format (10 bytes):
-// [0..1] Header: 0xAA 0x55
-// [2..5] DeviceID uint32 big-endian -> "hydrant-<id>"
-// [6..7] Pressure (0.1 kPa) uint16 big-endian
-// [8]    Battery % uint8
-// [9]    Flags (bit0=valve_open, bit1=low_pressure_fault)
+// 帧格式（10 字节）：
+// [0..1] 帧头：0xAA 0x55
+// [2..5] 设备 ID，uint32 大端 -> "hydrant-<id>"
+// [6..7] 管网水压（单位 0.1 kPa），uint16 大端
+// [8]    电池电量（%），uint8
+// [9]    状态标志位（bit0=valve_open，bit1=low_pressure_fault）
 type waterPressureProtocol struct{}
 
 func ptr(v float64) *float64 { return &v }
@@ -89,9 +89,9 @@ func (waterPressureProtocol) Decode(raw []byte, ctx protocolsdk.Context) (protoc
 }
 
 func (waterPressureProtocol) Samples() []protocolsdk.Sample {
-	// Device 1001 (0x000003E9), Pressure 450.0 kPa (4500 = 0x1194), Battery 92 (0x5C), Flags 0x00
+	// 设备 1001（0x000003E9），水压 450.0 kPa（4500 = 0x1194），电量 92（0x5C），标志位 0x00
 	normal := hex.EncodeToString([]byte{0xAA, 0x55, 0x00, 0x00, 0x03, 0xE9, 0x11, 0x94, 0x5C, 0x00})
-	// Device 1001, Pressure 50.0 kPa (500 = 0x01F4), Battery 90 (0x5A), Flags 0x02
+	// 设备 1001，水压 50.0 kPa（500 = 0x01F4），电量 90（0x5A），标志位 0x02
 	low := hex.EncodeToString([]byte{0xAA, 0x55, 0x00, 0x00, 0x03, 0xE9, 0x01, 0xF4, 0x5A, 0x02})
 	return []protocolsdk.Sample{
 		{

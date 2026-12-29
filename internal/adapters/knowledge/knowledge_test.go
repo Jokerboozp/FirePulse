@@ -20,7 +20,7 @@ func TestLocalDeleteKnowledgeDocumentKeepsOtherDocumentsAndTenants(t *testing.T)
 			t.Fatal(err)
 		}
 	}
-	// Deleting with a specific workflowID removes only that workflow's chunks.
+	// 指定 workflowID 删除时，仅移除该工作流下的分片。
 	if err := index.DeleteKnowledgeDocument(ctx, "one", "remove", "wf-a"); err != nil {
 		t.Fatal(err)
 	}
@@ -28,7 +28,7 @@ func TestLocalDeleteKnowledgeDocumentKeepsOtherDocumentsAndTenants(t *testing.T)
 	if err != nil || len(chunks) != 1 || chunks[0].ChunkID != "a2" {
 		t.Fatalf("scoped delete left unexpected chunks=%#v err=%v", chunks, err)
 	}
-	// Empty workflowID deletes remaining chunks of that document in the tenant.
+	// workflowID 为空时，删除该租户下此文档的全部剩余分片。
 	if err := index.DeleteKnowledgeDocument(ctx, "one", "remove", ""); err != nil {
 		t.Fatal(err)
 	}

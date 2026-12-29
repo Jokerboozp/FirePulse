@@ -73,8 +73,8 @@ func buildPropertyHistoryChartAndEvidence(args, result string) (map[string]any, 
 		"points":   wire,
 	}
 
-	// Build compact, chronologically ordered evidence in model.ReportZone (CST)
-	// so both ops-assistant and trend_expert read timestamps matching the UI chart.
+	// 按 model.ReportZone（东八区）构造按时间排序的紧凑证据，
+	// 确保 ops-assistant 与 trend_expert 看到的时间戳与前端图表一致。
 	formatTS := func(ms int64) string {
 		return time.UnixMilli(ms).In(model.ReportZone).Format("2006-01-02 15:04:05")
 	}

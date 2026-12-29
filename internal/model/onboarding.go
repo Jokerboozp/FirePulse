@@ -1,7 +1,6 @@
 package model
 
-// OnboardingBundle is persisted atomically; existing products/releases are
-// never replaced by an onboarding request.
+// OnboardingBundle 以原子方式持久化；接入请求绝不覆盖已存在的产品或协议发布版本。
 type OnboardingBundle struct {
 	Product      *Product
 	ReuseProfile bool

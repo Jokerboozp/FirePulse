@@ -17,8 +17,8 @@ import (
 	"testing"
 )
 
-// A literal 500 written with problem() drops the error and the reference the
-// operations guide tells operators to search for; handlers use s.fail.
+// 直接用 problem() 返回字面量 500 会丢失错误详情与运维排障手册要求检索的追踪编号，
+// 因此各处理函数统一使用 s.fail。
 func TestHandlersReportInternalErrorsWithReference(t *testing.T) {
 	files, err := filepath.Glob("*.go")
 	if err != nil {

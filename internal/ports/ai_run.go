@@ -7,9 +7,8 @@ import (
 	"iot-platform/internal/model"
 )
 
-// AIRequestError rejects an AI request for a reason the user can act on
-// (a permission, an invalid question, a missing knowledge grant). Status is
-// the HTTP status to answer; Message is shown to the user as is.
+// AIRequestError 表示因用户可处理的业务原因（权限不足、问题无效、缺少知识库授权等）而拒绝 AI 请求。
+// Status 为返回的 HTTP 状态码，Message 原样展示给用户。
 type AIRequestError struct {
 	Status  int
 	Message string
@@ -17,7 +16,7 @@ type AIRequestError struct {
 
 func (e *AIRequestError) Error() string { return e.Message }
 
-// AIRejected builds an AIRequestError.
+// AIRejected 构造一个 AIRequestError。
 func AIRejected(status int, message string) error {
 	return &AIRequestError{Status: status, Message: message}
 }
@@ -26,8 +25,7 @@ var ErrAIWorkflowRunNotFound = errors.New("AI 工作流已结束或不存在")
 var ErrAIWorkflowManagementUnavailable = errors.New("当前 AI 工作流引擎不支持运行管理")
 var ErrAIWorkflowStopped = errors.New("AI 工作流已被管理员强制停止")
 
-// PublicAIError is safe for records and events delivered to users. Provider
-// failures can include upstream response bodies and internal service details.
+// PublicAIError 返回可安全用于日志记录和用户提示的错误信息，避免暴露上游模型响应体或内部服务细节。
 func PublicAIError(err error) string {
 	var rejected *AIRequestError
 	switch {
@@ -46,7 +44,7 @@ func PublicAIError(err error) string {
 	}
 }
 
-// AIWorkflowRun contains operational metadata only, never prompts or credentials.
+// AIWorkflowRun 仅包含运行元数据，绝不包含提示词或凭据。
 type AIWorkflowRun struct {
 	RunID        string `json:"runId"`
 	TenantID     string `json:"tenantId"`
@@ -63,50 +61,46 @@ type AIWorkflowRunManager interface {
 	StopWorkflowRun(context.Context, string, string) error
 }
 
-// AIRunIdentity is the account an AI business run acts for. Browser users
-// keep ManagedUser so the MCP endpoint re-checks their current permissions and
-// device scope on every tool call; other accounts, such as the configured
-// administrator, have only the tool scopes listed here.
+// AIRunIdentity 表示业务 AI 运行所代表的调用账号。
+// 浏览器用户标记 ManagedUser=true，以便 MCP 端点在每次工具调用时实时重检权限与设备范围；
+// 其他账号（如内置配置管理员）仅拥有此处列出的工具作用域。
 type AIRunIdentity struct {
 	TenantID       string
 	Username       string
 	ManagedUser    bool
 	SessionVersion int64
-	// AccessVersion binds preloaded evidence to the permissions and device scope
-	// at request time. A changed grant invalidates the entire pending prompt.
+	// AccessVersion 将预加载证据绑定到请求时的权限与设备范围；授权变化后整条待处理提示词将失效。
 	AccessVersion string
-	// Scopes are the MCP tool scopes the caller may use.
+	// Scopes 为调用方允许使用的 MCP 工具作用域列表。
 	Scopes []string
-	// Permissions preserves the caller's menu/API permissions for in-process tool checks.
+	// Permissions 保留调用方的菜单/API 权限，用于进程内工具鉴权。
 	Permissions []string
 }
 
 type aiRunIdentityKey struct{}
 
-// WithAIRunIdentity attaches the caller's identity to a business AI run.
+// WithAIRunIdentity 将调用方身份附加到业务 AI 运行的上下文中。
 func WithAIRunIdentity(ctx context.Context, identity AIRunIdentity) context.Context {
 	return context.WithValue(ctx, aiRunIdentityKey{}, identity)
 }
 
-// AIRunIdentityFrom returns the identity; business runs fail without one rather
-// than silently acting as the system.
+// AIRunIdentityFrom 从上下文中提取调用方身份；缺少身份时业务运行应失败，严禁静默以系统身份执行。
 func AIRunIdentityFrom(ctx context.Context) (AIRunIdentity, bool) {
 	identity, ok := ctx.Value(aiRunIdentityKey{}).(AIRunIdentity)
 	return identity, ok && identity.Username != ""
 }
 
-// MCPToolScope is the token scope that allows one platform MCP tool.
+// MCPToolScope 返回授权调用单个平台 MCP 工具的令牌作用域。
 func MCPToolScope(tool string) string { return "mcp:tool:" + tool }
 
-// AIKnowledgeRunScope limits the knowledge tool to one Agent's documents.
+// AIKnowledgeRunScope 将知识库检索工具限定在单个 Agent 关联的文档范围内。
 type AIKnowledgeRunScope struct {
 	WorkflowID string
 	TopK       int
 	MinScore   float64
 }
 
-// AIRunFilter selects finished AI runs; Start and End bound StartedAt in
-// milliseconds and are ignored when zero.
+// AIRunFilter 筛选已结束的 AI 运行记录；Start 与 End 以毫秒限定 StartedAt，为 0 时忽略。
 type AIRunFilter struct {
 	TenantID, Actor, WorkflowID, Status string
 	RunIDs                              []string
@@ -114,30 +108,27 @@ type AIRunFilter struct {
 	Limit, Offset                       int
 }
 
-// AIRunStore keeps the finished record of each AI run for cost and quality
-// review. It is separate from Repository and obtained from the unwrapped store.
+// AIRunStore 持久化每次 AI 运行的结束记录，用于成本与质量复盘。
+// 该接口独立于 Repository，从解包后的底层存储获取。
 type AIRunStore interface {
 	SaveAIRun(context.Context, model.AIRunRecord) error
-	// ListAIRuns returns runs newest first and the filtered total.
+	// ListAIRuns 按最新在前返回运行记录及筛选后的总数。
 	ListAIRuns(context.Context, AIRunFilter) ([]model.AIRunRecord, int, error)
-	// AIRunUsage sums runs per report day and workflow, oldest day first.
+	// AIRunUsage 按报表日与工作流汇总运行数据，按日期从早到晚排序。
 	AIRunUsage(context.Context, AIRunFilter) ([]model.AIRunUsage, error)
 }
 
-// ErrAIConversationAccessChanged means a turn targets a conversation started
-// under a different access version; the turn is not stored there.
+// ErrAIConversationAccessChanged 表示本次轮次目标会话在另一访问权限版本下创建，拒绝追加写入。
 var ErrAIConversationAccessChanged = errors.New("权限或设备范围已变化，请新建对话")
 
-// AIConversationStore keeps assistant conversations per tenant and user. Every
-// method is scoped by tenant, actor and access version; another user's or an
-// outdated conversation reads as model.ErrNotFound.
+// AIConversationStore 按租户与用户保存助手会话。
+// 所有方法均按租户、操作人及访问权限版本隔离；他人的会话或过期权限版本的会话均按 model.ErrNotFound 处理。
 type AIConversationStore interface {
-	// AppendAIConversationTurn creates the conversation if needed and appends
-	// messages after its last one.
+	// AppendAIConversationTurn 按需创建会话，并在末尾追加本轮消息。
 	AppendAIConversationTurn(ctx context.Context, conversation model.AIConversation, messages []model.AIConversationMessage) error
-	// ListAIConversations returns the newest conversations first.
+	// ListAIConversations 按最新在前返回会话列表。
 	ListAIConversations(ctx context.Context, tenantID, actor, workflowID, accessVersion string, limit int) ([]model.AIConversation, error)
-	// GetAIConversation returns the conversation and its last limit messages in order.
+	// GetAIConversation 返回会话及按顺序排列的最近 limit 条消息。
 	GetAIConversation(ctx context.Context, tenantID, actor, id, accessVersion string, limit int) (model.AIConversation, []model.AIConversationMessage, error)
 	DeleteAIConversation(ctx context.Context, tenantID, actor, id string) error
 }

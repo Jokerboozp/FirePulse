@@ -30,7 +30,7 @@ func TestRawMarksSanitizesUTF8AndDrainsQueue(t *testing.T) {
 	marks := newRawMarks(repo)
 	defer marks.close()
 
-	// Simulate an upstream message containing truncated invalid UTF-8 and a NUL byte alongside a normal row in the same month.
+	// 模拟上游消息在同一月份中同时包含截断的非法 UTF-8、NUL 字节以及一条正常记录。
 	badMsg := strings.Repeat("中文错误信息", 90)[:512] + "\x00tail"
 	marks.addParsed("t-marks", "raw-bad", now, now+10, badMsg)
 	marks.addParsed("t-marks", "raw-ok", now, now+20, "")
@@ -54,7 +54,7 @@ func TestRawMarksSanitizesUTF8AndDrainsQueue(t *testing.T) {
 
 func TestRawMarksDropsPoisonEntryAfterMaxRetries(t *testing.T) {
 	repo := testRepository(t)
-	pool := repo.pool
+	db := repo.db
 	ctx := context.Background()
 	now := time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC).UnixMilli()
 	if err := repo.EnsurePartitions(ctx, time.UnixMilli(now)); err != nil {
@@ -68,9 +68,8 @@ func TestRawMarksDropsPoisonEntryAfterMaxRetries(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Add a trigger that raises an error only for 'raw-poison' so the batch fails
-	// and we verify isolation + retry exhaustion without poisoning 'raw-good'.
-	if _, err := pool.Exec(ctx, `
+	// 添加仅对 'raw-poison' 报错的触发器以触发整批失败，从而验证单条隔离与重试耗尽不会波及 'raw-good'。
+	if err := db.WithContext(ctx).Exec(`
 CREATE OR REPLACE FUNCTION reject_poison_raw_mark() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
   IF NEW.message_id = 'raw-poison' THEN
@@ -80,11 +79,11 @@ BEGIN
 END $$;
 DROP TRIGGER IF EXISTS raw_archive_index_poison_test ON raw_archive_index;
 CREATE TRIGGER raw_archive_index_poison_test BEFORE UPDATE ON raw_archive_index
-FOR EACH ROW EXECUTE FUNCTION reject_poison_raw_mark();`); err != nil {
+FOR EACH ROW EXECUTE FUNCTION reject_poison_raw_mark();`).Error; err != nil {
 		t.Fatal(err)
 	}
 	defer func() {
-		_, _ = pool.Exec(context.Background(), `DROP TRIGGER IF EXISTS raw_archive_index_poison_test ON raw_archive_index; DROP FUNCTION IF EXISTS reject_poison_raw_mark();`)
+		_ = db.WithContext(context.Background()).Exec(`DROP TRIGGER IF EXISTS raw_archive_index_poison_test ON raw_archive_index; DROP FUNCTION IF EXISTS reject_poison_raw_mark();`).Error
 	}()
 	if _, err := repo.SaveRawIndex(ctx, model.RawArchiveIndex{
 		MessageID: "raw-poison", TenantID: "t-poison", ProductID: "p", DeviceID: "d",

@@ -28,8 +28,8 @@ import (
 	"time"
 )
 
-// Cipher seals channel secrets with a key derived from the deployment
-// secret; the additional data binds a sealed value to its tenant and channel.
+// Cipher 使用部署密钥派生的密钥加密通知渠道凭据；
+// 附加认证数据将密文绑定到对应租户与渠道。
 type Cipher struct{ aead cipher.AEAD }
 
 func NewCipher(secret string) (*Cipher, error) {
@@ -78,7 +78,7 @@ func (c *Cipher) Open(tenant, channel, value string) (ChannelSecret, error) {
 	return out, nil
 }
 
-// Message is one rendered notification.
+// Message 表示渲染后的单条通知消息。
 type Message struct {
 	Title      string
 	Text       string
@@ -90,20 +90,18 @@ type Message struct {
 	Location   string
 	Level      string
 	Content    string
-	// Event is the structured payload of signed webhooks.
+	// Event 为签名 Webhook 的结构化事件载荷。
 	Event map[string]any
 }
 
-// officialHosts are the robot API hosts; other hosts must be allowed
-// explicitly through IOT_NOTIFY_ALLOWED_CIDRS (for gateways and tests).
+// officialHosts 为官方机器人 API 域名；其他地址须通过 IOT_NOTIFY_ALLOWED_CIDRS 显式放行（用于网关与测试）。
 var officialHosts = map[string][]string{
 	ChannelWeCom:    {"qyapi.weixin.qq.com"},
 	ChannelDingTalk: {"oapi.dingtalk.com"},
 	ChannelFeishu:   {"open.feishu.cn", "open.larksuite.com"},
 }
 
-// Sender delivers messages and guards outbound addresses: public addresses
-// are allowed, private, loopback and link-local ones only inside Allowed.
+// Sender 负责投递通知并校验出站地址：允许公网地址，私网、回环及链路本地地址仅在 Allowed 范围内放行。
 type Sender struct {
 	Allowed []*net.IPNet
 	Timeout time.Duration
@@ -121,15 +119,13 @@ func NewSender(allowed []*net.IPNet) *Sender {
 	return s
 }
 
-// allowedIP applies the shared outbound policy: public addresses, plus the
-// private networks in Allowed; cloud metadata and link-local never.
+// allowedIP 应用共享出站策略：允许公网地址及 Allowed 中的私网段，严禁云元数据与链路本地地址。
 func (s *Sender) allowedIP(ip net.IP) bool {
 	addr, ok := netip.AddrFromSlice(ip)
 	return ok && netguard.Policy{Allowed: netguard.FromIPNets(s.Allowed)}.AllowedAddr(addr)
 }
 
-// control checks the address actually dialled, after DNS resolution, so a
-// public name resolving to an internal address is refused.
+// control 在 DNS 解析后校验实际拨号地址，防止公网域名解析到内网地址。
 func (s *Sender) control(_, address string, _ syscall.RawConn) error {
 	host, _, err := net.SplitHostPort(address)
 	if err != nil {
@@ -142,7 +138,7 @@ func (s *Sender) control(_, address string, _ syscall.RawConn) error {
 	return nil
 }
 
-// ValidateTarget checks a channel's URL or SMTP host before it is saved.
+// ValidateTarget 在保存渠道前校验其 URL 或 SMTP 主机配置。
 func (s *Sender) ValidateTarget(kind string, cfg ChannelConfig, secret ChannelSecret) error {
 	if kind == ChannelSMTP {
 		if cfg.Host == "" || cfg.Port <= 0 || cfg.Port > 65535 || cfg.From == "" {
@@ -159,8 +155,7 @@ func (s *Sender) ValidateTarget(kind string, cfg ChannelConfig, secret ChannelSe
 	}
 	hosts, official := officialHosts[kind]
 	if !official {
-		// Messages carry alarm details and often a token in the URL; plain
-		// HTTP is accepted only for gateways on the local network.
+		// 通知消息携带告警详情且 URL 常含令牌，明文 HTTP 仅允许局域网内网关使用。
 		if u.Scheme != "https" && !netguard.LocalHost(u.Hostname()) {
 			return errors.New("自定义 Webhook 须使用 HTTPS，明文 HTTP 只用于局域网内的网关")
 		}
@@ -184,7 +179,7 @@ func (s *Sender) ValidateTarget(kind string, cfg ChannelConfig, secret ChannelSe
 	return fmt.Errorf("机器人地址须为 %s", strings.Join(hosts, " 或 "))
 }
 
-// URLHint keeps only the scheme and host of a secret URL.
+// URLHint 仅保留敏感 URL 的协议方案与主机部分。
 func URLHint(raw string) string {
 	u, err := url.Parse(raw)
 	if err != nil || u.Host == "" {
@@ -332,8 +327,7 @@ func (s *Sender) sendMobileTemplate(ctx context.Context, kind string, cfg Channe
 		return nil
 	}
 
-	// If template references {{mobile}} (or URL query references {{mobile}}),
-	// dispatch per mobile; otherwise send one batch request.
+	// 若模板或 URL 查询串引用了 {{mobile}}，则按手机号逐条发送；否则发送单次批量请求。
 	perMobile := strings.Contains(tmpl, "{{mobile}}") || strings.Contains(secret.URL, "{{mobile}}")
 	if !perMobile {
 		return sendOne(secret.URL, renderBody(m.Mobiles[0], m.Mobiles))
@@ -384,7 +378,7 @@ func (s *Sender) post(ctx context.Context, target string, body []byte, headers m
 	return out, nil
 }
 
-// sanitize removes the URL, which carries the robot token, from errors.
+// sanitize 从错误信息中剔除含机器人令牌的原始 URL。
 func sanitize(err error, target string) error {
 	text := strings.ReplaceAll(err.Error(), target, URLHint(target))
 	if u, parseErr := url.Parse(target); parseErr == nil && u.RawQuery != "" {
@@ -413,8 +407,8 @@ func (s *Sender) postRobot(ctx context.Context, target string, body map[string]a
 	return nil
 }
 
-// postWebhook signs the body: X-IoT-Signature = hex(HMAC-SHA256(secret,
-// timestamp + "." + body)) with X-IoT-Timestamp in Unix seconds.
+// postWebhook 对请求体进行签名：X-IoT-Signature = hex(HMAC-SHA256(secret,
+// timestamp + "." + body))，其中 X-IoT-Timestamp 为 Unix 秒级时间戳。
 func (s *Sender) postWebhook(ctx context.Context, secret ChannelSecret, m Message) error {
 	event := m.Event
 	if event == nil {

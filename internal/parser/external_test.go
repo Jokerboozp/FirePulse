@@ -40,7 +40,7 @@ func main(){var request struct{Version int; Operation string; Raw struct{Payload
 	if m.TenantID != "tenant_001" || m.DeviceID != "device_1" || m.Parser != GoProtocolParserName {
 		t.Fatalf("worker changed protected identity or parser metadata: %#v", m)
 	}
-	// A constant worker message ID would make every later message a duplicate.
+	// 若采信 Worker 返回的常量消息 ID，后续每条消息都会被误判为重复。
 	if m.MessageID != "msg_external" || m.Tags["workerMessageId"] != "constant-id" {
 		t.Fatalf("message ID must follow the raw message, worker ID kept as a tag: %q %v", m.MessageID, m.Tags)
 	}
@@ -64,7 +64,7 @@ import("encoding/json";"os")
 func main(){var in map[string]any;if json.NewDecoder(os.Stdin).Decode(&in)!=nil{os.Exit(2)};if in["operation"]!="decode" || in["version"]!=float64(2){os.Exit(3)};_ = json.NewEncoder(os.Stdout).Encode(map[string]any{"standardMessage":map[string]any{"messageType":"PROPERTY_REPORT","properties":in["state"]}})}`)
 	config := map[string]any{"artifact": map[string]any{"path": filepath.Base(worker), "sha256": fileDigest(t, worker), "runtime": "go-protocol-v2"}}
 	raw := model.RawMessage{MessageID: "raw_state", Metadata: map[string]any{"protocolState": map[string]any{"sequence": float64(17)}}}
-	// The persisted JSON representation must reproduce the same context.
+	// 持久化后的 JSON 序列化形式必须能够还原出相同的解析上下文。
 	archived, _ := json.Marshal(raw)
 	var replay model.RawMessage
 	_ = json.Unmarshal(archived, &replay)
@@ -138,8 +138,7 @@ func TestArtifactVerificationCacheDetectsReplacedBinary(t *testing.T) {
 			t.Fatalf("verification %d: %v", i, err)
 		}
 	}
-	// Same size, different content and modification time: the cached result
-	// must not be trusted.
+	// 文件大小相同但内容与修改时间已变：不得信任缓存的校验结果。
 	if err := os.WriteFile(path, []byte("worker-binary-v2"), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -150,14 +149,14 @@ func TestArtifactVerificationCacheDetectsReplacedBinary(t *testing.T) {
 	if err := verifyExternalArtifact(path, artifact); err == nil {
 		t.Fatal("replaced artifact passed checksum verification")
 	}
-	// A different expected hash for the same path is always re-checked.
+	// 同一路径对应的预期哈希变化时必须重新校验。
 	if err := verifyExternalArtifact(path, map[string]any{"sha256": "00"}); err == nil {
 		t.Fatal("mismatching expected hash was accepted")
 	}
 }
 
-// residentTestWorker answers in both modes. The payload "cmd" field makes it
-// crash, hang or print an extra line; the answer carries the process ID.
+// residentTestWorker 同时支持两种运行模式。载荷中的 "cmd" 字段可触发崩溃、挂起或打印多余行，
+// 响应中携带当前进程 ID。
 const residentTestWorker = `package main
 import("bufio";"encoding/json";"os";"time")
 func answer(line []byte) map[string]any {
@@ -184,7 +183,7 @@ func main() {
 	for scanner.Scan() { _ = enc.Encode(answer(scanner.Bytes())) }
 }`
 
-// singleShotWorker answers one request and exits, like a Worker without serve support.
+// singleShotWorker 处理完一次请求即退出，用于模拟不支持 serve 模式的 Worker。
 const singleShotWorker = `package main
 import("encoding/json";"os")
 func main(){var in map[string]any;_ = json.NewDecoder(os.Stdin).Decode(&in);_ = json.NewEncoder(os.Stdout).Encode(map[string]any{"requestId":in["requestId"],"standardMessage":map[string]any{"messageType":"PROPERTY_REPORT"}})}`
@@ -192,7 +191,7 @@ func main(){var in map[string]any;_ = json.NewDecoder(os.Stdin).Decode(&in);_ = 
 func residentConfig(t *testing.T, source string, serve bool) (ExternalParser, map[string]any) {
 	t.Helper()
 	root := t.TempDir()
-	// Registered after TempDir, so it runs before the directory is removed.
+	// 在 TempDir 之后注册清理，确保先停止常驻 Worker 再删除临时目录。
 	t.Cleanup(func() { StopResidentWorkers(root) })
 	worker := buildExternalTestWorker(t, root, source)
 	artifact := map[string]any{"path": filepath.Base(worker), "sha256": fileDigest(t, worker), "runtime": "go-protocol-v2"}
@@ -215,8 +214,7 @@ func residentPID(t *testing.T, p ExternalParser, config map[string]any, cmd stri
 	return fmt.Sprint(message.Properties["pid"]), nil
 }
 
-// A serve Worker is reused between calls and replaced after a crash, a timeout
-// or an answer that does not belong to the request.
+// serve 模式 Worker 在多次调用间复用，并在崩溃、超时或返回与请求不匹配的响应后自动替换。
 func TestResidentWorkerIsReusedAndReplacedAfterFailures(t *testing.T) {
 	p, config := residentConfig(t, residentTestWorker, true)
 	first, err := residentPID(t, p, config, "")
@@ -266,7 +264,7 @@ func TestResidentWorkersAreBoundedPerArtifact(t *testing.T) {
 	}
 }
 
-// Publication keeps a Worker resident only when it passes the probe.
+// 发布流程仅在 Worker 通过探测时才将其标记为常驻模式。
 func TestProbeServeAcceptsOnlyServingWorkers(t *testing.T) {
 	p, config := residentConfig(t, residentTestWorker, false)
 	request := DecodeRequest(residentRaw(""))
@@ -283,8 +281,8 @@ func TestProbeServeAcceptsOnlyServingWorkers(t *testing.T) {
 		t.Fatal("a single-shot worker must not be marked resident")
 	}
 
-	// ProbeServe also succeeds when routed through an out-of-process Executor
-	// (protocol-runner), sending workerMode="" once and WorkerModeServe twice.
+	// 经由进程外 Executor（protocol-runner）路由时 ProbeServe 也应成功，
+	// 依次发送一次 workerMode="" 和两次 WorkerModeServe。
 	p, config = residentConfig(t, stable, false)
 	var modes []string
 	SetExecutor(stubExecutorFunc(func(_ context.Context, _ func() ([]byte, error), _, mode string, _ time.Duration, _ []byte) ([]byte, error) {

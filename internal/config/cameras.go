@@ -9,8 +9,8 @@ import (
 	"strings"
 )
 
-// CameraConfig configures optional camera video ingestion (GB/T 28181 SIP +
-// ZLMediaKit media gateway) and RTSP/RTMP outbound pull allowlists.
+// CameraConfig 配置可选的摄像头视频接入（GB/T 28181 SIP +
+// ZLMediaKit 媒体网关）及 RTSP/RTMP 出站拉流白名单。
 type CameraConfig struct {
 	ZLMURL          string
 	ZLMSecret       string
@@ -22,11 +22,11 @@ type CameraConfig struct {
 	SIPPort         int
 	SIPPassword     string
 	AllowedCIDRs    []*net.IPNet
-	HeartbeatExpiry int // seconds before a silent GB28181 device is marked offline
+	HeartbeatExpiry int // 静默的 GB28181 设备被标记为离线前的超时秒数
 	loadErr         error
 }
 
-// GB28181Configured reports whether the GB/T 28181 SIP listener should start.
+// GB28181Configured 返回是否应启动 GB/T 28181 SIP 监听器。
 func (c CameraConfig) GB28181Configured() bool {
 	return c.ZLMURL != "" && c.SIPPort > 0 && c.SIPID != ""
 }

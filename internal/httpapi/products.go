@@ -27,8 +27,8 @@ func (s *Server) products(w http.ResponseWriter, r *http.Request) {
 	writeList(w, 200, items, total, pagination, nil)
 }
 
-// productBindingCheck lists templates without a usable protocol; their raw
-// messages fail to parse unless they use the platform's standard format.
+// productBindingCheck 列出未绑定可用协议的设备模板；除非使用平台标准格式，
+// 否则其原始报文将无法解析。
 func (s *Server) productBindingCheck(w http.ResponseWriter, r *http.Request) {
 	items, err := s.engine.UnboundProducts(r.Context(), claims(r).TenantID)
 	if err != nil {
@@ -88,8 +88,8 @@ func (s *Server) saveProduct(w http.ResponseWriter, r *http.Request) {
 	write(w, 201, v)
 }
 
-// disableProductDevices disables all devices bound to a disabled template and
-// immediately marks them (and their children if gateways) offline.
+// disableProductDevices 停用已停用模板下的全部设备，
+// 并立即将其（若是网关则连同子设备）标记为离线。
 func (s *Server) disableProductDevices(ctx context.Context, tenantID, productID string, now int64) (int, error) {
 	if s.engine == nil || s.engine.Repo == nil || tenantID == "" || productID == "" {
 		return 0, nil
@@ -99,8 +99,8 @@ func (s *Server) disableProductDevices(ctx context.Context, tenantID, productID 
 		RestrictProducts: true,
 		ProductIDs:       []string{productID},
 	}
-	// Collect all devices first before mutating updated_at so pagination over
-	// ORDER BY updated_at DESC never skips or duplicates rows.
+	// 在修改 updated_at 前先收集全部设备，避免按 ORDER BY updated_at DESC
+	// 分页时出现漏行或重复行。
 	var all []model.ManagedDevice
 	for offset := 0; ; {
 		if err := ctx.Err(); err != nil {
@@ -136,9 +136,8 @@ func (s *Server) disableProductDevices(ctx context.Context, tenantID, productID 
 	return disabled, nil
 }
 
-// applyTemplateTiming moves existing device states of a template to its new
-// reporting timing in the background; a large template must not hold the
-// request open.
+// applyTemplateTiming 在后台将该模板下已有设备状态切换到新的上报周期配置；
+// 规模较大的模板不得阻塞当前请求。
 func (s *Server) applyTemplateTiming(tenant, productID string) {
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
@@ -151,8 +150,8 @@ func (s *Server) applyTemplateTiming(tenant, productID string) {
 
 const maxBatchProductOps = 100
 
-// batchProductOperations executes batch enable/disable/delete on device templates
-// within the caller's tenant while enforcing per-action permissions.
+// batchProductOperations 在调用方租户内批量执行设备模板的启用/停用/删除，
+// 并按操作类型分别校验权限。
 func (s *Server) batchProductOperations(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		Action     string   `json:"action"`
@@ -255,8 +254,8 @@ func (s *Server) batchProductOperations(w http.ResponseWriter, r *http.Request) 
 	})
 }
 
-// Products can be created before any devices or access instances exist.
-// Resolve only immutable, published releases; uploaded drafts remain unusable.
+// 产品可在创建任何设备或接入实例之前先行建立。
+// 仅解析不可变的已发布版本，已上传的草稿不可用于绑定。
 func (s *Server) productProtocol(ctx context.Context, tenant, id string) (model.ProtocolPackage, error) {
 	if id == parser.StandardProtocolID+"@1.0.0" {
 		if err := s.onboarding.EnsureStandardRelease(ctx, tenant); err != nil {

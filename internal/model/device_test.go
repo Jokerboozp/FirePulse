@@ -109,7 +109,7 @@ func TestDeviceRoles(t *testing.T) {
 		{ManagedDevice{DeviceRole: "DIRECT"}, false, false},
 		{ManagedDevice{DeviceRole: "GATEWAY"}, false, true},
 		{ManagedDevice{DeviceRole: "CHILD", GatewayID: "gw"}, true, false},
-		// Attached to a gateway counts as a child whatever the stored role says.
+		// 只要已挂载到网关，无论存储的角色为何均视为子设备。
 		{ManagedDevice{DeviceRole: "GATEWAY", GatewayID: "gw"}, true, false},
 	} {
 		if tc.device.IsChild() != tc.child || tc.device.IsGateway() != tc.gateway {

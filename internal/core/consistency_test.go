@@ -26,7 +26,7 @@ func TestStandardMessageWaitsForLiveClaimThenTakesOver(t *testing.T) {
 	repo := memory.NewRepository()
 	e := quietEngine(repo)
 	msg := model.StandardMessage{TenantID: "t", DeviceID: "d", ProductID: "p", MessageID: "m", Timestamp: 1000, MessageType: model.PropertyReport, Properties: map[string]any{"v": 1}}
-	// Another worker (for example the previous partition owner) holds it.
+	// 模拟另一 worker（如原分区持有者）正持有该消息的认领。
 	ghost, err := repo.ClaimStandardMessage(ctx, msg, "previous-owner", 300*time.Millisecond)
 	if err != nil || !ghost.ShouldProcess {
 		t.Fatal(ghost, err)
@@ -41,13 +41,13 @@ func TestStandardMessageWaitsForLiveClaimThenTakesOver(t *testing.T) {
 	if state, err := repo.GetDeviceState(ctx, "t", "d"); err != nil || state.LastMessageID != "m" {
 		t.Fatal("taken-over message was not processed", state, err)
 	}
-	// The previous owner's late completion is fenced.
+	// 原持有者延迟提交的完成标记会被租约令牌拦截。
 	if err = repo.MarkStandardMessageProcessed(ctx, "t", "m", ghost.Token); err == nil {
 		t.Fatal("stale owner recorded completion")
 	}
 }
 
-// racingAlarmRepo lets a concurrent trigger land between a read and its write.
+// racingAlarmRepo 在读取与写入告警之间注入一次并发触发。
 type racingAlarmRepo struct {
 	*memory.Repository
 	once sync.Once
@@ -78,7 +78,7 @@ func TestAlarmAcknowledgeRetriesOnConcurrentTrigger(t *testing.T) {
 	}
 }
 
-// staleListRepo returns a device listing taken before a new report arrived.
+// staleListRepo 返回新报文到达之前拍摄的设备列表快照。
 type staleListRepo struct {
 	*memory.Repository
 	afterList func()
@@ -110,7 +110,7 @@ func TestOfflineScanDoesNotOverwriteNewerReport(t *testing.T) {
 	if got, _ := base.GetDeviceState(ctx, "t", "d"); got.BusinessStatus != "ONLINE" || got.LastSeenAt != now {
 		t.Fatalf("offline scan overwrote a newer report: %+v", got)
 	}
-	// Without the concurrent report the device is marked offline.
+	// 不存在并发上报时，设备会被标记为离线。
 	repo.afterList = func() {}
 	if err := base.UpsertDeviceState(ctx, old); err != nil {
 		t.Fatal(err)
@@ -127,7 +127,7 @@ func TestSingletonJobRunsOnOneProcessAndFailsOver(t *testing.T) {
 	oldTTL, oldRenew := singletonTTL, singletonRenew
 	singletonTTL, singletonRenew = time.Second, 100*time.Millisecond
 	defer func() { singletonTTL, singletonRenew = oldTTL, oldRenew }()
-	// Virtual time: the lease expiry and renewals run without real waiting.
+	// 使用虚拟时钟推进租约过期与续期，无需真实等待。
 	synctest.Test(t, func(t *testing.T) {
 		repo := memory.NewRepository()
 		a, b := quietEngine(repo), quietEngine(repo)
@@ -149,7 +149,7 @@ func TestSingletonJobRunsOnOneProcessAndFailsOver(t *testing.T) {
 			t.Fatalf("both processes ran the singleton: a=%d b=%d", ranA.Load(), ranB.Load())
 		}
 		stopA()
-		// The standby takes over once the stopped holder's lease expires.
+		// 原持有者停止后，待机节点在租约过期时自动接管。
 		time.Sleep(singletonTTL + 2*singletonRenew)
 		synctest.Wait()
 		if ranB.Load() == 0 {
@@ -168,7 +168,7 @@ func TestProcessorOnlyEngineConsumesBusinessStream(t *testing.T) {
 		t.Fatal(err)
 	}
 	msg := model.StandardMessage{TenantID: "t", DeviceID: "d", ProductID: "p", MessageID: "m", Timestamp: 1, MessageType: model.PropertyReport, Properties: map[string]any{"v": 1}}
-	// Legacy external topics are no longer consumed internally.
+	// 旧版对外主题不再由内部流程消费。
 	_ = bus.Publish(ctx, model.TopicPropertyReport, model.DeviceKey("t", "d"), mustJSON(msg))
 	if _, err := repo.GetDeviceState(ctx, "t", "d"); err == nil {
 		t.Fatal("external topic was processed as business input")
@@ -226,7 +226,7 @@ func TestDisableDeviceAndEchoedStateDoesNotDeadlock(t *testing.T) {
 	var e *Engine
 	echo := &stateEchoRealtime{
 		onState: func(c context.Context, st model.DeviceState) {
-			// Simulate EMQX echoing /iot/device/state/# back to SubscribeDeviceState.
+			// 模拟 EMQX 将 /iot/device/state/# 回环推送回 SubscribeDeviceState。
 			_ = e.UpdateDeviceState(c, st)
 		},
 	}

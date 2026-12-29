@@ -46,8 +46,7 @@ func (c *inspectionPDFCache) cached(tenant, id string) ([]byte, bool) {
 	return nil, false
 }
 
-// Metadata is read first; only a cache miss acquires a render slot and reads a
-// bounded detail page. Concurrent downloads of the same immutable ID share work.
+// 先读取元数据；仅缓存未命中时占用渲染槽并读取受限明细页，同一不可变 ID 的并发下载共享渲染结果。
 func (c *inspectionPDFCache) load(ctx context.Context, tenant, id string, loader func(context.Context) (model.DeviceHealthReport, error)) ([]byte, error) {
 	if data, ok := c.cached(tenant, id); ok {
 		return data, nil

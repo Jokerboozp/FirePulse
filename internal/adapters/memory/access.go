@@ -41,7 +41,7 @@ func (r *Repository) SaveAccessState(_ context.Context, tenant string, state mod
 	return true, nil
 }
 
-// AccessRevision returns the tenant's stored access revision.
+// AccessRevision 返回租户已保存的接入配置版本号。
 func (r *Repository) AccessRevision(ctx context.Context, tenant string) (int64, error) {
 	state, err := r.LoadAccessState(ctx, tenant)
 	return state.Revision, err

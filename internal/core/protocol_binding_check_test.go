@@ -14,9 +14,8 @@ import (
 	"iot-platform/internal/parser"
 )
 
-// With the platform parsers, only standard messages are parsed without a
-// protocol binding; a JSON payload of an unbound template is a recorded parse
-// failure, and the binding check lists that template.
+// 使用平台内置解析器时，仅有标准格式报文可在未绑定协议的情况下解析；
+// 未绑定产品模板的普通 JSON 载荷会记录为解析失败，且绑定检查会列出该模板。
 func TestUnboundTemplatesAreNotGuessed(t *testing.T) {
 	ctx := context.Background()
 	repo := memory.NewRepository()

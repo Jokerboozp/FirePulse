@@ -19,6 +19,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/gin-gonic/gin"
+
 	aiadapter "iot-platform/internal/adapters/ai"
 	"iot-platform/internal/adapters/knowledge"
 	"iot-platform/internal/adapters/local"
@@ -58,7 +60,7 @@ func TestHTTPWorkflow(t *testing.T) {
 	if api.Handler() == nil {
 		t.Fatal("HTTP server handler is nil")
 	}
-	api.router.GET("/__panic_test", func(c *routerContext) { panic("test panic") })
+	api.router.GET("/__panic_test", func(c *gin.Context) { panic("test panic") })
 	server := httptest.NewServer(api.Handler())
 	defer server.Close()
 	healthResp, err := server.Client().Get(server.URL + "/health/live")
@@ -134,7 +136,7 @@ func TestHTTPWorkflow(t *testing.T) {
 		t.Fatalf("keyless private vLLM provider test failed %#v", privateTest)
 	}
 	requestJSON(t, server.Client(), http.MethodPost, server.URL+"/api/v1/ai/providers/test", token, map[string]any{"provider": "ollama", "baseUrl": "http://localhost:11434", "model": "qwen3:1.7b"}, http.StatusUnprocessableEntity)
-	// Plan A standard protocol product for device registration and HTTP ingest.
+	// 方案 A 标准协议产品，用于设备登记与 HTTP 上报。
 	if err := repo.SaveProduct(ctx, model.Product{TenantID: "tenant_001", ID: "product_json", Name: "JSON 传感器", Transport: "HTTP", PayloadFormat: "json", ProtocolPackageID: onboarding.StandardPackageID, Status: "ENABLED"}); err != nil {
 		t.Fatal(err)
 	}
@@ -611,8 +613,7 @@ func (r *countingEventRepo) ListDeviceStatesPage(ctx context.Context, tenant str
 	return r.Repository.ListDeviceStatesPage(ctx, tenant, l, o)
 }
 
-// Concurrent polls of one tenant share a single read, and the snapshot is read
-// again once it expires.
+// 同一租户的并发轮询共享单次读取，快照过期后再重新加载。
 func TestEventSnapshotIsSharedPerTenantWindow(t *testing.T) {
 	repo := &countingEventRepo{Repository: memory.NewRepository()}
 	cache := newEventSnapshots()
@@ -641,8 +642,7 @@ func TestEventSnapshotIsSharedPerTenantWindow(t *testing.T) {
 	}
 }
 
-// Users who see every device share one snapshot read per tenant window;
-// only restricted views keep their own.
+// 可见全部设备的用户在同一租户窗口内共享一次快照读取；仅受限视图各自加载。
 func TestAllScopeUsersShareEventSnapshot(t *testing.T) {
 	repo := &countingEventRepo{Repository: memory.NewRepository()}
 	engine := &core.Engine{Repo: devicescope.Wrap(repo), Clock: ports.RealClock{}, Bus: local.NewBus(), Realtime: local.NewRealtime()}
@@ -668,7 +668,7 @@ func TestAllScopeUsersShareEventSnapshot(t *testing.T) {
 	}
 }
 
-// An unchanged event view answers 304 to the ETag the page already holds.
+// 视图未变化时，针对页面已持有的 ETag 返回 304。
 func TestUserEventsAnswerNotModifiedForSameView(t *testing.T) {
 	repo := memory.NewRepository()
 	ctx := context.Background()
@@ -713,8 +713,7 @@ func TestUserEventsAnswerNotModifiedForSameView(t *testing.T) {
 	}
 }
 
-// A page holding the snapshot receives only rows changed since its cursor;
-// an unknown cursor (another replica or an old view) gets the full snapshot.
+// 持有快照的页面仅接收游标之后变更的行；未知游标（其他副本或旧视图）返回全量快照。
 func TestUserEventsReturnOnlyChangesSinceCursor(t *testing.T) {
 	repo := memory.NewRepository()
 	ctx := context.Background()
@@ -804,7 +803,7 @@ func TestRawFiltersHTTP(t *testing.T) {
 	}
 	requestJSON(t, srv.Client(), "GET", srv.URL+"/api/v1/raw-messages?start=no", token, nil, 422)
 
-	// Without a time, device or message filter only the last 7 days are read.
+	// 未指定时间、设备或消息筛选条件时，仅查询最近 7 天数据。
 	recent := time.Now().UnixMilli()
 	if _, err := repo.SaveRawIndex(ctx, model.RawArchiveIndex{TenantID: "t", MessageID: "recent", DeviceID: "d", ProductID: "p", ReceivedAt: recent}); err != nil {
 		t.Fatal(err)
@@ -818,8 +817,7 @@ func TestRawFiltersHTTP(t *testing.T) {
 		t.Fatalf("a device listing keeps its full history: %+v", device)
 	}
 
-	// A full page returns the cursor of the next one; following it gives the
-	// same rows as the next offset page and keeps the total.
+	// 满页时返回下一页游标；按游标翻页与按 offset 翻页返回相同行并保持总数一致。
 	first := requestJSON(t, srv.Client(), "GET", srv.URL+"/api/v1/raw-messages?deviceId=d&pageSize=2", token, nil, 200)
 	cursor, _ := first["nextCursor"].(string)
 	if cursor == "" {
@@ -1077,7 +1075,7 @@ func TestReplayMultiReplicaHTTP(t *testing.T) {
 		}
 	}
 
-	// Seed a limited-scope user who has replay cancel permission to verify devicescope.Limited -> 404.
+	// 预置拥有回放取消权限的受限范围用户，验证 devicescope.Limited 返回 404。
 	hash, err := hashPassword("synthetic-limited-password")
 	if err != nil {
 		t.Fatal(err)
@@ -1110,7 +1108,7 @@ func TestReplayMultiReplicaHTTP(t *testing.T) {
 	}, 200)
 	limitedToken := limitedLogin["accessToken"].(string)
 
-	// Start a slow replay on Replica A.
+	// 在副本 A 上启动一个慢速回放任务。
 	started := requestJSON(t, srvA.Client(), http.MethodPost, srvA.URL+"/api/v1/raw-messages/replay", adminT1, map[string]any{
 		"start":         1,
 		"end":           10_000,
@@ -1119,7 +1117,7 @@ func TestReplayMultiReplicaHTTP(t *testing.T) {
 	}, http.StatusAccepted)
 	replayID := started["id"].(string)
 
-	// Same tenant submitting on Replica B must be rejected with 409.
+	// 同一租户在副本 B 上重复提交回放必须返回 409 拒绝。
 	requestJSON(t, srvB.Client(), http.MethodPost, srvB.URL+"/api/v1/raw-messages/replay", adminT1, map[string]any{
 		"start":         1,
 		"end":           10_000,
@@ -1127,11 +1125,11 @@ func TestReplayMultiReplicaHTTP(t *testing.T) {
 		"ratePerSecond": 5,
 	}, http.StatusConflict)
 
-	// Cross-tenant cancel on Replica B must return 404.
+	// 在副本 B 上跨租户取消必须返回 404。
 	requestJSON(t, srvB.Client(), http.MethodPost, srvB.URL+"/api/v1/replays/"+replayID+"/cancel", adminT2, nil, http.StatusNotFound)
 
-	// Limited-scope user is blocked at the router (403) and the handlers themselves
-	// return 404 when devicescope.Limited(ctx) is true, without stopping the replay.
+	// 受限范围用户会在路由层被拦截（403），且当 devicescope.Limited(ctx) 为真时，
+	// handler 本身也返回 404，不会中止正在进行的回放。
 	requestJSON(t, srvB.Client(), http.MethodGet, srvB.URL+"/api/v1/replays/"+replayID, limitedToken, nil, http.StatusForbidden)
 	requestJSON(t, srvB.Client(), http.MethodPost, srvB.URL+"/api/v1/replays/"+replayID+"/cancel", limitedToken, nil, http.StatusForbidden)
 
@@ -1152,7 +1150,7 @@ func TestReplayMultiReplicaHTTP(t *testing.T) {
 		t.Fatalf("devicescope.Limited getReplay returned %d, want 404: %s", limitedGetRec.Code, limitedGetRec.Body.String())
 	}
 
-	// Wait until Replica A marks it RUNNING and processes at least one message.
+	// 等待副本 A 将任务置为 RUNNING 并处理至少一条消息。
 	waitDeadline := time.Now().Add(3 * time.Second)
 	for time.Now().Before(waitDeadline) {
 		state := requestJSON(t, srvB.Client(), http.MethodGet, srvB.URL+"/api/v1/replays/"+replayID, adminT1, nil, http.StatusOK)
@@ -1162,13 +1160,13 @@ func TestReplayMultiReplicaHTTP(t *testing.T) {
 		time.Sleep(20 * time.Millisecond)
 	}
 
-	// Cancel on Replica B returns 202.
+	// 在副本 B 上取消回放返回 202。
 	cancelResp := requestJSON(t, srvB.Client(), http.MethodPost, srvB.URL+"/api/v1/replays/"+replayID+"/cancel", adminT1, nil, http.StatusAccepted)
 	if cancelling, _ := cancelResp["cancelling"].(bool); !cancelling {
 		t.Fatalf("unexpected cancel response: %#v", cancelResp)
 	}
 
-	// Replica A observes cancellation and persists CANCELLED with final counts.
+	// 副本 A 感知到取消意图并持久化 CANCELLED 状态及最终计数。
 	deadline := time.Now().Add(5 * time.Second)
 	var finalState map[string]any
 	for {
@@ -1188,7 +1186,7 @@ func TestReplayMultiReplicaHTTP(t *testing.T) {
 		t.Fatalf("cancelled replay missing processed count: %#v", finalState)
 	}
 
-	// Cancelling the already-cancelled replay returns 409 Conflict.
+	// 再次取消已取消的回放任务返回 409 Conflict。
 	requestJSON(t, srvB.Client(), http.MethodPost, srvB.URL+"/api/v1/replays/"+replayID+"/cancel", adminT1, nil, http.StatusConflict)
 }
 

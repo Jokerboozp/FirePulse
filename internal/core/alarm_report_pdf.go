@@ -11,12 +11,10 @@ import (
 	"iot-platform/internal/ports"
 )
 
-// MaxReportHighlights bounds the alarms listed one by one in the monthly
-// report; the counts above the list cover every alarm.
+// MaxReportHighlights 限制月报中逐条列出的重点告警数量；上方汇总统计覆盖全部告警。
 const MaxReportHighlights = 200
 
-// alarmReportPage draws the monthly report on A4 pages, opening a new page
-// when the next block does not fit.
+// alarmReportPage 在 A4 页面上绘制月报内容，当前页放不下下一区块时自动分页。
 type alarmReportPage struct {
 	report model.AlarmMonthlyReport
 	pages  []*inspectionPDFCanvas
@@ -35,21 +33,20 @@ func (p *alarmReportPage) newPage() {
 	p.y = 768
 }
 
-// need starts a new page unless height fits above the footer.
+// need 在当前页页脚上方剩余高度不足 height 时开启新页。
 func (p *alarmReportPage) need(height float64) {
 	if p.y-height < alarmReportBottom {
 		p.newPage()
 	}
 }
 
-// section starts a titled block, keeping the title on the page of the
-// first content height points of the block.
+// section 开启带标题的区块，保证标题与区块前 content 高度的内容位于同一页。
 func (p *alarmReportPage) section(title string, content float64) {
 	p.need(content + 26)
 	p.y = drawInspectionSectionTitle(p.c, title, p.y) - 4
 }
 
-// countsHeight is the height drawAlarmReportCounts needs.
+// countsHeight 计算 drawAlarmReportCounts 所需的高度。
 func countsHeight(columns ...[]alarmReportCount) float64 {
 	rows := 1
 	for _, c := range columns {
@@ -58,7 +55,7 @@ func countsHeight(columns ...[]alarmReportCount) float64 {
 	return float64(rows)*17 + 30
 }
 
-// RenderAlarmMonthlyPDF renders the monthly alarm report.
+// RenderAlarmMonthlyPDF 渲染消防告警月报 PDF。
 func RenderAlarmMonthlyPDF(report model.AlarmMonthlyReport) ([]byte, error) {
 	p := &alarmReportPage{report: report}
 	p.c = &inspectionPDFCanvas{}
@@ -188,8 +185,7 @@ type alarmReportColumn struct {
 	rows  []alarmReportCount
 }
 
-// orderedCounts lists the known codes in order first, then the others by
-// count; codes are shown by their Chinese names.
+// orderedCounts 按预设顺序先排列已知代码，再按数量降序排列其余项，并展示其中文名称。
 func orderedCounts(counts map[string]int64, order []string, name func(string) string) []alarmReportCount {
 	out := []alarmReportCount{}
 	seen := map[string]bool{}
@@ -217,7 +213,7 @@ func orderedCounts(counts map[string]int64, order []string, name func(string) st
 	return out
 }
 
-// drawAlarmReportCounts draws side-by-side tables of counts with bars.
+// drawAlarmReportCounts 并排绘制带水平条形图的计数表。
 func drawAlarmReportCounts(p *alarmReportPage, columns []alarmReportColumn) {
 	rows := 1
 	for _, col := range columns {
@@ -315,7 +311,7 @@ func drawAlarmReportHighlights(p *alarmReportPage) {
 	}
 }
 
-// keepHighlight reports alarms the monthly report lists one by one.
+// keepHighlight 判断该告警是否需要纳入月报的逐条重点告警清单。
 func keepHighlight(a model.Alarm) bool {
 	if a.Disposition != nil {
 		return a.Disposition.Result == model.DispositionRealFire
@@ -323,14 +319,13 @@ func keepHighlight(a model.Alarm) bool {
 	return a.RequiresVerification()
 }
 
-// AlarmMonthlyReport collects the report of the month starting at start
-// (in model.ReportZone) through the repository, so the request's device
-// scope applies.
+// AlarmMonthlyReport 通过仓储汇总指定月份（按 model.ReportZone 时区）的告警月报，
+// 从而自动遵循当前请求的设备范围权限。
 func (e *Engine) AlarmMonthlyReport(ctx context.Context, tenant string, month time.Time) (model.AlarmMonthlyReport, error) {
 	start := time.Date(month.Year(), month.Month(), 1, 0, 0, 0, 0, model.ReportZone)
 	end := start.AddDate(0, 1, 0)
 	report := model.AlarmMonthlyReport{TenantID: tenant, Month: start.Format("2006-01"), Start: start.UnixMilli(), End: end.UnixMilli(), GeneratedAt: e.Clock.Now().UnixMilli(), Highlights: []model.Alarm{}}
-	// The filter's end is inclusive.
+	// 过滤条件的结束时间为闭区间。
 	filter := ports.AlarmFilter{TenantID: tenant, Start: report.Start, End: report.End - 1, Summary: true}
 	var (
 		statsErr, breakdownErr, eachErr error

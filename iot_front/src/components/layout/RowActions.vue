@@ -3,7 +3,7 @@ import { computed } from 'vue'
 import { MoreHorizontal } from '@lucide/vue'
 import { can } from '../../permissions'
 
-// actions: [{ key, label, onClick, permission?, type?: 'danger', disabled?, hidden?, loading? }]
+// 操作项定义：[{ key, label, onClick, permission?, type?: 'danger', disabled?, hidden?, loading? }]
 const props = defineProps({
   actions: { type: Array, default: () => [] },
   inline: { type: Number, default: 2 },

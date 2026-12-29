@@ -128,8 +128,7 @@ func (s *Server) history(w http.ResponseWriter, r *http.Request) {
 	writeList(w, 200, items, total, pagination, nil)
 }
 
-// validPropertyName bounds the free-form property name used by history
-// queries: non-identifier names reach the storage layer as string literals.
+// validPropertyName 约束历史查询中的自由格式属性名：非标识符名称会作为字符串字面量传入存储层。
 func validPropertyName(name string) bool {
 	if len(name) > 256 {
 		return false

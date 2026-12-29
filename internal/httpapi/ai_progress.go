@@ -20,8 +20,7 @@ import (
 
 const (
 	aiAnalysisEstimateDefault = 45 * time.Second
-	// The running job stores progress at this interval; without a refresh for
-	// aiAnalysisStaleAfter its process has stopped.
+	// 运行中任务按此间隔持久化进度；超过 aiAnalysisStaleAfter 未刷新即视为执行进程已停止。
 	aiAnalysisHeartbeat  = 2 * time.Second
 	aiAnalysisStaleAfter = 30 * time.Second
 )
@@ -29,9 +28,8 @@ const (
 // 手动研判任务的进度与结果保存在仓储中：服务重启后仍可读取，多个 API 副本看到同一任务；
 // 执行仍在发起任务的进程内进行，心跳停止的任务标记为中断。
 
-// startAIAnalysisJob starts or returns the running job of the alarm. The
-// knowledge scope is decided from the caller's role before the job leaves the
-// request; each scope runs and is polled as a separate job.
+// startAIAnalysisJob 启动或复用告警当前运行中的研判任务。
+// 知识范围在离开请求前按调用方角色确定，不同知识范围各自独立运行与轮询。
 func (s *Server) startAIAnalysisJob(ctx context.Context, tenantID, alarmID, actor, knowledgeScope string, identity ports.AIRunIdentity) (model.AlarmAnalysisJob, error) {
 	if existing, found, err := s.loadAIAnalysisJob(ctx, tenantID, alarmID, knowledgeScope); err != nil || found && existing.Status == "running" {
 		return existing, err
@@ -76,7 +74,7 @@ func (s *Server) startAIAnalysisJob(ctx context.Context, tenantID, alarmID, acto
 		if release != nil {
 			release()
 		}
-		// Another request or replica started the same analysis first.
+		// 另一个请求或副本已抢先启动同一研判任务。
 		existing, found, loadErr := s.loadAIAnalysisJob(ctx, tenantID, alarmID, knowledgeScope)
 		if loadErr == nil && !found {
 			loadErr = errors.New("AI 研判任务创建冲突，请稍后重试")
@@ -87,8 +85,7 @@ func (s *Server) startAIAnalysisJob(ctx context.Context, tenantID, alarmID, acto
 	return job, nil
 }
 
-// loadAIAnalysisJob returns the newest job of the alarm and scope. A running
-// job whose heartbeat stopped is marked interrupted instead of staying running.
+// loadAIAnalysisJob 返回指定告警与知识范围的最新任务；心跳已停止的运行中任务会标记为中断，避免永久卡在运行态。
 func (s *Server) loadAIAnalysisJob(ctx context.Context, tenantID, alarmID, knowledgeScope string) (model.AlarmAnalysisJob, bool, error) {
 	return loadProgressJob(
 		func() (model.AlarmAnalysisJob, error) {
@@ -142,8 +139,7 @@ func (s *Server) runAIAnalysisJob(job model.AlarmAnalysisJob, identity ports.AIR
 	)
 }
 
-// storeRunningAIAnalysisJob saves a progress heartbeat. A transient store error
-// keeps the job running; it is only abandoned once marked interrupted.
+// storeRunningAIAnalysisJob 保存进度心跳；短暂存储异常不中断任务，仅在任务已被标记中断时停止上报。
 func (s *Server) storeRunningAIAnalysisJob(job model.AlarmAnalysisJob) bool {
 	return storeProgressHeartbeat(s.log, "save alarm analysis progress failed", job.TenantID, job.ID, "alarm", job.AlarmID, func(ctx context.Context) (bool, error) {
 		return s.engine.Repo.UpdateRunningAlarmAnalysisJob(ctx, job)
@@ -166,7 +162,7 @@ func loadProgressJob[J any](
 		if err = markInterrupted(job, time.Now().UnixMilli()); err != nil {
 			return job, true, err
 		}
-		// A concurrent writer may have finished the job first; read the stored state.
+		// 并发写入方可能已先完成任务，重新读取已持久化的状态。
 		if job, err = load(); err != nil {
 			return job, true, err
 		}
@@ -236,7 +232,7 @@ func runTrackedAIJob[R any](
 				stage, msg = "calling_model", callMsg
 			}
 			if !onTick(stage, msg, progress, max(int64(0), est-elapsed), now.UnixMilli()) {
-				// The stored job was marked interrupted; stop reporting on it.
+				// 持久化任务已被标记中断，停止继续上报进度。
 				return
 			}
 		}
@@ -331,10 +327,9 @@ func (s *Server) releaseAreaStormSlot(areaKey string, at int64) {
 	}
 }
 
-// StartAutoAlarmAnalysis handles TopicAlarmRaised when IOT_AI_AUTO_DIAGNOSIS_LEVELS
-// is configured. It respects tenant AI quotas, bounds concurrent auto-diagnosis
-// jobs, caps per-building/tenant alarm storms, and deduplicates concurrent alarms
-// for the same device, component, rule, alarm type and severity over a 2-minute storm window.
+// StartAutoAlarmAnalysis 在配置了 IOT_AI_AUTO_DIAGNOSIS_LEVELS 时响应 TopicAlarmRaised。
+// 受租户 AI 配额、自动研判并发上限及楼栋/租户级告警风暴上限约束，并在 2 分钟风暴窗口内
+// 对同设备、部件、规则、告警类型与等级的并发告警去重。
 func (s *Server) StartAutoAlarmAnalysis(ctx context.Context, payload []byte) error {
 	if len(s.cfg.AIAutoDiagnosisLevels) == 0 || !s.plugins.Enabled("ai-diagnosis") || s.ai == nil {
 		return nil
@@ -357,8 +352,8 @@ func (s *Server) StartAutoAlarmAnalysis(ctx context.Context, payload []byte) err
 	return s.runGuardedAutoDiagnosis(ctx, alarm)
 }
 
-// HandleRuleDiagnosisAction handles TopicUIAction for TRIGGER_AI_DIAGNOSIS
-// linkage actions, reusing the same storm-window and quota protection.
+// HandleRuleDiagnosisAction 处理 TRIGGER_AI_DIAGNOSIS 联动动作的 TopicUIAction，
+// 复用相同的风暴窗口与配额保护机制。
 func (s *Server) HandleRuleDiagnosisAction(ctx context.Context, payload []byte) error {
 	if !s.plugins.Enabled("ai-diagnosis") || s.ai == nil {
 		return nil
@@ -466,9 +461,8 @@ func aiAnalysisJobView(job model.AlarmAnalysisJob) map[string]any {
 	return view
 }
 
-// runEstimate is this process's moving estimate of how long one run takes
-// (alarm analysis, health inspection), shown as remaining time while a run is
-// in progress. Run state itself is kept in the repository.
+// runEstimate 维护本进程对单次运行耗时（告警研判、健康巡检）的滑动估计，
+// 用于在任务执行期间展示预计剩余时间；任务状态本身保存在仓储中。
 type runEstimate struct {
 	mu       sync.RWMutex
 	ms       int64

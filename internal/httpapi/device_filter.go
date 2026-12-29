@@ -15,8 +15,7 @@ var (
 	deviceRuntimeState = map[string]bool{"ONLINE": true, "ALARM": true, "SUSPECTED_OFFLINE": true, "OFFLINE": true, "NEVER_SEEN": true, "UNKNOWN": true}
 )
 
-// deviceFilter turns list query parameters into a repository filter. Product
-// category is resolved to product IDs because categories belong to templates.
+// deviceFilter 将列表查询参数转换为仓储筛选条件；由于品类归属产品模板，产品品类会展开为对应产品 ID 列表。
 func (s *Server) deviceFilter(ctx context.Context, tenant string, query url.Values) (ports.DeviceFilter, error) {
 	f := ports.DeviceFilter{
 		TenantID: tenant,

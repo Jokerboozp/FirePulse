@@ -65,7 +65,7 @@ func (s *listenerSession) ingestChildren(p model.DeviceAccessProfile, parent mod
 		}
 		if len(data) == 0 {
 			continue
-		} // Inventory-only registration is not telemetry.
+		} // 仅用于台账登记，不产生遥测数据。
 		payload, _ := json.Marshal(strings.ToUpper(child.Payload))
 		raw := model.RawMessage{MessageID: fmt.Sprintf("%s_child_%d", source.MessageID, index), TenantID: p.TenantID, ProductID: product, DeviceID: device.ID, DeviceName: device.Name, GatewayID: parent.ID, Protocol: release.ProtocolID, ProtocolID: release.ProtocolID, ProtocolVersion: release.Version, PointTableVersion: release.PointTableVersion, Source: "go-protocol-child", Transport: source.Transport, PayloadFormat: "hex", Payload: payload, ReceivedAt: source.ReceivedAt, RemoteAddress: source.RemoteAddress, Metadata: map[string]any{"parentRawMessageId": source.MessageID, "parentProtocolId": source.ProtocolID, "parentProtocolVersion": source.ProtocolVersion, "childAddress": child.Address, "childType": child.Type, "profileId": p.ID, "profileFingerprint": fingerprint}}
 		if err = s.host.owner.ingest(s.host.ctx, raw); err != nil {
@@ -75,7 +75,7 @@ func (s *listenerSession) ingestChildren(p model.DeviceAccessProfile, parent mod
 	return nil
 }
 
-// Child codecs encode the inner payload; the parent codec owns the envelope.
+// 子设备编解码器负责编码内层载荷，主设备编解码器负责封装外层协议信封。
 func (s *listenerSession) encodeCommand(ctx context.Context, p model.DeviceAccessProfile, release model.ProtocolRelease, state json.RawMessage, sessionDeviceID string, child *model.ManagedDevice, command map[string]any) (protocolworker.Response, model.ProtocolRelease, error) {
 	if child == nil {
 		res, err := s.invokeWith(ctx, p, release, state, sessionDeviceID, protocolworker.Request{Operation: "encode", Command: command})

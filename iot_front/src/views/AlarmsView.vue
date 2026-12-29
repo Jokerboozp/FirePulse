@@ -339,7 +339,7 @@ async function refreshMediaDetail() {
     const loaded = await mediaRefresh.run(signal => api(`/api/v1/alarms/${encodeURIComponent(alarmId)}`, { signal }))
     if (viewToken === analysisViewToken && detailVisible.value && detail.value?.alarmId === alarmId) detail.value = loaded
   } catch {
-    /* Attachment polling retains the last known detail; explicit reads report errors. */
+    /* 附件轮询失败时保留上次已知详情；显式读取时再上报错误。 */
   }
 }
 

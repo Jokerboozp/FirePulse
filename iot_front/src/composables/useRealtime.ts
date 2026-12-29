@@ -10,9 +10,9 @@ export interface RealtimeEvent {
   topic: string
   payload: string
   data: any
-  /** The device the event is about, when the message names one. */
+  /** 当消息指定了目标设备时，对应设备编号。 */
   deviceId: string
-  /** A device state row that appeared for the first time. */
+  /** 标识该设备状态记录是否为首次出现。 */
   added: boolean
 }
 
@@ -39,11 +39,9 @@ export function toRealtimeEvent(topic: string, payload: unknown, added = false):
 }
 
 /**
- * Calls handler with realtime events of the given kinds while the component
- * is mounted. With debounce (milliseconds) events are collected and handed
- * over together once the stream pauses; a handler that returns false is
- * called again after another debounce period (for example while a list is
- * still loading).
+ * 在组件挂载期间，按指定类别将实时事件回调给 handler。
+ * 配置 debounce（毫秒）后会在事件流短暂静默时合并派发；若 handler 返回 false
+ * （例如列表仍在加载中），会在下一个防抖周期后再次回调。
  */
 export function useRealtime(
   kinds: RealtimeKind[],

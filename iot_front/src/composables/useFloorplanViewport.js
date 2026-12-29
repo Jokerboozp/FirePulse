@@ -1,7 +1,7 @@
 import { ref } from 'vue'
 
 /**
- * Shared zoom, Ctrl/Cmd-wheel scaling, and pointer-capture drag panning for floorplan canvases.
+ * 平面图画布共用的缩放、Ctrl/Cmd 滚轮缩放与指针捕获拖拽平移能力。
  */
 export function useFloorplanViewport({ min = 1, max = 4, wheelStep = 0.25, requireZoomForDrag = false } = {}) {
   const zoom = ref(1)

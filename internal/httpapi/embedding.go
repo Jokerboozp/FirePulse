@@ -11,7 +11,7 @@ import (
 	"time"
 )
 
-// bundledRerankModel is the model built into the deploy/local-ai image.
+// bundledRerankModel 为 deploy/local-ai 镜像内置的重排模型。
 const bundledRerankModel = "bge-reranker-v2-m3"
 
 type embeddingInput struct {
@@ -27,11 +27,11 @@ type embeddingInput struct {
 
 func (s *Server) embeddingView(cfg ports.EmbeddingConfig) map[string]any {
 	view := map[string]any{"baseUrl": cfg.BaseURL, "model": cfg.Model, "apiKeyConfigured": strings.TrimSpace(cfg.APIKey) != "", "dimensions": cfg.Dimensions, "batchSize": cfg.BatchSize, "queryInstruction": cfg.QueryInstruction, "timeoutSeconds": cfg.TimeoutSeconds, "local": embedding.IsLocal(cfg)}
-	// The deployment's own vector service, offered as a one-click setting.
+	// 当前部署自带的向量服务，作为一键配置选项展示。
 	if bundled := embedding.NormalizeConfig(ports.EmbeddingConfig{BaseURL: s.cfg.EmbeddingURL, Model: s.cfg.EmbeddingModel, Dimensions: s.cfg.EmbeddingDimensions}); embedding.IsLocal(bundled) {
 		view["bundled"] = map[string]any{"baseUrl": bundled.BaseURL, "model": bundled.Model, "dimensions": bundled.Dimensions}
 	}
-	// Reranking is deployment configuration (IOT_RERANK_URL), loaded at start.
+	// 重排服务由部署配置（IOT_RERANK_URL）在启动时加载。
 	rerank := map[string]any{"enabled": s.cfg.RerankURL != ""}
 	if s.cfg.RerankURL != "" {
 		local := ports.LocalAIEndpoint(s.cfg.RerankURL, s.cfg.LocalAIHosts)
@@ -58,7 +58,7 @@ func (s *Server) embeddingCandidate(w http.ResponseWriter, r *http.Request) (por
 	if strings.TrimSpace(in.APIKey) != "" {
 		cfg.APIKey = in.APIKey
 	} else if !in.ClearAPIKey && sameProviderURL(in.BaseURL, current.BaseURL) {
-		// The stored key is only ever sent to the address it was saved for.
+		// 已保存的密钥仅会发送到其原绑定地址。
 		cfg.APIKey = current.APIKey
 	}
 	cfg = embedding.NormalizeConfig(cfg)
@@ -136,7 +136,7 @@ func (s *Server) retryKnowledgeDocument(w http.ResponseWriter, r *http.Request) 
 		s.fail(w, r, err, "无法读取知识文档")
 		return
 	}
-	// A document waiting for an automatic retry may be retried at once.
+	// 正在等待自动重试的文档允许立即手动重试。
 	if _, waiting := doc.Metadata["indexRetryAt"]; doc.Status == "INDEXING" || doc.Status == "UPLOADED" && !waiting {
 		problem(w, 409, "文档正在等待或执行索引")
 		return
@@ -173,8 +173,7 @@ func (s *Server) retryKnowledgeDocument(w http.ResponseWriter, r *http.Request) 
 	write(w, 202, doc)
 }
 
-// wakeKnowledgeJobs asks this replica's knowledge runtime to process the
-// queue now; other replicas pick the job up after their idle interval.
+// wakeKnowledgeJobs 通知本副本的知识库运行时立即处理队列；其他副本会在空闲轮询间隔后拉取任务。
 func (s *Server) wakeKnowledgeJobs() {
 	if runtime, ok := s.embeddingRuntime.(interface{ Wake() }); ok {
 		runtime.Wake()

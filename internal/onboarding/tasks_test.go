@@ -255,7 +255,7 @@ func TestBatchDurableResumeEncryptedSingleDeliveryAndPaging(t *testing.T) {
 	if err != nil || len(got.Items) != 0 || len(got.Unavailable) != 1 {
 		t.Fatal("expired disclosure", got, err)
 	}
-	// Invalid selection is rejected before consuming any delivery.
+	// 无效的行选择在消耗任何凭据交付前即被拒绝。
 	if _, err = s.ClaimCredentials(ctx, "tenant", owner, "job", []int{2, 2}); statusOf(err) != 422 {
 		t.Fatal("duplicate claim accepted", err)
 	}
@@ -332,9 +332,8 @@ func TestBatchRecoversCommittedRegistrationAfterTemplateUpgrade(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			// Install a different published version and READY preparation while
-			// the original task is interrupted. It must never enroll its remaining
-			// frozen rows against this new configuration.
+			// 在原任务中断期间切换为新的已发布协议版本并保持就绪状态；
+			// 原任务绝不能使用新配置继续登记剩余冻结行。
 			product, err := repo.GetProduct(ctx, "tenant", "product")
 			if err != nil {
 				t.Fatal(err)
@@ -474,8 +473,7 @@ func TestBatchPinsTemplateAcrossEnrollmentRead(t *testing.T) {
 				if err != nil || checks != 2 {
 					return fp, err
 				}
-				// Change a READY template after the worker's last fingerprint read,
-				// before Enroll assembles its atomic repository snapshot.
+				// 在工作协程最后一次读取指纹之后、Enroll 组装原子仓储快照之前修改已就绪模板。
 				if change == "public-address" {
 					s.Service.PublicHTTP = "https://changed.example.test"
 				} else {
@@ -586,12 +584,12 @@ func TestClaimCredentialsPropagatesRepositoryError(t *testing.T) {
 	s, repo, owner := taskFixture(t)
 	ctx := context.Background()
 	createTask(t, s, owner, batchRequest(1))
-	// Row not yet created returns ErrNotFound and is reported as unavailable.
+	// 尚未创建的行返回 ErrNotFound 并报告为不可领取。
 	got, err := s.ClaimCredentials(ctx, "tenant", owner, "job", []int{0})
 	if err != nil || len(got.Unavailable) != 1 || got.Unavailable[0].Reason != "尚未生成" {
 		t.Fatalf("missing row got=%+v err=%v", got, err)
 	}
-	// Transient repository errors must be returned instead of masked as "尚未生成".
+	// 临时仓储错误必须向上返回，不得掩盖为“尚未生成”。
 	dbErr := errors.New("database timeout")
 	s.Service.Repo = &claimRowErrorRepo{Repository: repo, failID: batchRowID("job", 0), err: dbErr}
 	if _, err := s.ClaimCredentials(ctx, "tenant", owner, "job", []int{0}); !errors.Is(err, dbErr) {

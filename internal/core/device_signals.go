@@ -14,50 +14,43 @@ import (
 	"iot-platform/internal/ports"
 )
 
-// Device health signals are computed from reported data by the jobs role:
-// stuck numeric values, report intervals drifting from the configured
-// interval, values outside the thing model's valid range, and devices whose
-// averages stand out among devices of the same template. They need no model.
+// 设备健康信号由 jobs 角色根据上报数据确定性计算，无需大模型参与：
+// 包括数值长时间不变（死值）、上报间隔偏离配置周期、数值超出物模型有效范围，
+// 以及均值在同产品模板设备中显著离群的设备。
 const (
 	defaultSignalWindow    = 24 * time.Hour
 	defaultSignalTenantRun = 2 * time.Minute
-	// A numeric property is stuck when at least this many reports carry the
-	// same value.
+	// 某数值属性连续携带相同值的上报次数达到该阈值时判定为死值。
 	signalStuckMinReports = 10
-	// Report drift needs this many reports and an average interval this far
-	// (as a ratio) from the configured interval.
+	// 判定上报周期偏离所需的最少上报次数，以及平均间隔相对配置间隔的偏离比例阈值。
 	signalDriftMinReports = 3
 	signalDriftRatio      = 0.5
-	// Out-of-range values must be at least this share of a property's values.
+	// 超出有效范围的样本需至少占该属性总上报次数的此比例。
 	signalOutOfRangeShare = 0.05
-	// Peer outliers need this many devices of one template and a modified
-	// z-score (median and median absolute deviation, Iglewicz and Hoaglin)
-	// of at least signalPeerZ, so one outlier cannot hide by inflating the
-	// spread it is measured against.
+	// 同型号离群检测要求同模板至少具备该数量设备，且修正 Z 分数
+	// （基于中位数与绝对中位差 MAD，Iglewicz & Hoaglin 方法）不低于 signalPeerZ，
+	// 防止单个极端离群值拉高离散度从而掩盖自身异常。
 	signalPeerMinDevices = 5
 	signalPeerZ          = 3.5
-	// signalAlarmStrength is the strength from which a signal raises an alarm
-	// when signal alarms are enabled.
+	// signalAlarmStrength 是开启信号告警后，触发告警所需的最低信号强度。
 	signalAlarmStrength = 0.5
-	// SignalAlarmType and signalAlarmSource mark alarms raised from signals.
+	// SignalAlarmType 与 signalAlarmSource 标识由设备健康信号产生的告警。
 	SignalAlarmType   = "DEVICE_HEALTH"
 	signalAlarmSource = "device-signal"
 	signalStatePage   = 500
 )
 
-// DeviceSignalOptions configures the device-signals job.
+// DeviceSignalOptions 配置设备健康信号定时任务参数。
 type DeviceSignalOptions struct {
-	// Window is how far back reports are read; zero is 24 hours.
+	// Window 指定回溯读取上报数据的时间窗口；为 0 时默认 24 小时。
 	Window time.Duration
-	// TenantTimeout bounds one tenant's computation; zero is 2 minutes.
+	// TenantTimeout 限制单个租户的计算超时时间；为 0 时默认 2 分钟。
 	TenantTimeout time.Duration
-	// RaiseAlarms turns strong signals into DEVICE_HEALTH alarms; by default
-	// signals are only recorded.
+	// RaiseAlarms 为 true 时将强信号转为 DEVICE_HEALTH 告警；默认仅记录信号不告警。
 	RaiseAlarms bool
 }
 
-// ComputeDeviceSignalsOnce recomputes every tenant's signals. A tenant that
-// fails or exceeds its time limit keeps its previous signals.
+// ComputeDeviceSignalsOnce 重算全部租户的设备健康信号；失败或超时的租户保留其既有信号。
 func (e *Engine) ComputeDeviceSignalsOnce(ctx context.Context) error {
 	if e.DeviceSignals == nil || e.TelemetryStats == nil {
 		return nil
@@ -99,7 +92,7 @@ func (e *Engine) ComputeDeviceSignalsOnce(ctx context.Context) error {
 	return failed
 }
 
-// ComputeTenantSignals derives a tenant's signals from the window's reports.
+// ComputeTenantSignals 基于时间窗口内的上报统计推导单个租户的设备健康信号。
 func (e *Engine) ComputeTenantSignals(ctx context.Context, tenant string) ([]model.DeviceSignal, error) {
 	window := e.SignalOptions.Window
 	if window <= 0 {
@@ -199,8 +192,7 @@ func (e *Engine) ComputeTenantSignals(ctx context.Context, tenant string) ([]mod
 	return signals, nil
 }
 
-// expectedIntervals reads each reporting device's configured interval from
-// its state, falling back to its template's.
+// expectedIntervals 从各上报设备的状态读取配置的上报间隔，未配置时回退到产品模板默认值。
 func (e *Engine) expectedIntervals(ctx context.Context, tenant string, reports []model.DeviceReportStat, products map[string]model.Product) (map[string]int64, error) {
 	out := make(map[string]int64, len(reports))
 	for i := 0; i < len(reports); i += signalStatePage {
@@ -229,12 +221,10 @@ func signalRuleID(s model.DeviceSignal) string {
 	return signalAlarmSource + ":" + s.SignalType + ":" + s.Property
 }
 
-// SignalTypeNames are the Chinese names of signal types, used in alarm
-// content, inspection findings and analysis context.
+// SignalTypeNames 定义信号类型的中文名称，用于告警内容、巡检结论与 AI 分析上下文。
 var SignalTypeNames = map[string]string{model.SignalStuckValue: "数值长时间不变", model.SignalReportDrift: "上报周期偏离", model.SignalOutOfRange: "数值超出有效范围", model.SignalPeerOutlier: "与同型号设备差异显著"}
 
-// syncSignalAlarms raises a DEVICE_HEALTH alarm for each strong signal and
-// recovers signal alarms whose signal has gone.
+// syncSignalAlarms 为每条强信号产生 DEVICE_HEALTH 告警，并自动恢复已消失信号对应的告警。
 func (e *Engine) syncSignalAlarms(ctx context.Context, tenant string, signals []model.DeviceSignal) error {
 	strong := map[string]model.DeviceSignal{}
 	for _, s := range signals {

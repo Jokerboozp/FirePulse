@@ -7,9 +7,8 @@ import (
 	"iot-platform/internal/model"
 )
 
-// publishEvent delivers an event to the internal bus and the realtime channel.
-// The stored state is already authoritative, so a delivery failure does not
-// undo it; it is logged and counted so lost notifications are visible.
+// publishEvent 将事件投递到内部总线与实时通道。
+// 持久化状态已经生效，投递失败不会回滚状态，但会记录日志与指标以便观测通知丢失。
 func (e *Engine) publishEvent(ctx context.Context, topic, key, realtimeTopic string, payload []byte) {
 	if err := e.Bus.Publish(ctx, topic, key, payload); err != nil {
 		e.deliveryFailed("bus", topic, err)
@@ -35,8 +34,7 @@ func (e *Engine) deliveryFailed(channel, topic string, err error) {
 	}
 }
 
-// RecordAudit writes an audit entry. The audited action has already happened,
-// so a failed write is reported instead of failing the action.
+// RecordAudit 写入一条审计日志。由于被审计的操作已经完成，写入失败仅记录错误而不会导致原操作失败。
 func (e *Engine) RecordAudit(ctx context.Context, entry model.AuditLog) {
 	if entry.ID == "" {
 		entry.ID = model.NewAuditID()

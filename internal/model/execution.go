@@ -1,6 +1,6 @@
 package model
 
-// ExecutionLease uses a monotonic fencing token when ownership changes.
+// ExecutionLease 在所有权切换时使用单调递增的栅栏令牌（fencing token）。
 type ExecutionLease struct {
 	TenantID  string `json:"tenantId"`
 	Resource  string `json:"resource"`

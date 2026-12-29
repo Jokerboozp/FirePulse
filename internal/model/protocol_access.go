@@ -6,8 +6,7 @@ import (
 	"strings"
 )
 
-// ChildProductBinding maps a protocol's device type to a preconfigured product.
-// Protocol versions remain owned by ProductProtocolBinding.
+// ChildProductBinding 将协议上报的子设备类型映射到预配置的产品；协议版本仍由 ProductProtocolBinding 管理。
 type ChildProductBinding struct {
 	Type      string `json:"type"`
 	ProductID string `json:"productId"`
@@ -53,7 +52,7 @@ type ProtocolQuery struct {
 	Params      map[string]any `json:"params,omitempty"`
 }
 
-// CanDetachFrom excludes shared listeners and stale deletion requests.
+// CanDetachFrom 排除共享监听配置与过期的解绑删除请求。
 func (p DeviceAccessProfile) CanDetachFrom(deviceID string) bool {
 	if p.Enabled || deviceID == "" || p.DeviceID != deviceID {
 		return false

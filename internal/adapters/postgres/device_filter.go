@@ -9,8 +9,7 @@ import (
 	"iot-platform/internal/ports"
 )
 
-// deviceFilterSQL builds the shared WHERE clause; ports.DeviceFilter.Matches is
-// the reference behaviour used by the memory adapter and tests.
+// deviceFilterSQL 构造共用的 WHERE 子句；ports.DeviceFilter.Matches 是内存适配器与测试使用的参考行为。
 func deviceFilterSQL(f ports.DeviceFilter) (string, []any) {
 	args := []any{f.TenantID}
 	where := []string{"d.tenant_id=$1"}
@@ -23,14 +22,14 @@ func deviceFilterSQL(f ports.DeviceFilter) (string, []any) {
 		if products == nil {
 			products = []string{}
 		}
-		where = append(where, fmt.Sprintf("d.product_id = ANY(%s::text[])", arg(products)))
+		where = append(where, fmt.Sprintf("d.product_id = ANY(%s::text[])", arg(pgTextArray(products))))
 	}
 	if f.RestrictDevices {
 		devices := f.DeviceIDs
 		if devices == nil {
 			devices = []string{}
 		}
-		where = append(where, fmt.Sprintf("d.id = ANY(%s::text[])", arg(devices)))
+		where = append(where, fmt.Sprintf("d.id = ANY(%s::text[])", arg(pgTextArray(devices))))
 	}
 	if q := strings.TrimSpace(f.Query); q != "" {
 		pattern := "%" + strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(q) + "%"
@@ -48,7 +47,7 @@ func deviceFilterSQL(f ports.DeviceFilter) (string, []any) {
 			where = append(where, fmt.Sprintf("jsonb_typeof(d.body->'tags')='object' AND d.body->'tags'->>%s = %s", arg(k), arg(v)))
 		} else {
 			p := arg(tag)
-			where = append(where, fmt.Sprintf("(jsonb_typeof(d.body->'tags')='object' AND (d.body->'tags' ? %s OR EXISTS (SELECT 1 FROM jsonb_each_text(d.body->'tags') t WHERE t.value = %s)))", p, p))
+			where = append(where, fmt.Sprintf("(jsonb_typeof(d.body->'tags')='object' AND (jsonb_exists(d.body->'tags', %s) OR EXISTS (SELECT 1 FROM jsonb_each_text(d.body->'tags') t WHERE t.value = %s)))", p, p))
 		}
 	}
 	return strings.Join(where, " AND "), args
@@ -59,7 +58,7 @@ func (r *Repository) ListManagedDevicesFiltered(ctx context.Context, f ports.Dev
 	where, args := deviceFilterSQL(f)
 	from := " FROM device_registry d LEFT JOIN device_state s ON s.tenant_id=d.tenant_id AND s.device_id=d.id WHERE " + where
 	var total int
-	if err := r.pool.QueryRow(ctx, "SELECT count(*)"+from, args...).Scan(&total); err != nil {
+	if err := r.db.WithContext(ctx).Raw("SELECT count(*)"+from, args...).Row().Scan(&total); err != nil {
 		return nil, 0, err
 	}
 	query := fmt.Sprintf("SELECT d.body,d.secret_hash%s ORDER BY d.updated_at DESC,d.id DESC LIMIT $%d OFFSET $%d", from, len(args)+1, len(args)+2)

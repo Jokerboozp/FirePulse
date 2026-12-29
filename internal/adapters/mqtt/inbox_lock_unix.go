@@ -12,9 +12,8 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// lockDirectory takes an exclusive, non-blocking advisory lock that the OS
-// releases when the process exits, so a crash never leaves a stale lock. The
-// holder records its PID in the file so a second instance can name it.
+// lockDirectory 获取独占非阻塞建议锁，进程退出时由操作系统自动释放，
+// 避免崩溃后残留过期锁。持有者在文件中记录自身 PID，便于第二个实例提示占用者。
 func lockDirectory(path string) (*os.File, error) {
 	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {
@@ -31,14 +30,14 @@ func lockDirectory(path string) (*os.File, error) {
 		}
 		return nil, err
 	}
-	// Best effort: the lock itself is authoritative, the PID is only a hint.
+	// 尽力写入 PID：锁本身才是权威依据，PID 仅作诊断提示。
 	if err = f.Truncate(0); err == nil {
 		_, _ = f.WriteAt([]byte(strconv.Itoa(os.Getpid())), 0)
 	}
 	return f, nil
 }
 
-// lockHolder returns the PID the current holder wrote, or "" when unknown.
+// lockHolder 返回当前持锁进程写入的 PID，未知时返回空字符串。
 func lockHolder(f *os.File) string {
 	var buf [32]byte
 	n, _ := f.ReadAt(buf[:], 0)

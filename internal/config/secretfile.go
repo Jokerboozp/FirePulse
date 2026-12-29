@@ -9,17 +9,15 @@ import (
 	"strings"
 )
 
-// secretSuffixes name the variables that may be read from a file: for such a
-// variable NAME, NAME_FILE holds the path of a file whose content is the
-// value, so the secret need not appear in the process environment (Compose
-// secrets mount it under /run/secrets).
+// secretSuffixes 定义允许从文件读取的敏感环境变量后缀：对于此类变量 NAME，
+// NAME_FILE 指向包含其值的文件路径，避免密钥直接暴露在进程环境变量中
+// （例如 Compose secrets 挂载在 /run/secrets 下）。
 var secretSuffixes = []string{"_SECRET", "_PASSWORD", "_TOKEN", "_KEY", "_DSN"}
 
 const maxSecretFileBytes = 64 << 10
 
-// ApplySecretFiles sets every secret variable NAME that is empty from its
-// NAME_FILE. A trailing line break in the file is dropped. Setting both NAME
-// and NAME_FILE is an error, as is an unreadable or oversized file.
+// ApplySecretFiles 为所有值为空的敏感变量 NAME 从对应的 NAME_FILE 读取内容并赋值。
+// 文件末尾的换行符会被去除。同时设置 NAME 与 NAME_FILE，或文件不可读/超出大小限制时报错。
 func ApplySecretFiles() error {
 	var errs []error
 	for _, entry := range os.Environ() {
@@ -72,8 +70,7 @@ func readSecretFile(path string) (string, error) {
 	return strings.TrimRight(string(b), "\r\n"), nil
 }
 
-// An explicit service password takes precedence. The Compose password is
-// only a local-development fallback for a URL without an embedded password.
+// 显式指定的服务密码优先；Compose 密码仅作为本地开发场景下 DSN 未内嵌密码时的兜底。
 func postgresDSN(dsn string) string {
 	if value := os.Getenv("IOT_POSTGRES_PASSWORD"); value != "" {
 		return withPassword(dsn, value)
@@ -86,8 +83,7 @@ func postgresDSN(dsn string) string {
 	return withPassword(dsn, os.Getenv("POSTGRES_PASSWORD"))
 }
 
-// withPassword puts password into a postgres:// DSN; an empty password or a
-// DSN in key=value form is returned unchanged.
+// withPassword 将密码写入 postgres:// 格式的 DSN；密码为空或 DSN 为 key=value 格式时原样返回。
 func withPassword(dsn, password string) string {
 	if password == "" || dsn == "" {
 		return dsn

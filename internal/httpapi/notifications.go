@@ -14,10 +14,10 @@ import (
 	"iot-platform/internal/notify"
 )
 
-// SetNotifications installs the fire alarm notification service.
+// SetNotifications 注册消防告警通知服务。
 func (s *Server) SetNotifications(n *notify.Service) { s.notifications = n }
 
-// NotificationDirectory resolves alarms and recipients for the service.
+// NotificationDirectory 为通知服务解析告警与接收人信息。
 func (s *Server) NotificationDirectory() notify.Directory { return notificationDirectory{s} }
 
 type notificationDirectory struct{ s *Server }
@@ -34,9 +34,8 @@ func (d notificationDirectory) DeviceProduct(ctx context.Context, tenant, device
 	return device.ProductID, nil
 }
 
-// UserContacts includes a user only while the account is enabled, may open
-// the alarm center and covers the alarm's device, so a notification never
-// reveals an alarm the recipient could not see in the console.
+// UserContacts 仅纳入已启用、可访问告警中心且设备范围覆盖该告警设备的用户，
+// 确保通知不会泄露接收人在控制台中无权查看的告警。
 func (d notificationDirectory) UserContacts(ctx context.Context, tenant, deviceID string, users, roles []string) ([]notify.Contact, error) {
 	access, err := d.s.authorizationAccess(ctx, tenant)
 	state := access.state
@@ -158,7 +157,7 @@ func (s *Server) saveNotificationChannel(w http.ResponseWriter, r *http.Request)
 			return
 		}
 	}
-	// Empty secret fields keep the stored values.
+	// 未填写的密钥字段保留已存储的原值。
 	if in.Secret != nil {
 		for _, field := range []struct{ from, to *string }{
 			{&in.Secret.URL, &secret.URL},
@@ -313,8 +312,8 @@ func (s *Server) deleteNotificationPolicy(w http.ResponseWriter, r *http.Request
 	write(w, 200, map[string]bool{"success": true})
 }
 
-// notificationOptions lists the users and roles a policy can address,
-// without permissions or credentials.
+// notificationOptions 列出通知策略可指定的用户与角色，
+// 不包含权限或凭据信息。
 func (s *Server) notificationOptions(w http.ResponseWriter, r *http.Request) {
 	state, ok := s.accessState(w, r)
 	if !ok {
@@ -340,8 +339,8 @@ func (s *Server) notificationOptions(w http.ResponseWriter, r *http.Request) {
 	write(w, 200, map[string]any{"users": users, "roles": roles})
 }
 
-// Channel names are optional. Keep task records readable by ID if the
-// channel was deleted or its current name cannot be loaded.
+// 渠道名称为可选信息。若渠道已被删除或当前名称无法加载，
+// 仍保持任务记录可按 ID 读取。
 func notificationChannelNames(ctx context.Context, store notify.Store, tenant string) map[string]string {
 	channels, err := store.ListChannels(ctx, tenant)
 	if err != nil {
@@ -354,8 +353,8 @@ func notificationChannelNames(ctx context.Context, store notify.Store, tenant st
 	return names
 }
 
-// alarmNotifications is the delivery timeline of one alarm. The alarm is
-// read through the request's device scope first.
+// alarmNotifications 返回单条告警的通知投递时间线。
+// 先按请求的设备范围读取该告警。
 func (s *Server) alarmNotifications(w http.ResponseWriter, r *http.Request) {
 	tenant := claims(r).TenantID
 	if _, err := s.engine.Repo.GetAlarm(r.Context(), tenant, r.PathValue("id")); err != nil {
@@ -387,8 +386,8 @@ func (s *Server) alarmNotifications(w http.ResponseWriter, r *http.Request) {
 	write(w, 200, map[string]any{"items": out, "enabled": true})
 }
 
-// failedNotifications pages over failed deliveries, returning only alarms readable
-// by this request. The continuation points to the last visible task.
+// failedNotifications 分页查询投递失败的通知，仅返回当前请求可读的告警。
+// 游标指向最后一条可见任务。
 func (s *Server) failedNotifications(w http.ResponseWriter, r *http.Request) {
 	svc, ok := s.notificationService(w)
 	if !ok {

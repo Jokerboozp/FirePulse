@@ -10,13 +10,10 @@ import (
 	"iot-platform/internal/model"
 )
 
-// rawMarks batches the two bookkeeping updates every raw message receives
-// on raw_archive_index — "published to the queue" and "parse attempted" —
-// into one UPDATE per kind every few milliseconds instead of one statement
-// per message. They are not on the correctness path: a lost published mark
-// only makes the publish-retry job republish (processing is idempotent per
-// message), and a lost parse mark only leaves the parse status unknown.
-// Failed publishes are still recorded synchronously.
+// rawMarks 将每条原始消息在 raw_archive_index 上的两类状态更新——“已发布到队列”与“已尝试解析”——
+// 按类别每数毫秒合并为一次批量 UPDATE，而非逐条执行语句。
+// 它们不在正确性关键路径上：丢失发布标记只会导致发布重试任务重发（消费端按消息幂等处理），
+// 丢失解析标记只会使解析状态保持未知；发布失败仍会同步落库记录。
 type rawMarks struct {
 	r       *Repository
 	mu      sync.Mutex
@@ -27,8 +24,7 @@ type rawMarks struct {
 	stopped chan struct{}
 }
 
-// rawKey identifies a raw message; receivedAt (0 when unknown) selects its
-// monthly partition.
+// rawKey 标识单条原始消息；receivedAt（未知时为 0）用于定位其所在的按月分区。
 type rawKey struct {
 	tenant, id string
 	receivedAt int64
@@ -108,8 +104,7 @@ func (m *rawMarks) run() {
 	}
 }
 
-// markMonth is the partition month of a mark; the zero month holds marks of
-// unknown receive time, which are matched across all partitions.
+// markMonth 返回标记所属的分区月份；零值月份用于归集接收时间未知的标记（匹配全部分区）。
 func markMonth(receivedAt int64) time.Time {
 	if receivedAt <= 0 {
 		return time.Time{}
@@ -117,8 +112,7 @@ func markMonth(receivedAt int64) time.Time {
 	return monthStart(time.UnixMilli(receivedAt))
 }
 
-// monthRange restricts a batch to one monthly partition with constants the
-// planner prunes on.
+// monthRange 通过常量时间范围将批量更新限定在单个按月分区内，便于查询规划器执行分区裁剪。
 func monthRange(month time.Time) string {
 	if month.IsZero() {
 		return ""
@@ -183,9 +177,8 @@ func requeueFailedMarks[V any](
 	}
 }
 
-// flush writes the pending marks, one statement per kind and partition
-// month; on failure it isolates failing entries and bounds retries so one
-// invalid mark cannot poison the entire month or grow memory unboundedly.
+// flush 按类别和分区月份分批落库待刷写标记；失败时隔离出错条目并限制重试次数，
+// 防止单条非法标记拖垮整月批次或导致内存无限增长。
 func (m *rawMarks) flush() {
 	m.mu.Lock()
 	publish, parse := m.publish, m.parse
@@ -210,11 +203,10 @@ func (m *rawMarks) flushPublishGroup(ctx context.Context, month time.Time, group
 		tenants, ids, ats = append(tenants, k.tenant), append(ids, k.id), append(ats, v.at)
 	}
 	query := publishBatchSQL + monthRange(month)
-	if _, err := m.r.pool.Exec(ctx, query, tenants, ids, ats); err != nil {
+	if err := m.r.db.WithContext(ctx).Exec(query, pgTextArray(tenants), pgTextArray(ids), pgInt64Array(ats)).Error; err != nil {
 		requeueFailedMarks(&m.mu, m.publish, group, err,
 			func(k rawKey, v publishMark) error {
-				_, e := m.r.pool.Exec(ctx, query, []string{k.tenant}, []string{k.id}, []int64{v.at})
-				return e
+				return m.r.db.WithContext(ctx).Exec(query, pgTextArray([]string{k.tenant}), pgTextArray([]string{k.id}), pgInt64Array([]int64{v.at})).Error
 			},
 			func(v publishMark) (publishMark, bool) {
 				v.attempts++
@@ -231,11 +223,10 @@ func (m *rawMarks) flushParseGroup(ctx context.Context, month time.Time, group m
 		tenants, ids, ats, messages = append(tenants, k.tenant), append(ids, k.id), append(ats, v.at), append(messages, v.message)
 	}
 	query := parseBatchSQL + monthRange(month)
-	if _, err := m.r.pool.Exec(ctx, query, tenants, ids, ats, messages); err != nil {
+	if err := m.r.db.WithContext(ctx).Exec(query, pgTextArray(tenants), pgTextArray(ids), pgInt64Array(ats), pgTextArray(messages)).Error; err != nil {
 		requeueFailedMarks(&m.mu, m.parse, group, err,
 			func(k rawKey, v parseMark) error {
-				_, e := m.r.pool.Exec(ctx, query, []string{k.tenant}, []string{k.id}, []int64{v.at}, []string{v.message})
-				return e
+				return m.r.db.WithContext(ctx).Exec(query, pgTextArray([]string{k.tenant}), pgTextArray([]string{k.id}), pgInt64Array([]int64{v.at}), pgTextArray([]string{v.message})).Error
 			},
 			func(v parseMark) (parseMark, bool) {
 				v.attempts++
@@ -246,7 +237,7 @@ func (m *rawMarks) flushParseGroup(ctx context.Context, month time.Time, group m
 	}
 }
 
-// close flushes what is pending and stops the writer.
+// close 刷写所有待处理标记并停止后台写入协程。
 func (m *rawMarks) close() {
 	select {
 	case <-m.done:

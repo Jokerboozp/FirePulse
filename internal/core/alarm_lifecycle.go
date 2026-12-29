@@ -55,8 +55,7 @@ func (e *Engine) ApplyAlarmAction(ctx context.Context, tenant, alarmID, status, 
 			a.Status = status
 			a.AckedAt = now
 		case "RECOVERED":
-			// An external system may assert recovery for alarm types that no
-			// clearing property describes.
+			// 外部系统可对没有对应恢复属性描述的告警类型显式声明恢复。
 			if a.Status != "ACTIVE" && a.Status != "ACKED" {
 				return false, nil, model.Invalid("only active or acknowledged alarms can be recovered")
 			}
@@ -73,8 +72,7 @@ func (e *Engine) ApplyAlarmAction(ctx context.Context, tenant, alarmID, status, 
 			a.Status = status
 			a.ClosedAt = now
 		case "SUPPRESSED":
-			// Suppression silences an open alarm; reopening a recovered or
-			// closed one as suppressed would rewrite its outcome.
+			// 屏蔽用于静默未关闭的活动告警；将已恢复或已关闭告警重新置为屏蔽会篡改其结论。
 			if a.Status != "ACTIVE" && a.Status != "ACKED" {
 				return false, nil, model.Invalid("only active or acknowledged alarms can be suppressed")
 			}
@@ -109,8 +107,7 @@ func (e *Engine) ApplyAlarmAction(ctx context.Context, tenant, alarmID, status, 
 	return a, nil
 }
 
-// VerifyAlarm records the on-site verification of an alarm. It can be
-// corrected until the alarm is closed.
+// VerifyAlarm 记录告警的现场核实结论；在告警关闭前允许修正。
 func (e *Engine) VerifyAlarm(ctx context.Context, tenant, alarmID string, d model.AlarmDisposition, dispatchID *string, actor string) (model.Alarm, error) {
 	return e.ApplyAlarmAction(ctx, tenant, alarmID, "", actor, &d, dispatchID)
 }
@@ -121,7 +118,7 @@ func (e *Engine) verification(ctx context.Context, tenant, alarmID, actor string
 	}
 
 	d.Handler, d.VerifiedAt = actor, now
-	// The AI snapshot is taken by the platform, never from the request.
+	// AI 研判快照由平台自动采集，绝不信任请求体传入的值。
 	d.AIAnalysisAt, d.AIRiskLevel, d.AIPromptVersion = 0, "", ""
 	d.AITopCategory, d.AIFalsePrediction = "", ""
 	if analysis, ok := e.latestAIAnalysis(ctx, tenant, alarmID); ok {
@@ -153,7 +150,7 @@ func (e *Engine) verification(ctx context.Context, tenant, alarmID, actor string
 		}
 		disposition := d
 		if prior := a.Disposition; prior != nil {
-			// Corrections must not score an analysis produced after the first verification.
+			// 后续修正核实结论时，不得将首次核实之后才生成的 AI 分析纳入评分。
 			disposition.AIAnalysisAt, disposition.AIRiskLevel, disposition.AIPromptVersion = prior.AIAnalysisAt, prior.AIRiskLevel, prior.AIPromptVersion
 			disposition.AITopCategory, disposition.AIFalsePrediction = prior.AITopCategory, prior.AIFalsePrediction
 		}
@@ -167,8 +164,8 @@ func (e *Engine) verification(ctx context.Context, tenant, alarmID, actor string
 	}, nil
 }
 
-// latestAIAnalysis returns the newest successful analysis of an alarm across
-// knowledge scopes; fallback results written after a failed run are skipped.
+// latestAIAnalysis 返回该告警跨知识范围的最新一次成功 AI 分析结果；
+// 失败后写入的降级结果会被跳过。
 func (e *Engine) latestAIAnalysis(ctx context.Context, tenant, alarmID string) (model.AIAnalysis, bool) {
 	var latest model.AIAnalysis
 	found := false
@@ -182,8 +179,7 @@ func (e *Engine) latestAIAnalysis(ctx context.Context, tenant, alarmID string) (
 	return latest, found
 }
 
-// AddAlarmAttachment records an uploaded attachment, whose ID comes from
-// NewAlarmAttachmentID, on an alarm that is not closed yet.
+// AddAlarmAttachment 为尚未关闭的告警挂载已上传附件，其 ID 由 NewAlarmAttachmentID 预分配。
 func (e *Engine) AddAlarmAttachment(ctx context.Context, tenant, alarmID string, att model.AlarmAttachment, actor string) (model.Alarm, error) {
 	att.UploadedBy, att.UploadedAt = actor, e.Clock.Now().UnixMilli()
 	return e.changeAttachments(ctx, tenant, alarmID, actor, "alarm.attachment.add", att, func(a *model.Alarm) error {
@@ -195,12 +191,10 @@ func (e *Engine) AddAlarmAttachment(ctx context.Context, tenant, alarmID string,
 	})
 }
 
-// NewAlarmAttachmentID reserves the identity of an attachment before its
-// file is stored, so the object key is known up front.
+// NewAlarmAttachmentID 在文件落盘前预分配附件标识，以便提前确定对象键。
 func NewAlarmAttachmentID() string { return idgen.Prefixed("att") }
 
-// RemoveAlarmAttachment drops an attachment from an alarm that is not closed
-// yet and returns it, so the caller can delete the file.
+// RemoveAlarmAttachment 从尚未关闭的告警中移除指定附件并返回其信息，便于调用方清理文件。
 func (e *Engine) RemoveAlarmAttachment(ctx context.Context, tenant, alarmID, attachmentID, actor string) (model.AlarmAttachment, error) {
 	var removed model.AlarmAttachment
 	_, err := e.changeAttachments(ctx, tenant, alarmID, actor, "alarm.attachment.remove", model.AlarmAttachment{ID: attachmentID}, func(a *model.Alarm) error {

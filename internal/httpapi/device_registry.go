@@ -29,7 +29,7 @@ func (s *Server) deviceRegistry(w http.ResponseWriter, r *http.Request) {
 		problem(w, 422, err.Error())
 		return
 	}
-	// The scope-aware repository filters limited users before totals and pagination.
+	// 带设备范围感知的仓储会在统计总数与分页前先按受限用户过滤。
 	items, total, err := s.engine.Repo.ListManagedDevicesFiltered(r.Context(), filter, pagination.PageSize, pagination.Offset)
 	if err != nil {
 		s.fail(w, r, err, "")
@@ -75,7 +75,7 @@ func (s *Server) deviceRegistry(w http.ResponseWriter, r *http.Request) {
 		states, stErr = s.engine.Repo.GetDeviceStatesByIDs(r.Context(), tenantID, deviceIDs)
 	}()
 	if len(gatewayIDs) > 0 {
-		// Parents may be on another page; batch-resolve their names within the caller's scope.
+		// 父设备可能落在其他分页中；在调用方设备范围内批量解析其名称。
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
@@ -275,8 +275,8 @@ func (s *Server) batchDeviceOperations(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) saveManagedDevice(w http.ResponseWriter, r *http.Request) {
-	// An embedded ManagedDevice would promote UnmarshalJSON and silently ignore
-	// Trial. Decode the method-free alias, then normalize its historical tags.
+	// 直接嵌入 ManagedDevice 会提升其 UnmarshalJSON 方法并静默忽略 Trial 字段。
+	// 先解码无方法别名类型，再规范化其历史标签。
 	type deviceFields model.ManagedDevice
 	var input struct {
 		deviceFields
@@ -321,7 +321,7 @@ func (s *Server) registerDiscoveredDevice(w http.ResponseWriter, r *http.Request
 		Trial              bool   `json:"trial,omitempty"`
 		ConnectorProfileID string `json:"connectorProfileId,omitempty"`
 	}
-	// Discovery confirmation historically accepted an empty body.
+	// 自动发现确认接口历来兼容空请求体。
 	if r.Body != nil && r.ContentLength != 0 {
 		if decode(w, r, &input) != nil {
 			return
@@ -428,7 +428,7 @@ func (s *Server) deviceIngest(w http.ResponseWriter, r *http.Request) {
 		problem(w, 422, err.Error())
 		return
 	}
-	// Credential-authenticated reports are field evidence; keep gateway source for child reports.
+	// 凭据鉴权的上报视为现场接入证据；子设备上报保留 gateway 来源。
 	if raw.Source != "gateway" {
 		raw.Source = "device-http"
 	}
@@ -443,9 +443,8 @@ func (s *Server) deviceIngest(w http.ResponseWriter, r *http.Request) {
 	write(w, map[bool]int{true: 201, false: 200}[created], map[string]any{"created": created, "messageId": idx.MessageID, "receivedAt": idx.ReceivedAt})
 }
 
-// decodeDeviceIngestBody accepts either a RawMessage JSON envelope (with a
-// top-level "payload" field plus envelope fields) or a raw device business
-// payload (JSON or text/hex) for Plan A HTTP protocol packages.
+// decodeDeviceIngestBody 同时兼容 RawMessage JSON 信封（含顶层 "payload" 与信封字段）
+// 以及方案 A HTTP 协议包的原始设备业务负载（JSON 或文本/十六进制）。
 func decodeDeviceIngestBody(body []byte, headerMsgID string) (model.RawMessage, error) {
 	trimmed := bytes.TrimSpace(body)
 	if len(trimmed) == 0 {
@@ -549,7 +548,7 @@ func (s *Server) ingestRaw(w http.ResponseWriter, r *http.Request) {
 	write(w, map[bool]int{true: 201, false: 200}[created], map[string]any{"created": created, "archive": idx})
 }
 
-// ingestBusy answers 429 with Retry-After while ingest is paused by backpressure.
+// ingestBusy 在写入受背压暂停时返回 429 并附带 Retry-After。
 func ingestBusy(w http.ResponseWriter, err error) bool {
 	if !errors.Is(err, model.ErrBackpressure) {
 		return false
@@ -559,8 +558,7 @@ func ingestBusy(w http.ResponseWriter, err error) bool {
 	return true
 }
 
-// deviceAuthUnavailable answers 503 when credentials could not be checked, so a
-// repository failure is not reported to the device as a revoked credential.
+// deviceAuthUnavailable 在无法校验设备凭据时返回 503，避免将仓储故障误报为凭据已吊销。
 func deviceAuthUnavailable(w http.ResponseWriter, err error) bool {
 	if !errors.Is(err, onboarding.ErrUnavailable) {
 		return false

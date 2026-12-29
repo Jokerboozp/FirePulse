@@ -2,9 +2,8 @@ package onboarding
 
 import "iot-platform/internal/model"
 
-// IngestSummary is the evidence gathered for one device since a check started.
-// Only field ingress for the current product, device, connection and protocol
-// version is counted; simulated or replayed messages are excluded upstream.
+// IngestSummary 汇总自检查开始以来单个设备的现场接入证据。
+// 仅统计当前产品、设备、连接与协议版本的现场接入数据；模拟与回放报文已在上游排除。
 type IngestSummary struct {
 	ConfigurationSaved   bool
 	RawReceived          bool
@@ -16,14 +15,14 @@ type IngestSummary struct {
 	PreviousParsedAt     int64
 }
 
-// DiagnosisInput describes the device configuration relevant to its first data.
+// DiagnosisInput 描述与设备首次上报数据相关的配置与接入状态。
 type DiagnosisInput struct {
 	Verification   *model.DeviceVerification
 	ProductEnabled bool
 	ProtocolValid  bool
 	DeviceEnabled  bool
-	// Credential devices report through the platform ingress (standard or
-	// managed HTTP). AddressReady tells whether the public address is configured.
+	// UsesCredentials 表示设备使用平台凭据通过平台入口（标准或托管 HTTP）上报；
+	// AddressReady 表示对应的对外接入地址是否已配置。
 	UsesCredentials bool
 	AddressReady    bool
 	IsChild         bool
@@ -35,14 +34,14 @@ type DiagnosisInput struct {
 type DiagnosisCheck struct {
 	Key    string `json:"key"`
 	Label  string `json:"label"`
-	State  string `json:"state"` // passed, waiting or failed
+	State  string `json:"state"` // 状态：passed、waiting 或 failed
 	Detail string `json:"detail"`
 	At     int64  `json:"at,omitempty"`
 }
 
 type Diagnosis struct {
 	Stage            string           `json:"stage"`
-	Tone             string           `json:"tone"` // success, info, warning or error
+	Tone             string           `json:"tone"` // 语义等级：success、info、warning 或 error
 	Title            string           `json:"title"`
 	NextAction       string           `json:"nextAction"`
 	PreviousParsedAt int64            `json:"previousParsedAt,omitempty"`
@@ -57,8 +56,7 @@ func profileNeedsPublicHost(p *model.DeviceAccessProfile) bool {
 	return p != nil && p.Mode == "listener" && p.ConnectionMode != "dial" && p.PublicHost == ""
 }
 
-// Diagnose explains the current onboarding result in the order an operator
-// would fix it: configuration first, then transport, then parsing and freshness.
+// Diagnose 按运维排查顺序解释当前接入状态：先配置、再传输、最后解析与数据新鲜度。
 func Diagnose(in DiagnosisInput) Diagnosis {
 	d := Diagnosis{Checks: diagnosisChecks(in)}
 	if in.Verification != nil {

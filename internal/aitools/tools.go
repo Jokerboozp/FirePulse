@@ -20,7 +20,7 @@ import (
 	"iot-platform/internal/ports"
 )
 
-// Tool names exposed to both in-process Eino agents and the /mcp server.
+// 同时暴露给进程内 Eino 智能体与 /mcp 服务的工具名称常量。
 const (
 	ToolQuerySystemOverview    = "query_system_overview"
 	ToolQueryDeviceLatest      = "query_device_latest"
@@ -35,30 +35,28 @@ const (
 	ToolCreateRuleDraft        = "create_rule_draft"
 )
 
-// CanonicalName strips legacy "mcp__iot__" prefixes so manifest tool lists
-// work identically for in-process Eino agents and MCP callers.
+// CanonicalName 去除历史 "mcp__iot__" 前缀，使清单中的工具名在进程内 Eino 智能体与 MCP 调用方间保持一致。
 func CanonicalName(name string) string {
 	name = strings.TrimSpace(name)
 	name = strings.TrimPrefix(name, "mcp__iot__")
 	return name
 }
 
-// Options controls how tool calls enforce scopes and limits.
+// Options 控制工具调用时的作用域校验与查询上限策略。
 type Options struct {
-	// StrictScope enforces explicit per-tool scopes and bounded query limits
-	// (used by AI workflow runs, both in-process Eino and scoped MCP).
+	// StrictScope 强制校验逐工具权限作用域并限制返回条数（用于进程内 Eino 与受控 MCP 工作流运行）。
 	StrictScope bool
 }
 
-// SystemOverviewInput is the empty argument struct for query_system_overview.
+// SystemOverviewInput 为 query_system_overview 的空入参结构。
 type SystemOverviewInput struct{}
 
-// DeviceLatestInput queries the latest state of one device.
+// DeviceLatestInput 查询单台设备的最新状态。
 type DeviceLatestInput struct {
 	DeviceID string `json:"deviceId" jsonschema:"required,description=设备 ID"`
 }
 
-// DevicesQueryInput filters authorized devices in the current tenant.
+// DevicesQueryInput 按条件筛选当前租户下的已授权设备。
 type DevicesQueryInput struct {
 	Q          string `json:"q,omitempty" jsonschema:"description=设备名称或 ID 关键词"`
 	Status     string `json:"status,omitempty" jsonschema:"description=业务状态：ONLINE/OFFLINE/ALARM/SUSPECTED_OFFLINE/NEVER_SEEN"`
@@ -69,13 +67,13 @@ type DevicesQueryInput struct {
 	Limit      int    `json:"limit,omitempty" jsonschema:"description=返回条数，默认 20，最多 50"`
 }
 
-// SiteTopologyInput is the empty argument struct for query_site_topology.
+// SiteTopologyInput 为 query_site_topology 的空入参结构。
 type SiteTopologyInput struct{}
 
-// InspectionSummaryInput is the empty argument struct for query_inspection_summary.
+// InspectionSummaryInput 为 query_inspection_summary 的空入参结构。
 type InspectionSummaryInput struct{}
 
-// AlarmListInput filters alarms in the current tenant.
+// AlarmListInput 按条件筛选当前租户的告警列表。
 type AlarmListInput struct {
 	DeviceID string `json:"deviceId,omitempty" jsonschema:"description=设备 ID"`
 	Status   string `json:"status,omitempty" jsonschema:"description=告警状态，如 ACTIVE/ACKED/RECOVERED/CLOSED"`
@@ -86,12 +84,12 @@ type AlarmListInput struct {
 	Offset   int    `json:"offset,omitempty" jsonschema:"description=分页偏移量"`
 }
 
-// AlarmDetailInput queries one alarm's full detail.
+// AlarmDetailInput 查询单条告警的完整详情。
 type AlarmDetailInput struct {
 	AlarmID string `json:"alarmId" jsonschema:"required,description=告警 ID"`
 }
 
-// PropertyHistoryInput queries historical telemetry values of a property.
+// PropertyHistoryInput 查询设备单个属性的历史遥测样本。
 type PropertyHistoryInput struct {
 	DeviceID     string `json:"deviceId" jsonschema:"required,description=设备 ID"`
 	PropertyCode string `json:"propertyCode" jsonschema:"required,description=属性编码"`
@@ -100,7 +98,7 @@ type PropertyHistoryInput struct {
 	Limit        int    `json:"limit,omitempty" jsonschema:"description=返回条数上限"`
 }
 
-// SimilarAlarmsInput queries historical alarms of the same device.
+// SimilarAlarmsInput 查询同一设备的历史告警。
 type SimilarAlarmsInput struct {
 	DeviceID  string `json:"deviceId" jsonschema:"required,description=设备 ID"`
 	AlarmType string `json:"alarmType,omitempty" jsonschema:"description=告警类型，如 SMOKE_DETECTED；为空时不限类型"`
@@ -108,7 +106,7 @@ type SimilarAlarmsInput struct {
 	Offset    int    `json:"offset,omitempty" jsonschema:"description=分页偏移量"`
 }
 
-// KnowledgeBaseInput searches workflow-bound knowledge documents.
+// KnowledgeBaseInput 检索绑定到当前工作流的知识文档。
 type KnowledgeBaseInput struct {
 	Question   string  `json:"question" jsonschema:"required,description=检索问题"`
 	WorkflowID string  `json:"workflowId" jsonschema:"required,description=当前智能体工作流 ID"`
@@ -116,14 +114,13 @@ type KnowledgeBaseInput struct {
 	MinScore   float64 `json:"minScore,omitempty" jsonschema:"description=最低相关性阈值"`
 }
 
-// CreateRuleDraftInput validates and saves a disabled alarm rule draft.
+// CreateRuleDraftInput 校验并保存待人工确认的禁用规则草稿。
 type CreateRuleDraftInput struct {
 	RuleJSON  string `json:"ruleJson" jsonschema:"required,description=规则 JSON 对象文本"`
 	InputText string `json:"inputText,omitempty" jsonschema:"description=用户原始需求，用于审计"`
 }
 
-// QuerySystemOverview returns counts of products, devices, alarms, rules
-// and knowledge documents visible to the caller.
+// QuerySystemOverview 返回调用方可见的产品、设备、告警、规则与知识文档统计信息。
 func QuerySystemOverview(ctx context.Context, engine *core.Engine, opts Options, _ SystemOverviewInput) (map[string]any, error) {
 	tenant, err := tenantForTool(ctx, auth.ScopeQuerySystemOverview, opts.StrictScope)
 	if err != nil {
@@ -134,7 +131,7 @@ func QuerySystemOverview(ctx context.Context, engine *core.Engine, opts Options,
 	return v, err
 }
 
-// QueryDeviceLatest returns the latest online and business state of one device.
+// QueryDeviceLatest 返回单台设备的最新在线与业务状态。
 func QueryDeviceLatest(ctx context.Context, engine *core.Engine, opts Options, in DeviceLatestInput) (model.DeviceState, error) {
 	tenant, err := tenantForTool(ctx, auth.ScopeQueryDeviceLatest, opts.StrictScope)
 	if err != nil {
@@ -145,8 +142,7 @@ func QueryDeviceLatest(ctx context.Context, engine *core.Engine, opts Options, i
 	return v, err
 }
 
-// QueryDevices returns compact summaries of authorized devices matching the
-// requested filters within the caller's tenant and device scope.
+// QueryDevices 在调用方的租户与设备范围内按条件返回已授权设备的精简摘要。
 func QueryDevices(ctx context.Context, engine *core.Engine, opts Options, in DevicesQueryInput) (map[string]any, error) {
 	tenant, err := tenantForTool(ctx, auth.ScopeQueryDeviceLatest, opts.StrictScope)
 	if err != nil {
@@ -311,8 +307,7 @@ func QueryDevices(ctx context.Context, engine *core.Engine, opts Options, in Dev
 	return out, nil
 }
 
-// QuerySiteTopology returns authorized site units, buildings, floors and
-// point/device counts within the caller's tenant and device scope.
+// QuerySiteTopology 返回调用方租户与设备范围内已授权的单位、建筑、楼层拓扑及点位/设备统计。
 func QuerySiteTopology(ctx context.Context, engine *core.Engine, opts Options, _ SiteTopologyInput) (map[string]any, error) {
 	tenant, err := tenantForTool(ctx, auth.ScopeQuerySystemOverview, opts.StrictScope)
 	if err != nil {
@@ -432,8 +427,7 @@ func QuerySiteTopology(ctx context.Context, engine *core.Engine, opts Options, _
 	return out, nil
 }
 
-// QueryInspectionSummary returns the latest completed smart inspection summary
-// and top high-risk findings (capped at 15) within the caller's tenant/scope.
+// QueryInspectionSummary 返回调用方租户及权限范围内最近一次已完成的智能巡检摘要与前 15 条高风险隐患。
 func QueryInspectionSummary(ctx context.Context, engine *core.Engine, opts Options, _ InspectionSummaryInput) (map[string]any, error) {
 	tenant, err := tenantForTool(ctx, auth.ScopeQuerySystemOverview, opts.StrictScope)
 	if err != nil {
@@ -491,7 +485,7 @@ func QueryInspectionSummary(ctx context.Context, engine *core.Engine, opts Optio
 	return out, nil
 }
 
-// QueryAlarmList returns a paginated list of alarm summaries.
+// QueryAlarmList 分页返回告警摘要列表。
 func QueryAlarmList(ctx context.Context, engine *core.Engine, opts Options, in AlarmListInput) (map[string]any, error) {
 	tenant, err := tenantForTool(ctx, auth.ScopeQueryAlarmList, opts.StrictScope)
 	if err != nil {
@@ -510,14 +504,13 @@ func QueryAlarmList(ctx context.Context, engine *core.Engine, opts Options, in A
 	return v, err
 }
 
-// QueryAlarmDetail returns one alarm's full detail if visible in the caller's scope.
+// QueryAlarmDetail 在调用方权限范围内返回单条告警的完整详情。
 func QueryAlarmDetail(ctx context.Context, engine *core.Engine, opts Options, in AlarmDetailInput) (model.Alarm, error) {
 	tenant, err := tenantForTool(ctx, auth.ScopeQueryAlarmDetail, opts.StrictScope)
 	if err != nil {
 		return model.Alarm{}, err
 	}
-	// The scoped repository reports an alarm of an ungranted device the same
-	// way as a missing one.
+	// 带范围过滤的仓储对未授权设备的告警与不存在的告警返回一致错误，避免越权探测。
 	v, err := engine.Repo.GetAlarm(ctx, tenant, in.AlarmID)
 	if err != nil {
 		err = errors.New("告警不存在或无访问权限")
@@ -526,7 +519,7 @@ func QueryAlarmDetail(ctx context.Context, engine *core.Engine, opts Options, in
 	return v, err
 }
 
-// QueryPropertyHistory returns historical telemetry samples for one property.
+// QueryPropertyHistory 返回单个设备属性的历史遥测样本。
 func QueryPropertyHistory(ctx context.Context, engine *core.Engine, opts Options, in PropertyHistoryInput) ([]map[string]any, error) {
 	tenant, err := tenantForTool(ctx, auth.ScopeQueryPropertyHistory, opts.StrictScope)
 	if err != nil {
@@ -548,7 +541,7 @@ func QueryPropertyHistory(ctx context.Context, engine *core.Engine, opts Options
 	return v, err
 }
 
-// QuerySimilarAlarms returns historical alarm summaries of one device.
+// QuerySimilarAlarms 返回同一设备的历史告警摘要。
 func QuerySimilarAlarms(ctx context.Context, engine *core.Engine, opts Options, in SimilarAlarmsInput) (map[string]any, error) {
 	tenant, err := tenantForTool(ctx, auth.ScopeQuerySimilarAlarms, opts.StrictScope)
 	if err != nil {
@@ -560,7 +553,7 @@ func QuerySimilarAlarms(ctx context.Context, engine *core.Engine, opts Options, 
 	return v, err
 }
 
-// QueryKnowledgeBase searches documents bound to the current Agent workflow.
+// QueryKnowledgeBase 检索绑定到当前 Agent 工作流的知识文档。
 func QueryKnowledgeBase(ctx context.Context, engine *core.Engine, opts Options, in KnowledgeBaseInput) ([]ports.KnowledgeHit, error) {
 	tenant, err := tenantForTool(ctx, auth.ScopeQueryKnowledgeBase, opts.StrictScope)
 	if err != nil {
@@ -642,8 +635,7 @@ func QueryKnowledgeBase(ctx context.Context, engine *core.Engine, opts Options, 
 	return nil, searchErr
 }
 
-// CreateRuleDraft validates and persists a disabled alarm rule draft requiring
-// human confirmation before enabling.
+// CreateRuleDraft 校验并持久化一条需人工确认启用的禁用告警规则草稿。
 func CreateRuleDraft(ctx context.Context, engine *core.Engine, opts Options, in CreateRuleDraftInput) (map[string]any, error) {
 	var (
 		tenant string
@@ -652,8 +644,7 @@ func CreateRuleDraft(ctx context.Context, engine *core.Engine, opts Options, in 
 	if opts.StrictScope {
 		tenant, err = tenantForTool(ctx, auth.ScopeCreateRuleDraft, true)
 	} else {
-		// Browser sessions carry no per-action permissions here; only the
-		// built-in administrator may save drafts outside a scoped AI run.
+		// 浏览器会话在此处不携带细粒度操作权限，因此受控 AI 运行之外仅内置管理员可保存规则草稿。
 		tenant, err = builtinAdminTenant(ctx)
 	}
 	if err != nil {
@@ -786,8 +777,7 @@ func AuditOutput(v any) any {
 	return summary
 }
 
-// BuiltinToolEnabled reports whether a built-in AI tool belongs to an active
-// module under engine.Plugins (returns true when no registry is installed).
+// BuiltinToolEnabled 判断内置 AI 工具所属模块在 engine.Plugins 中是否已启用（未安装注册表时默认启用）。
 func BuiltinToolEnabled(engine *core.Engine, name string) bool {
 	if engine == nil || engine.Plugins == nil {
 		return true
@@ -804,7 +794,7 @@ func BuiltinToolEnabled(engine *core.Engine, name string) bool {
 	}
 }
 
-// PluginReadOnlyTools returns read-only tools registered by enabled ModulePlugins.
+// PluginReadOnlyTools 返回已启用 ModulePlugin 注册的只读工具列表。
 func PluginReadOnlyTools(engine *core.Engine) []plugin.ReadOnlyToolSpec {
 	if engine == nil || engine.Plugins == nil {
 		return nil
@@ -812,8 +802,7 @@ func PluginReadOnlyTools(engine *core.Engine) []plugin.ReadOnlyToolSpec {
 	return engine.Plugins.ActiveReadOnlyTools()
 }
 
-// InvokePluginReadOnlyTool executes a plugin-contributed read-only tool through
-// the same tenant, strict-scope and audit boundary as built-in tools.
+// InvokePluginReadOnlyTool 经由与内置工具一致的租户、严格作用域与审计边界执行插件注册的只读工具。
 func InvokePluginReadOnlyTool(ctx context.Context, engine *core.Engine, opts Options, spec plugin.ReadOnlyToolSpec, args map[string]any) (any, error) {
 	if args == nil {
 		args = map[string]any{}

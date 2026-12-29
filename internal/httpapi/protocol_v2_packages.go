@@ -97,7 +97,7 @@ func (s *Server) uploadProtocolPackageV2(w http.ResponseWriter, r *http.Request)
 		if manifest.SchemaVersion == 0 {
 			manifest.SchemaVersion = 1
 		}
-		// Normalize os/arch keys (proto-pack) into os-arch keys used internally.
+		// 将 proto-pack 生成的 os/arch 键规范化为内部使用的 os-arch 键。
 		if len(manifest.Entrypoints) > 0 {
 			normalized := make(map[string]string, len(manifest.Entrypoints))
 			for k, v := range manifest.Entrypoints {
@@ -264,8 +264,7 @@ func (s *Server) installProtocolPackageV2(w http.ResponseWriter, r *http.Request
 	if len(manifest.FaultCodes) > 0 {
 		artifact["faultCodes"] = manifest.FaultCodes
 	}
-	// Every custom release carries executable regression cases, even when it
-	// is uploaded as VALIDATED and published in a later operation.
+	// 每个自定义协议版本都必须携带可执行的回归用例，即使先以 VALIDATED 上传并在后续发布也不例外。
 	testCount, testErr := validateSDKSamples(r.Context(), root, artifact, manifest)
 	if testErr != nil {
 		problem(w, 422, testErr.Error())

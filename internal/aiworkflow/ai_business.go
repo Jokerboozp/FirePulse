@@ -21,37 +21,34 @@ import (
 	"iot-platform/internal/ports"
 )
 
-// Business AI features run as AI workflows so every model call shares the
-// same Agent persona, tool policy, MCP permission checks and run records.
+// 平台所有业务 AI 功能均以 AI 工作流运行，使每次模型调用共享统一的
+// Agent 人设、工具策略、MCP 权限校验与运行记录。
 const (
 	WorkflowAlarmAnalysis    = model.AlarmAnalysisWorkflowID
 	WorkflowHealthInspection = "device-health-inspector"
 	WorkflowOpsReport        = "ops-assistant"
 	WorkflowRuleDraft        = "rule-drafter"
 
-	// defaultBusinessRunTimeout applies when the engine sets none; business
-	// runs produce longer outputs than interactive chat.
+	// defaultBusinessRunTimeout 在引擎未显式配置超时时生效；业务运行产出通常比交互对话更长。
 	defaultBusinessRunTimeout = 4 * time.Minute
 )
 
-// ErrAIWorkflowsUnavailable is returned when the embedded AI workflow engine is missing.
+// ErrAIWorkflowsUnavailable 在内嵌 AI 工作流引擎未配置时返回。
 var ErrAIWorkflowsUnavailable = errors.New("AI 工作流引擎未配置，无法执行智能功能")
 
-// BusinessWorkflowIDs lists the non-chat Agents used by platform features.
+// BusinessWorkflowIDs 返回仅供平台业务功能使用的非对话 Agent ID 列表。
 func BusinessWorkflowIDs() []string {
 	return []string{WorkflowAlarmAnalysis, WorkflowHealthInspection, WorkflowRuleDraft}
 }
 
-// AIWorkflowsReady reports whether business AI features can run.
+// AIWorkflowsReady 判断业务 AI 功能是否具备运行条件。
 func (e *Service) AIWorkflowsReady() bool {
 	return e.engine.AIWorkflows != nil && e.engine.MCPTokens != nil
 }
 
-// runBusinessWorkflow runs one business Agent for the identity in ctx. The
-// token carries only the requested tool scopes the identity may use; the
-// knowledge tool follows the Agent's knowledge binding like chat. query is the
-// short retrieval question for prefetched evidence; the prompt itself carries
-// data (snapshots, statistics, samples) and is never used as one.
+// runBusinessWorkflow 以 ctx 中的调用身份执行单个业务 Agent。
+// 签发的令牌仅包含调用方被允许且本次请求所需的工具作用域；知识库工具遵循与对话一致的 Agent 绑定策略。
+// query 为用于预检知识库的简短检索词；prompt 本身携带快照、统计或样本数据，绝不直接拿来当检索词。
 func (e *Service) runBusinessWorkflow(ctx context.Context, tenantID, workflowID, promptVersion, prompt, query string, tools []string, maxTokens int, review *ports.AIReview, images ...ports.AIImageInput) (ports.AIWorkflowResult, error) {
 	if !e.AIWorkflowsReady() {
 		return ports.AIWorkflowResult{}, ErrAIWorkflowsUnavailable
@@ -102,8 +99,7 @@ func (e *Service) runBusinessWorkflow(ctx context.Context, tenantID, workflowID,
 	}
 	knowledgeScope := knowledgeToolScope
 	knowledgeToolRequested := slices.Contains(scopes, knowledgeScope)
-	// Platform prefetch does not add tools to the Agent manifest. In particular,
-	// rule drafts may receive authorized evidence without gaining a knowledge tool.
+	// 平台预检不会向 Agent 清单追加工具；例如规则草稿可注入已授权知识证据，而无需授予知识库工具。
 	useKnowledge := binding.RetrievalMode != "disabled" && allowed[knowledgeScope] && (workflowID != WorkflowAlarmAnalysis || knowledgeToolRequested)
 	if !useKnowledge && binding.NoMatchPolicy == "require-evidence" {
 		return ports.AIWorkflowResult{}, errors.New("当前运行未获此工作流所需的知识库访问权限，拒绝无证据执行")
@@ -117,8 +113,7 @@ func (e *Service) runBusinessWorkflow(ctx context.Context, tenantID, workflowID,
 	}
 	var knowledge *ports.AIKnowledgeRunScope
 	if useKnowledge {
-		// "auto" leaves retrieval to the model's knowledge tool; without the
-		// tool, or when evidence is required, the platform still prefetches.
+		// "auto" 模式下交由模型按需调用知识库工具；若未授予工具或要求必须有证据，则由平台预检。
 		onDemand := binding.RetrievalMode == "auto" && knowledgeToolRequested && binding.NoMatchPolicy != "require-evidence"
 		if onDemand {
 			prompt += aiprompt.KnowledgeOnDemand
@@ -156,8 +151,7 @@ func (e *Service) runBusinessWorkflow(ctx context.Context, tenantID, workflowID,
 		scopes = filtered
 	}
 	runID := idgen.Prefixed("ai_run")
-	// Retrieval may outlive a permission change. Reject its entire prompt before
-	// sending evidence or device data to the model if the account grant changed.
+	// 检索期间权限可能已发生变更：若账号授权已变，在把证据或设备数据发给模型前直接拒绝。
 	ctx, err = e.authorize(ctx, tenantID, workflowID)
 	if err != nil {
 		return ports.AIWorkflowResult{RunID: runID}, err
@@ -195,8 +189,7 @@ func (e *Service) runBusinessWorkflow(ctx context.Context, tenantID, workflowID,
 	return result, err
 }
 
-// KeywordOnlyHits reports whether retrieval fell back to keyword matching
-// because the vector service was unavailable.
+// KeywordOnlyHits 判断本次检索是否因向量服务不可用而降级为仅关键词匹配。
 func KeywordOnlyHits(hits []ports.KnowledgeHit) bool {
 	for _, hit := range hits {
 		if hit.KeywordOnly {
@@ -206,7 +199,7 @@ func KeywordOnlyHits(hits []ports.KnowledgeHit) bool {
 	return false
 }
 
-// retrievalQuery joins distinct non-empty terms after a fixed topic.
+// retrievalQuery 将去重后的非空检索词拼接在固定主题词之后。
 func retrievalQuery(topic string, terms []string) string {
 	seen := map[string]bool{}
 	parts := []string{topic}
@@ -219,8 +212,7 @@ func retrievalQuery(topic string, terms []string) string {
 	return ports.BoundKnowledgeQuery(strings.Join(parts, " "))
 }
 
-// Alarm context is fitted below the business input limit, leaving room for
-// knowledge evidence, which is then appended within the full budget.
+// 告警上下文先压缩到业务输入上限以下，为后续在总预算内追加知识证据预留空间。
 const (
 	alarmPromptBytes = 22 << 10
 	alarmPromptUnits = 15000
@@ -240,8 +232,7 @@ func (e *Service) runAlarmAnalysisWorkflow(ctx context.Context, alarm model.Alar
 		return aiprompt.AlarmAnalysis(mustJSON(map[string]any{"context": history}))
 	}, alarmPromptBytes, alarmPromptUnits)
 	if withKnowledge && len(knowledge) > 0 {
-		// The same cited, budgeted evidence format as every other workflow,
-		// marked as data rather than instructions.
+		// 复用与其他工作流一致的带引用编号与预算控制的证据格式，并明确标注为数据而非指令。
 		withEvidence, evidenceErr := core.AppendKnowledgeEvidence(prompt, knowledge, 30<<10)
 		if evidenceErr != nil {
 			return model.AIAnalysis{}, evidenceErr
@@ -284,7 +275,7 @@ func (e *Service) runAlarmAnalysisWorkflow(ctx context.Context, alarm model.Alar
 			prompt += "\n\n[现场抓拍视觉证据说明]\n本轮请求已附带现场抓拍图，请结合遥测证据仅做现场画面辅助核实（识别是否存在可见明火、浓烟、施工扬尘、水蒸气/水渍或正常环境），并在结果中明确标注视觉判定的不确定性；若结合了抓拍图判断，请在 causes 的 evidenceKeys 中引用 \"visualAttachments\"。严禁替代人工现场确认或建议 AI 自动控制设备。"
 		}
 	}
-	// Alarm analysis retrieves its own evidence (alarmAnalysisKnowledge).
+	// 告警研判已由 alarmAnalysisKnowledge 单独检索证据，此处不再重复预检。
 	var review *ports.AIReview
 	if manual, _ := ctx.Value(manualReviewKey{}).(bool); manual {
 		review = analysisContext.review()
@@ -330,8 +321,7 @@ func (e *Service) runAlarmAnalysisWorkflow(ctx context.Context, alarm model.Alar
 	return analysis, nil
 }
 
-// DraftRule turns a natural-language requirement into a disabled rule draft
-// through the rule-drafter workflow. The draft is not saved here.
+// DraftRule 通过 rule-drafter 工作流将自然语言需求转换为禁用的规则草稿（此处不落库）。
 func (e *Service) DraftRule(ctx context.Context, tenantID, text string) (model.AlarmRule, error) {
 	text = strings.TrimSpace(text)
 	if text == "" {
@@ -352,9 +342,8 @@ func (e *Service) DraftRule(ctx context.Context, tenantID, text string) (model.A
 	return rule, nil
 }
 
-// BusinessRunBudget is the longest a business run can take. Callers that bound
-// a run with their own context derive the deadline from it so the inner budget
-// is reachable.
+// BusinessRunBudget 返回单次业务 AI 运行的最长耗时预算；
+// 上层设置外层上下文截止时间时应参考该预算，确保内层超时生效。
 func (e *Service) BusinessRunBudget() time.Duration {
 	if e.engine.BusinessRunTimeout > 0 {
 		return e.engine.BusinessRunTimeout
@@ -381,9 +370,8 @@ func (e *Service) streamBusinessRun(ctx context.Context, request ports.AIWorkflo
 	return result, started, err
 }
 
-// AnalyzeAlarm runs analysis explicitly requested by an operator. withKnowledge must be
-// decided by the caller's role: knowledge-based results are stored separately
-// and only shown to roles allowed to query the knowledge base.
+// AnalyzeAlarm 执行操作员显式触发的告警研判。withKnowledge 由调用方角色决定：
+// 使用知识库的研判结果会单独标记范围，仅对有权检索知识库的角色可见。
 func (e *Service) AnalyzeAlarm(ctx context.Context, tenantID, alarmID string, withKnowledge bool) (model.AIAnalysis, error) {
 	if !e.AIWorkflowsReady() {
 		return model.AIAnalysis{}, ErrAIWorkflowsUnavailable

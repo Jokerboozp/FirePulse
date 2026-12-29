@@ -35,8 +35,8 @@ type clipJob struct {
 	callbacks []func(Camera, []byte, error)
 }
 
-// Service orchestrates camera inventory, GB/T 28181 SIP signaling, ZLMediaKit
-// streaming, alarm linkage matching, and snapshot retrieval.
+// Service 编排摄像头台账、GB/T 28181 SIP 信令、ZLMediaKit 推拉流、
+// 告警联动匹配以及抓拍取帧。
 type Service struct {
 	cfg    config.CameraConfig
 	store  Store
@@ -52,9 +52,9 @@ type Service struct {
 	clipSem    chan struct{}
 
 	mu            sync.Mutex
-	proxyKeys     map[string]string   // "app/stream" -> zlm proxy key
-	gbStreams     map[string]bool     // streamID -> active
-	activeClips   map[string]*clipJob // "app/stream" -> active clip recording job
+	proxyKeys     map[string]string   // "app/stream" 对应的 ZLMediaKit 拉流代理 key
+	gbStreams     map[string]bool     // streamID 是否处于活跃推流状态
+	activeClips   map[string]*clipJob // "app/stream" 对应的活跃告警录像任务
 	startGroup    singleflight.Group
 	rtcSynced     atomic.Bool
 	mp4PathSynced atomic.Bool
@@ -63,8 +63,7 @@ type Service struct {
 	allowedFloors func(ctx context.Context, tenantID string) map[string]bool
 }
 
-// SetToolLookups wires read-only alarm and floor-scope helpers used by the
-// cameras module's AI/MCP read-only tools.
+// SetToolLookups 注入摄像头模块 AI/MCP 只读工具所需的告警查询与楼层范围校验函数。
 func (s *Service) SetToolLookups(
 	alarmLookup func(ctx context.Context, tenantID, alarmID string) (deviceID, floorID, buildingID, unitID string, err error),
 	allowedFloors func(ctx context.Context, tenantID string) map[string]bool,
@@ -129,7 +128,7 @@ func NewService(cfg config.CameraConfig, jwtSecret string, store Store, log *slo
 	return svc, nil
 }
 
-// Start launches the optional GB/T 28181 SIP server and syncs rtc.externIP to ZLMediaKit.
+// Start 启动可选的 GB/T 28181 SIP 服务，并向 ZLMediaKit 同步 rtc.externIP。
 func (s *Service) Start(ctx context.Context) {
 	if ctx != nil {
 		context.AfterFunc(ctx, s.lifeCancel)
@@ -154,7 +153,7 @@ func (s *Service) syncZLMWebRTCHost(ctx context.Context) {
 	s.log.Info("synced zlm rtc.externIP", "externIP", s.cfg.ZLMWebRTCHost)
 }
 
-// Close cancels background clip tasks, sends SIP BYE for all active streams, and closes SIP sockets.
+// Close 取消后台录像任务，向所有活跃流发送 SIP BYE，并关闭 SIP 监听套接字。
 func (s *Service) Close() {
 	if s.lifeCancel != nil {
 		s.lifeCancel()
@@ -171,8 +170,8 @@ func (s *Service) Config() config.CameraConfig {
 }
 func (s *Service) ZLM() *ZLMClient { return s.zlm }
 
-// VerifyWebhookSecret checks the shared secret sent by ZLMediaKit webhook callbacks.
-// Fails closed when IOT_ZLM_SECRET is unset.
+// VerifyWebhookSecret 校验 ZLMediaKit Webhook 回调携带的共享密钥。
+// 未配置 IOT_ZLM_SECRET 时默认拒绝。
 func (s *Service) VerifyWebhookSecret(got string) bool {
 	want := strings.TrimSpace(s.cfg.ZLMSecret)
 	if want == "" {
@@ -181,12 +180,12 @@ func (s *Service) VerifyWebhookSecret(got string) bool {
 	return subtle.ConstantTimeCompare([]byte(strings.TrimSpace(got)), []byte(want)) == 1
 }
 
-// VerifyPlayToken parses and validates a short-lived playback JWT.
+// VerifyPlayToken 解析并校验短时效播放 JWT。
 func (s *Service) VerifyPlayToken(token string) (PlayTokenClaims, error) {
 	return s.tokens.Verify(token)
 }
 
-// ValidatePullURL checks scheme and SSRF allowlist for RTSP/RTMP/HLS/FLV URLs.
+// ValidatePullURL 校验 RTSP/RTMP/HLS/FLV 拉流地址的协议方案与 SSRF 白名单。
 func (s *Service) ValidatePullURL(accessType, raw string) error {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
@@ -231,7 +230,7 @@ func (s *Service) ValidatePullURL(accessType, raw string) error {
 	if strings.EqualFold(host, "localhost") || strings.HasSuffix(strings.ToLower(host), ".local") {
 		return Invalid(fmt.Sprintf("%s：%s", netguard.ErrDenied.Error(), host))
 	}
-	// Resolve hostname with a bounded timeout to verify every target IP against IOT_CAMERA_ALLOWED_CIDRS (fail-closed).
+	// 在有限超时内解析主机名，确保所有目标 IP 均符合 IOT_CAMERA_ALLOWED_CIDRS（无法解析时默认拒绝）。
 	lookupCtx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
 	defer cancel()
 	addrs, err := net.DefaultResolver.LookupIPAddr(lookupCtx, host)
@@ -248,7 +247,7 @@ func (s *Service) ValidatePullURL(accessType, raw string) error {
 	return nil
 }
 
-// --- GB/T 28181 SIP callbacks ---
+// --- GB/T 28181 SIP 回调 ---
 
 func (s *Service) lookupGBDeviceForSIP(ctx context.Context, gbDeviceID string) (gb28181.DeviceAuth, error) {
 	dev, err := s.store.FindGBDeviceByCode(ctx, gbDeviceID)
@@ -306,7 +305,7 @@ func (s *Service) onGBCatalog(ctx context.Context, gbDeviceID, remoteIP string, 
 		if ch.DeviceID == "" {
 			continue
 		}
-		// Skip parent NVR record when multiple child channels are present.
+		// 存在多个子通道时跳过父级 NVR 自身记录。
 		if len(channels) > 1 && ch.DeviceID == gbDeviceID && ch.Parental == "1" {
 			continue
 		}
@@ -358,7 +357,7 @@ func (s *Service) MarkExpiredGBDevicesOffline(ctx context.Context) error {
 	return nil
 }
 
-// --- GBDevice CRUD ---
+// --- 国标设备（GBDevice）增删改查 ---
 
 func (s *Service) ListGBDevices(ctx context.Context, tenantID string) ([]GBDevice, error) {
 	items, err := s.store.ListGBDevices(ctx, tenantID)
@@ -470,7 +469,7 @@ func (s *Service) SyncGBCatalog(ctx context.Context, tenantID, id string) error 
 	return s.gb.QueryCatalog(ctx, dev.GBDeviceID, dev.RemoteIP, dev.RemotePort)
 }
 
-// --- Camera CRUD ---
+// --- 摄像头（Camera）增删改查 ---
 
 func (s *Service) decorateCamera(cam Camera) Camera {
 	cam.HasStreamURL = cam.StreamURLEnc != ""
@@ -638,7 +637,7 @@ func (s *Service) DeleteCamera(ctx context.Context, tenantID, id string) error {
 	return s.store.DeleteCamera(ctx, tenantID, id)
 }
 
-// --- Bindings & 3-level Alarm Linkage ---
+// --- 联动绑定与告警多级匹配 ---
 
 type BindingInput struct {
 	TargetType string `json:"targetType"`
@@ -694,7 +693,7 @@ func (s *Service) ReplaceBindings(ctx context.Context, tenantID, cameraID string
 	return s.store.ReplaceCameraBindings(ctx, tenantID, cameraID, out)
 }
 
-// CameraBindingsMatchScope reports whether any binding references a device or unit permitted by scope.
+// CameraBindingsMatchScope 判断绑定列表中是否包含 scope 允许访问的设备或单位。
 func CameraBindingsMatchScope(scope devicescope.Scope, bindings []CameraBinding) bool {
 	for _, b := range bindings {
 		switch b.TargetType {
@@ -711,7 +710,7 @@ func CameraBindingsMatchScope(scope devicescope.Scope, bindings []CameraBinding)
 	return false
 }
 
-// FilterScopedCameras narrows cameras to those visible under the caller's devicescope.
+// FilterScopedCameras 按调用方的 devicescope 过滤可见摄像头列表。
 func (s *Service) FilterScopedCameras(ctx context.Context, tenantID string, items []Camera, allowedFloors func(ctx context.Context, tenantID string) map[string]bool) ([]Camera, error) {
 	scope, ok := devicescope.FromContext(ctx)
 	if !ok || scope.All {
@@ -741,10 +740,10 @@ func (s *Service) FilterScopedCameras(ctx context.Context, tenantID string, item
 	return filtered, nil
 }
 
-// MatchAlarmCameras resolves linked cameras using 4-tier fallback:
-// 1) explicit device bindings, 2) floor bindings & cameras placed on the same floor,
-// 3) building bindings & same-building cameras (when tiers 1-2 returned none),
-// 4) explicit unit bindings (when tiers 1-3 returned none). Caps at 4 cameras.
+// MatchAlarmCameras 按四级回退规则解析告警关联摄像头：
+// 1) 显式设备绑定；2) 楼层绑定与同楼层点位摄像头；
+// 3) 建筑绑定与同建筑摄像头（前两级无命中时）；
+// 4) 显式单位绑定（前三级无命中时）。最多返回 4 路摄像头。
 func (s *Service) MatchAlarmCameras(ctx context.Context, tenantID, deviceID, floorID, buildingID, unitID string) ([]LinkedCamera, error) {
 	const maxLinked = 4
 	allCameras, allBindings, err := s.store.MatchAlarmCandidates(ctx, tenantID, deviceID, floorID, buildingID, unitID)

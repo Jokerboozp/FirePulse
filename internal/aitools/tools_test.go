@@ -45,7 +45,7 @@ func TestBuildEinoToolsAndScopeEnforcement(t *testing.T) {
 	tools, err := aitools.BuildEinoTools(engine, []string{
 		"mcp__iot__query_device_latest",
 		"query_system_overview",
-		"mcp__iot__query_device_latest", // duplicate should be deduped
+		"mcp__iot__query_device_latest", // 重复项应自动去重
 	})
 	if err != nil {
 		t.Fatalf("BuildEinoTools failed: %v", err)
@@ -62,12 +62,12 @@ func TestBuildEinoToolsAndScopeEnforcement(t *testing.T) {
 		t.Fatalf("tool info = %+v, err = %v", info, err)
 	}
 
-	// Without claims, strict scope rejects the call.
+	// 无认证 Claims 时，严格作用域校验必须拒绝调用。
 	if _, err := invokable.InvokableRun(ctx, `{"deviceId":"dev-1"}`); err == nil {
 		t.Fatal("expected error without authenticated claims")
 	}
 
-	// With claims authorized only for dev-1 and query_device_latest scope.
+	// 仅授权 dev-1 与 query_device_latest 作用域的 Claims。
 	claims := auth.Claims{
 		TenantID:         "t1",
 		Username:         "alice",
@@ -87,12 +87,12 @@ func TestBuildEinoToolsAndScopeEnforcement(t *testing.T) {
 		t.Fatal("expected non-empty JSON output")
 	}
 
-	// Unauthorised device must fail under devicescope.
+	// 超出 devicescope 范围的设备必须被拒绝。
 	if _, err := invokable.InvokableRun(scopedCtx, `{"deviceId":"dev-2"}`); err == nil {
 		t.Fatal("expected error for device outside device scope")
 	}
 
-	// Overview tool lacks ScopeQuerySystemOverview and must be rejected.
+	// 缺少 ScopeQuerySystemOverview 时总览工具必须被拒绝。
 	overviewTool := tools[1].(tool.InvokableTool)
 	if _, err := overviewTool.InvokableRun(scopedCtx, `{}`); err == nil {
 		t.Fatal("expected scope rejection for query_system_overview")
@@ -128,7 +128,7 @@ func TestReadOnlyFireToolsAndDeviceScope(t *testing.T) {
 		},
 	})
 
-	// Seed a succeeded inspection report with 20 high-risk items (must cap at 15).
+	// 预置一条含 20 条高风险项的已完成巡检报告（返回结果须截断为 15 条）。
 	items := make([]model.DeviceHealthItem, 0, 20)
 	for i := range 20 {
 		items = append(items, model.DeviceHealthItem{
@@ -162,7 +162,7 @@ func TestReadOnlyFireToolsAndDeviceScope(t *testing.T) {
 		t.Fatalf("BuildEinoTools = %d, err=%v", len(einoTools), err)
 	}
 
-	// 1. query_devices: limited user sees only dev-1, even without filters.
+	// 1. query_devices：受限用户即使不传筛选条件也只能看到 dev-1。
 	devTool := einoTools[0].(tool.InvokableTool)
 	raw, err := devTool.InvokableRun(limitedCtx, `{}`)
 	if err != nil {
@@ -171,7 +171,7 @@ func TestReadOnlyFireToolsAndDeviceScope(t *testing.T) {
 	if !strings.Contains(raw, `"dev-1"`) || strings.Contains(raw, `"dev-2"`) {
 		t.Fatalf("query_devices leaked out-of-scope device: %s", raw)
 	}
-	// Full user filtering by category=water_pressure and buildingId=b2 sees only dev-2.
+	// 全量用户按 category=water_pressure 和 buildingId=b2 筛选时只返回 dev-2。
 	raw, err = devTool.InvokableRun(fullCtx, `{"category":"water_pressure","buildingId":"b2"}`)
 	if err != nil {
 		t.Fatalf("query_devices filtered failed: %v", err)
@@ -180,7 +180,7 @@ func TestReadOnlyFireToolsAndDeviceScope(t *testing.T) {
 		t.Fatalf("query_devices filter mismatch: %s", raw)
 	}
 
-	// 2. query_site_topology: limited user only sees b1 (not b2).
+	// 2. query_site_topology：受限用户仅可见 b1（不可见 b2）。
 	topoTool := einoTools[1].(tool.InvokableTool)
 	raw, err = topoTool.InvokableRun(limitedCtx, `{}`)
 	if err != nil {
@@ -190,7 +190,7 @@ func TestReadOnlyFireToolsAndDeviceScope(t *testing.T) {
 		t.Fatalf("query_site_topology leaked unauthorized building: %s", raw)
 	}
 
-	// 3. query_inspection_summary: limited user is denied; full user gets top 15 findings.
+	// 3. query_inspection_summary：拒绝受限用户；全量用户最多返回前 15 条高风险隐患。
 	inspTool := einoTools[2].(tool.InvokableTool)
 	if _, err := inspTool.InvokableRun(limitedCtx, `{}`); err == nil {
 		t.Fatal("query_inspection_summary must reject limited device scope")
@@ -208,7 +208,7 @@ func TestReadOnlyFireToolsAndDeviceScope(t *testing.T) {
 		t.Fatalf("unexpected inspection summary: %s (err=%v)", raw, err)
 	}
 
-	// 4. Root cause category normalization.
+	// 4. 根因分类规范化。
 	if got := model.NormalizeRootCauseCategory("施工扬尘"); got != "CONSTRUCTION_DUST" {
 		t.Fatalf("NormalizeRootCauseCategory(施工扬尘) = %q", got)
 	}
@@ -231,7 +231,7 @@ func TestQueryKnowledgeBaseEnforcesBindingFiltersAndComponentPoints(t *testing.T
 	ctx := context.Background()
 	now := time.Now().UnixMilli()
 
-	// 1. Component-only site point must still map the device to its site/building.
+	// 1. 仅绑定部件的点位仍应将设备映射到对应单位/建筑。
 	_ = repo.SaveProduct(ctx, model.Product{ID: "p-panel", TenantID: "t1", Name: "火灾报警主机", Category: "fire_panel"})
 	_ = repo.SaveManagedDevice(ctx, model.ManagedDevice{ID: "panel-1", TenantID: "t1", ProductID: "p-panel", Name: "1号楼主机", Status: "ENABLED", AccessKey: "ak-panel-1"})
 	_ = repo.UpsertDeviceState(ctx, model.DeviceState{TenantID: "t1", ProductID: "p-panel", DeviceID: "panel-1", BusinessStatus: "ONLINE", LastSeenAt: now})
@@ -262,7 +262,7 @@ func TestQueryKnowledgeBaseEnforcesBindingFiltersAndComponentPoints(t *testing.T
 		t.Fatalf("component-only device not matched or located: %+v", devItems)
 	}
 
-	// 2. query_knowledge_base must apply admin-configured ProductIDs/Categories/Tags binding filters.
+	// 2. query_knowledge_base 必须应用管理员配置的 ProductIDs/Categories/Tags 绑定过滤。
 	kb := knowledge.NewLocal()
 	engine.KB = kb
 	for _, doc := range []ports.KnowledgeIndexInput{
@@ -298,8 +298,7 @@ func TestQueryKnowledgeBaseEnforcesBindingFiltersAndComponentPoints(t *testing.T
 		t.Fatalf("binding filters bypassed: got %+v", hits)
 	}
 
-	// Empty workflowId in non-strict (browser) mode must be rejected rather than
-	// widening the search across all workflows in the tenant.
+	// 非严格（浏览器）模式下 workflowId 为空必须报错，不得扩大检索到租户内全部工作流。
 	browserCtx := auth.ContextWithClaims(ctx, auth.Claims{TenantID: "t1", Username: "admin", Role: "admin"})
 	if _, err := aitools.QueryKnowledgeBase(browserCtx, engine, aitools.Options{StrictScope: false}, aitools.KnowledgeBaseInput{
 		Question:   "消防 烟感 误报",
@@ -308,8 +307,7 @@ func TestQueryKnowledgeBaseEnforcesBindingFiltersAndComponentPoints(t *testing.T
 		t.Fatal("expected error for empty workflowId in non-strict mode")
 	}
 
-	// Strict workflow MCP token without Knowledge scope must be rejected even if
-	// the tool input specifies a workflowId.
+	// 严格工作流 MCP 令牌若未授予 Knowledge 范围，即使入参指定了 workflowId 也必须拒绝。
 	noKnowledgeClaims := claims
 	noKnowledgeClaims.Knowledge = nil
 	noKnowledgeCtx := devicescope.With(auth.ContextWithClaims(ctx, noKnowledgeClaims), devicescope.Scope{Tenant: "t1", All: true})
@@ -320,7 +318,7 @@ func TestQueryKnowledgeBaseEnforcesBindingFiltersAndComponentPoints(t *testing.T
 		t.Fatal("expected error for workflow MCP token without Knowledge scope")
 	}
 
-	// Disabled workflow binding must be rejected in browser mode too.
+	// 已禁用知识库检索的工作流绑定在浏览器模式下也必须被拒绝。
 	if err := repo.SaveWorkflowKnowledgeBinding(ctx, model.WorkflowKnowledgeBinding{
 		TenantID: "t1", WorkflowID: "ops-assistant", RetrievalMode: "disabled",
 	}); err != nil {
@@ -379,7 +377,7 @@ func TestPluginRegisteredReadOnlyToolAndModuleTrimming(t *testing.T) {
 	invokable := tools[0].(interface {
 		InvokableRun(context.Context, string, ...tool.Option) (string, error)
 	})
-	// Missing scope must be rejected by strict-scope gate.
+	// 缺少作用域时必须被严格作用域门禁拦截。
 	if _, err := invokable.InvokableRun(ctx, `{"zone":"B1"}`); err == nil {
 		t.Fatal("expected unauthenticated plugin tool call to fail")
 	}

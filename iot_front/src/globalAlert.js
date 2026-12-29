@@ -53,8 +53,7 @@ export function saveAlertSettings(storage, identity, value) {
     try {
       target.setItem(storageIdentity(identity), JSON.stringify(normalized))
     } catch {
-      // A private browsing context may reject localStorage writes. The live
-      // settings still apply for this session even when persistence fails.
+      // 隐私浏览模式可能拒绝写入 localStorage；即使持久化失败，本次会话仍应用当前设置。
     }
   }
   return normalized
@@ -265,7 +264,7 @@ export function parseRealtimeAlert(topic, payload) {
     return normalizeAlert(data, 'alarm', value)
   }
   if (!value.includes('/iot/parsed/')) return null
-  // The server emits separate authoritative alarms for component observations.
+  // 服务端会为部件观测事件单独派发权威告警。
   if (Array.isArray(data.event?.components)) return null
 
   const messageType = upper(data.messageType || data.type)

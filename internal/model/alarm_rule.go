@@ -7,7 +7,7 @@ import (
 	"strings"
 )
 
-// HigherPriorityThan follows the ordering in OpenPointAlarms.
+// HigherPriorityThan 遵循 OpenPointAlarms 中的优先级排序规则。
 func (a Alarm) HigherPriorityThan(b Alarm) bool {
 	levelRank := func(lv string) int {
 		switch strings.ToUpper(lv) {
@@ -84,7 +84,7 @@ type UIActionEvent struct {
 }
 
 type Alarm struct {
-	// Version is the optimistic-concurrency version of the stored row.
+	// Version 为持久化记录的乐观并发版本号。
 	Version           int64          `json:"-"`
 	ComponentID       string         `json:"componentId,omitempty"`
 	ComponentName     string         `json:"componentName,omitempty"`
@@ -114,16 +114,15 @@ type Alarm struct {
 	Confidence        float64        `json:"confidence,omitempty"`
 	MultiSource       bool           `json:"multiSource"`
 	Details           map[string]any `json:"details,omitempty"`
-	// Disposition records what the on-site verification found.
+	// Disposition 记录现场核实结论。
 	Disposition *AlarmDisposition `json:"disposition,omitempty"`
-	// Location is the site position of the device or component when the
-	// alarm was raised.
+	// Location 为触发告警时设备或部件所处的点位位置。
 	Location *AlarmLocation `json:"location,omitempty"`
-	// Attachments are photos and documents added while handling the alarm.
+	// Attachments 为处置告警过程中添加的照片和文档附件。
 	Attachments []AlarmAttachment `json:"attachments,omitempty"`
 }
 
-// Verification results of an alarm.
+// 告警核实结论常量。
 const (
 	DispositionRealFire    = "REAL_FIRE"
 	DispositionFalseAlarm  = "FALSE_ALARM"
@@ -132,7 +131,7 @@ const (
 	DispositionFault       = "FAULT"
 )
 
-// AlarmDisposition is the outcome of verifying an alarm on site.
+// AlarmDisposition 表示现场核实告警后的结论记录。
 type AlarmDisposition struct {
 	Result            string `json:"result"`
 	RootCauseCategory string `json:"rootCauseCategory,omitempty"`
@@ -142,8 +141,7 @@ type AlarmDisposition struct {
 	ArrivedAt         int64  `json:"arrivedAt,omitempty"`
 	DispatchID        string `json:"dispatchId,omitempty"`
 	VerifiedAt        int64  `json:"verifiedAt"`
-	// The AI analysis the alarm had when it was verified, copied by the
-	// platform so analysis quality can be compared with on-site results.
+	// 核实当下由平台复制保存的 AI 研判快照，用于对比 AI 研判质量与现场核实结果。
 	AITopCategory     string `json:"aiTopCategory,omitempty"`
 	AIFalsePrediction string `json:"aiFalsePrediction,omitempty"`
 	AIAnalysisAt      int64  `json:"aiAnalysisAt,omitempty"`
@@ -151,7 +149,7 @@ type AlarmDisposition struct {
 	AIPromptVersion   string `json:"aiPromptVersion,omitempty"`
 }
 
-// ValidDispositionResult reports a known verification result.
+// ValidDispositionResult 判断给定的核实结论是否为合法枚举值。
 func ValidDispositionResult(v string) bool {
 	switch v {
 	case DispositionRealFire, DispositionFalseAlarm, DispositionTest, DispositionMaintenance, DispositionFault:
@@ -162,13 +160,12 @@ func ValidDispositionResult(v string) bool {
 
 var fireAlarmTypes = map[string]bool{"FIRE": true, "FIRE_RISK": true, "SMOKE_DETECTED": true, "FLAME_DETECTED": true, "ELECTRICAL_FIRE": true, "MANUAL_ALARM": true, "GAS_LEAK": true}
 
-// RequiresVerification reports alarms that must carry a verification result
-// before they are closed: critical alarms and fire-type alarms.
+// RequiresVerification 判断告警在关闭前是否必须填写核实结论（紧急级别及火警类告警）。
 func (a Alarm) RequiresVerification() bool {
 	return strings.EqualFold(a.AlarmLevel, "CRITICAL") || fireAlarmTypes[strings.ToUpper(a.AlarmType)]
 }
 
-// ErrDispositionRequired refuses closing a fire alarm without verification.
+// ErrDispositionRequired 拒绝在未核实的情况下关闭火警或紧急告警。
 var ErrDispositionRequired error = Invalid("火警及紧急告警须先填写核实结论再关闭")
 
 func (a Alarm) MQTTTopic(eventType string) string {
@@ -182,8 +179,7 @@ func (a Alarm) MQTTTopic(eventType string) string {
 	return fmt.Sprintf("/iot/alarm/%s/%s/%s/%s/%s/%s", clean(eventType), clean(a.CityCode), clean(a.DistrictCode), clean(a.BuildingID), clean(a.DeviceType), clean(a.DeviceID))
 }
 
-// OutboxEvent is a bus event committed in the same transaction as the state
-// change that produced it; the engine relay publishes it afterwards.
+// OutboxEvent 是与产生它的状态变更在同一事务中提交的总线事件，随后由引擎中继发布。
 type OutboxEvent struct {
 	Seq     int64
 	Topic   string
@@ -255,8 +251,7 @@ func marshalAlarmEventPayload(alarm Alarm) []byte {
 	return payload
 }
 
-// AlarmReportEvent snapshots one accepted report: this report's details and
-// time with the persisted alarm identity and accumulated trigger count.
+// AlarmReportEvent 为单次已受理上报生成事件快照：保留本次上报的详情与时间，并合并已持久化告警的标识与累计触发次数。
 func AlarmReportEvent(saved, report Alarm) OutboxEvent {
 	report.ID = saved.ID
 	report.FirstTriggeredAt = saved.FirstTriggeredAt
@@ -265,8 +260,7 @@ func AlarmReportEvent(saved, report Alarm) OutboxEvent {
 	return OutboxEvent{Topic: TopicAlarmReported, Key: saved.ID, Payload: marshalAlarmEventPayload(report)}
 }
 
-// AlarmRecoveredEvent snapshots an alarm transitioned to RECOVERED for
-// transactional outbox delivery on TopicAlarmRecovered.
+// AlarmRecoveredEvent 为已流转至 RECOVERED 状态的告警生成事件快照，用于通过事务发件箱投递到 TopicAlarmRecovered。
 func AlarmRecoveredEvent(alarm Alarm) OutboxEvent {
 	return OutboxEvent{Topic: TopicAlarmRecovered, Key: alarm.ID, Payload: marshalAlarmEventPayload(alarm)}
 }

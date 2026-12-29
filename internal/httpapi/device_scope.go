@@ -1,17 +1,19 @@
 package httpapi
 
 import (
+	"net/http"
+	"sort"
+	"strings"
+
+	"github.com/gin-gonic/gin"
+
 	"iot-platform/internal/devicescope"
 	"iot-platform/internal/model"
 	"iot-platform/internal/ports"
 	"iot-platform/internal/sites"
-	"net/http"
-	"sort"
-	"strings"
 )
 
-// scopeFor builds the scope of a resolved user (see resolveUserDeviceScope)
-// with the tenant's site index cached alongside the access state.
+// scopeFor 结合随访问控制状态缓存的租户站点索引，为已解析用户（见 resolveUserDeviceScope）构造设备范围。
 func (a cachedAccess) scopeFor(u model.PlatformUser, p map[string]bool, tenant string) devicescope.Scope {
 	v := devicescope.Scope{Tenant: tenant, IDs: map[string]bool{}}
 	if !p["menu:devices"] && !p["menu:floorplan"] {
@@ -45,7 +47,7 @@ func (s *Server) accessDeviceOptions(w http.ResponseWriter, r *http.Request) {
 	for _, v := range rows {
 		out = append(out, map[string]string{"id": v.ID, "name": v.Name, "deviceRole": v.DeviceRole})
 	}
-	// Units can be granted as a whole: every device placed in them.
+	// 单位可整体授权：包含该单位下放置的全部设备。
 	units := []map[string]any{}
 	if state, err := s.sites.Snapshot(r.Context(), claims(r).TenantID); err == nil {
 		count := map[string]int{}
@@ -59,22 +61,20 @@ func (s *Server) accessDeviceOptions(w http.ResponseWriter, r *http.Request) {
 	write(w, 200, map[string]any{"items": out, "units": units, "tenantId": claims(r).TenantID})
 }
 
-// scopeDecision is the outcome of checking a request against the caller's
-// device scope.
+// scopeDecision 表示按调用方设备范围校验请求后的判定结果。
 type scopeDecision int
 
 const (
 	scopeAllowed scopeDecision = iota
-	// scopeHidden: the request names a device or alarm outside the scope.
+	// scopeHidden：请求指定的设备或告警超出调用方设备范围。
 	scopeHidden
-	// scopeForbidden: the operation needs a scope covering every device.
+	// scopeForbidden：该操作需要覆盖全部设备的访问范围。
 	scopeForbidden
 )
 
-func (s *Server) scopeRequest(c *routerContext, v devicescope.Scope) scopeDecision {
+func (s *Server) scopeRequest(c *gin.Context, v devicescope.Scope) scopeDecision {
 	path := c.FullPath()
-	// Each draft handler resolves its owner and checks the stored draft kind's
-	// exact permissions and raw account scope before exposing any body.
+	// 各草稿处理函数在暴露草稿正文前，会自行解析归属者并校验所存草稿类型对应的精确权限与原始账户范围。
 	if strings.HasPrefix(path, "/api/v1/onboarding/drafts") {
 		return scopeAllowed
 	}
@@ -101,9 +101,8 @@ func (s *Server) scopeRequest(c *routerContext, v devicescope.Scope) scopeDecisi
 		if strings.HasPrefix(path, "/api/v1/ai/health-inspection") {
 			return scopeForbidden
 		}
-		// Tenant-wide jobs and configuration can expose other devices. Their menus
-		// are also removed from the effective permission list.
-		// Adding devices is limited to users who can see every device.
+		// 租户级任务与配置可能暴露其他设备，其对应菜单也已从有效权限列表中移除。
+		// 新增设备仅限可查看全部设备的用户操作。
 		if strings.HasPrefix(path, "/api/v1/onboarding") {
 			return scopeForbidden
 		}
@@ -117,8 +116,7 @@ func (s *Server) scopeRequest(c *routerContext, v devicescope.Scope) scopeDecisi
 	return scopeAllowed
 }
 
-// Resolve a copy for this request. Explicit user scopes (including legacy empty
-// scopes) override role scopes; only an explicit inherit opts into role grants.
+// 为本次请求解析设备范围副本：显式用户范围（含历史空范围）优先于角色范围，仅显式 inherit 时继承角色授权。
 func resolveUserDeviceScope(state model.AccessState, user model.PlatformUser) model.PlatformUser {
 	if user.DeviceScope != "inherit" {
 		return user

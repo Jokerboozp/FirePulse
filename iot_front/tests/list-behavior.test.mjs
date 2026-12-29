@@ -41,8 +41,8 @@ function pageContext(overrides) {
     ...overrides
   })
 }
-// Execute the real setup code with Vue reactivity; replace external I/O and
-// lifecycle hooks so response ordering is deterministic without a browser.
+// 结合 Vue 响应式执行真实的 setup 代码；替换外部 I/O 与生命周期钩子，
+// 使响应顺序在无浏览器环境下保持确定性。
 function component(
   file,
   api,
@@ -959,7 +959,7 @@ test('alarm list batches alarm events and ignores device state events', async ()
     window: { addEventListener: (name, fn) => listeners.set(name, fn), removeEventListener() {}, setTimeout() {}, clearTimeout() {} }
   })
   vm.runInContext(script, context)
-  // The realtime subscription registers first; the page's own mount hook is not needed here.
+  // 实时订阅钩子最先注册；此处无需触发页面自身的挂载钩子。
   hooks[0]()
   const send = topic => listeners.get('iot:realtime')({ detail: toRealtimeEvent(topic, '{}') })
   send('/iot/device/state/tenant/product/device')

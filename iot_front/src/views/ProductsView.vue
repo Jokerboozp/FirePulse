@@ -116,7 +116,7 @@ const batchActionLabels = {
 const disableConfirmOpen = ref(false)
 const disableConfirmLoading = ref(false)
 const disableConfirm = reactive({
-  mode: 'batch', // 'batch' | 'single'
+  mode: 'batch', // 停用模式：'batch'（批量）| 'single'（单个）
   productIds: [],
   total: 0,
   devices: []

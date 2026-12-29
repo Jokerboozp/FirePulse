@@ -55,7 +55,7 @@ function restoreTemplates() {
     const value = JSON.parse(localStorage.getItem(storageKey()) || '{}')
     for (const key of templateOrder) if (typeof value[key] === 'string' && value[key].trim()) templates[key] = value[key]
   } catch {
-    // Ignore an invalid local draft and keep the server defaults.
+    // 忽略无效的本地草稿，保留服务端默认值。
   }
 }
 

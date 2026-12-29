@@ -58,8 +58,8 @@ type Claims struct {
 	SessionVersion int64           `json:"sessionVersion,omitempty"`
 	RunID          string          `json:"runId,omitempty"`
 	Knowledge      *KnowledgeScope `json:"knowledge,omitempty"`
-	// Workflow marks an AI business run (alarm analysis, inspection, ...);
-	// the MCP endpoint then checks that feature's permission instead of chat.
+	// Workflow 标识业务型 AI 运行（如告警分析、巡检等）；
+	// MCP 端点据此校验对应业务功能权限，而非对话助手权限。
 	Workflow string `json:"workflow,omitempty"`
 	jwt.RegisteredClaims
 }
@@ -80,18 +80,17 @@ type Manager struct {
 
 func New(secret string) *Manager { return &Manager{[]byte(secret), "iot-platform"} }
 
-// MCPSecret is the key that signs workflow MCP credentials. It differs from
-// the browser session key, so a leaked run credential can never be replayed
-// as a user session and vice versa. An explicit key wins; otherwise it is
-// derived from the platform JWT key with HKDF.
+// MCPSecret 是签发工作流 MCP 凭据所用的密钥。它与浏览器会话密钥隔离，
+// 防止泄露的运行凭据被重放为用户会话（反之亦然）。
+// 显式配置的密钥优先，否则通过 HKDF 从平台 JWT 密钥派生。
 func MCPSecret(jwtSecret, explicit string) string {
 	if explicit = strings.TrimSpace(explicit); explicit != "" {
 		return explicit
 	}
-	// Keep the derivation label stable across upgrades.
+	// 保持派生标签在版本升级间稳定不变。
 	key, err := hkdf.Key(sha256.New, []byte(jwtSecret), nil, "iot-platform harness mcp v1", 32)
 	if err != nil {
-		// HKDF only fails for an oversized key length, which is fixed above.
+		// HKDF 仅在请求密钥长度超限时失败，此处长度固定为 32 字节。
 		panic(err)
 	}
 	return hex.EncodeToString(key)
@@ -122,21 +121,19 @@ func (m *Manager) IssueWithACL(user, tenant, role string, scopes []string, acl [
 	return m.sign(Claims{Username: user, TenantID: tenant, Role: role, Scopes: scopes, ACL: acl}, ttl, true)
 }
 
-// IssueWithVersion issues a management token that carries a session version.
-// The built-in administrator's version follows its password, so a password
-// change invalidates tokens issued before it.
+// IssueWithVersion 签发携带会话版本号的管理令牌。
+// 内置管理员的版本号随其密码变化，修改密码后此前签发的令牌立即失效。
 func (m *Manager) IssueWithVersion(user, tenant, role string, version int64, ttl time.Duration) (string, error) {
 	return m.sign(Claims{Username: user, TenantID: tenant, Role: role, SessionVersion: version}, ttl, true)
 }
 
-// BrowserMQTTUsername is the broker username of console subscriptions. The
-// prefix keeps it apart from broker built-in accounts (the MQTT tool account
-// defaults to admin): EMQX rejects a known built-in user on a password
-// mismatch without trying the JWT authenticator.
+// BrowserMQTTUsername 返回控制台订阅使用的 Broker 用户名。
+// 前缀用于与 Broker 内置账号隔离（MQTT 工具账号默认为 admin）：
+// EMQX 遇到内置账号密码不匹配时会直接拒绝，而不会尝试 JWT 认证器。
 func BrowserMQTTUsername(user string) string { return "web:" + user }
 
-// IssueBrowserMQTT issues subscribe-only broker credentials for the console;
-// the username claim is BrowserMQTTUsername(user).
+// IssueBrowserMQTT 为控制台签发仅限订阅的 Broker 凭据，
+// 其用户名声明为 BrowserMQTTUsername(user)。
 func (m *Manager) IssueBrowserMQTT(user, tenant string, scopes []string, ttl time.Duration) (string, error) {
 	user = BrowserMQTTUsername(user)
 	return m.sign(Claims{Username: user, TenantID: tenant, Role: "viewer", TokenUse: "browser-mqtt", Scopes: scopes, ACL: subscribeACL(scopes)}, ttl, false)
@@ -146,16 +143,15 @@ func (m *Manager) IssueUser(user, tenant string, version int64, ttl time.Duratio
 	return m.sign(Claims{Username: user, TenantID: tenant, Role: "operator", TokenUse: "user", SessionVersion: version}, ttl, false)
 }
 
-// IssuePasswordChange issues a short-lived token that can only change the
-// account's password; management APIs reject its TokenUse.
+// IssuePasswordChange 签发仅能用于修改自身密码的短期令牌，管理接口会拒绝该 TokenUse。
 func (m *Manager) IssuePasswordChange(user, tenant string, version int64, ttl time.Duration) (string, error) {
 	return m.sign(Claims{Username: user, TenantID: tenant, Role: "viewer", TokenUse: TokenPasswordChange, SessionVersion: version}, ttl, false)
 }
 
-// TokenPasswordChange marks a token that may only change its own password.
+// TokenPasswordChange 标识仅允许修改自身密码的令牌用途。
 const TokenPasswordChange = "password-change"
 
-// IssueBusinessRunToken signs a workflow-scoped token.
+// IssueBusinessRunToken 签发绑定特定业务工作流的运行令牌。
 func (m *Manager) IssueBusinessRunToken(tenantID string, identity ports.AIRunIdentity, runID, workflowID string, scopes []string, knowledge *ports.AIKnowledgeRunScope, ttl time.Duration) (string, error) {
 	if strings.TrimSpace(workflowID) == "" {
 		return "", errors.New("business workflow is required")
@@ -163,8 +159,8 @@ func (m *Manager) IssueBusinessRunToken(tenantID string, identity ports.AIRunIde
 	return m.issueRunToken(tenantID, identity, runID, workflowID, scopes, knowledge, ttl)
 }
 
-// IssueChatRunToken signs a token for assistant chat;
-// the MCP endpoint then checks the caller's assistant permission.
+// IssueChatRunToken 签发用于助手对话的运行令牌，
+// MCP 端点据此校验调用方的助手权限。
 func (m *Manager) IssueChatRunToken(tenantID string, identity ports.AIRunIdentity, runID string, scopes []string, knowledge *ports.AIKnowledgeRunScope, ttl time.Duration) (string, error) {
 	return m.issueRunToken(tenantID, identity, runID, "", scopes, knowledge, ttl)
 }

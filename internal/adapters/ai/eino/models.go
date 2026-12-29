@@ -13,12 +13,11 @@ import (
 	"iot-platform/internal/ports"
 )
 
-// ModelFactory constructs an Eino ToolCallingChatModel for a single workflow
-// run. Tests may override this to inject deterministic mock models.
+// ModelFactory 为单次工作流运行构造 Eino ToolCallingChatModel。
+// 测试中可覆盖该工厂以注入确定性桩模型。
 type ModelFactory func(ctx context.Context, cfg ports.AIPluginConfig, maxTokens int, jsonObject bool) (einomodel.ToolCallingChatModel, error)
 
-// ValidateProviderConfig checks that cfg names a supported provider and a
-// safe HTTP(S) endpoint.
+// ValidateProviderConfig 校验 cfg 指定了受支持的模型提供方及安全的 HTTP(S) 端点。
 func ValidateProviderConfig(cfg ports.AIPluginConfig, localAIHosts string) (ports.AIPluginConfig, error) {
 	provider := strings.ToLower(strings.TrimSpace(cfg.Provider))
 	if provider != "deepseek" && provider != "openai-compatible" {
@@ -46,9 +45,8 @@ func ValidateProviderConfig(cfg ports.AIPluginConfig, localAIHosts string) (port
 	return cfg, nil
 }
 
-// DefaultModelFactory builds an Eino ChatModel backed by eino-ext openai
-// (which natively supports both DeepSeek and OpenAI-compatible endpoints),
-// sharing the bounded netguard HTTP client with model management.
+// DefaultModelFactory 基于 eino-ext openai 构造 Eino ChatModel
+// （原生兼容 DeepSeek 与通用 OpenAI 兼容端点），并与模型管理共享受限 netguard HTTP 客户端。
 func DefaultModelFactory(ctx context.Context, cfg ports.AIPluginConfig, maxTokens int, jsonObject bool) (einomodel.ToolCallingChatModel, error) {
 	provider := strings.ToLower(strings.TrimSpace(cfg.Provider))
 	if provider == "" {

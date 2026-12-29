@@ -101,7 +101,7 @@ func TestOnboardingTaskHTTPIsolationAndLivePermissions(t *testing.T) {
 			t.Fatalf("unexpected batch page %d: %s", page+1, w.Body.String())
 		}
 	}
-	// Managed tenants outside AdminTenants are in the durable global queue.
+	// AdminTenants 之外的托管租户同样进入持久化全局队列。
 	jobs, err := repo.ListPendingOnboardingRecords(ctx, onboarding.BatchKind, 20)
 	if err != nil || len(jobs) != 1 || jobs[0].TenantID != "user-tenant" {
 		t.Fatal(jobs, err)

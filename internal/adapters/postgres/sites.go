@@ -2,17 +2,17 @@ package postgres
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
-	"errors"
 	"fmt"
 
-	"github.com/jackc/pgx/v5"
+	"gorm.io/gorm"
 
 	"iot-platform/internal/model"
 )
 
-// Sites are stored one row per record in site_record (migration 0009) with
-// the tenant's revision in site_revision; saves write only changed rows.
+// 站点数据在 site_record 中按记录逐行存储（migration 0009），
+// 租户版本号存放在 site_revision；保存时仅写入变更行。
 
 const (
 	siteUnit     = "unit"
@@ -51,34 +51,33 @@ func appendSiteRow(s *model.SiteState, kind string, body []byte) error {
 }
 
 func (r *Repository) SiteRevision(ctx context.Context, tenant string) (int64, error) {
-	var revision int64
-	err := r.pool.QueryRow(ctx, `SELECT revision FROM site_revision WHERE tenant_id=$1`, tenant).Scan(&revision)
-	if errors.Is(err, pgx.ErrNoRows) {
+	var row siteRevisionRow
+	err := r.db.WithContext(ctx).Select("revision").Where("tenant_id = ?", tenant).First(&row).Error
+	if isNoRows(err) {
 		return 0, nil
 	}
-	return revision, err
+	return row.Revision, err
 }
 
 func (r *Repository) LoadSiteState(ctx context.Context, tenant string) (model.SiteState, error) {
 	var state model.SiteState
-	err := pgx.BeginFunc(ctx, r.pool, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, `SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY`); err != nil {
-			return err
-		}
+	err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		var err error
 		state, err = loadSites(ctx, tx, tenant)
 		return err
-	})
+	}, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
 	return state, err
 }
 
-func loadSites(ctx context.Context, tx pgx.Tx, tenant string) (model.SiteState, error) {
+func loadSites(ctx context.Context, tx *gorm.DB, tenant string) (model.SiteState, error) {
 	var state model.SiteState
-	err := tx.QueryRow(ctx, `SELECT revision FROM site_revision WHERE tenant_id=$1`, tenant).Scan(&state.Revision)
-	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+	var rev siteRevisionRow
+	err := tx.WithContext(ctx).Select("revision").Where("tenant_id = ?", tenant).First(&rev).Error
+	if err != nil && !isNoRows(err) {
 		return state, err
 	}
-	rows, err := tx.Query(ctx, `SELECT kind,body FROM site_record WHERE tenant_id=$1 ORDER BY seq`, tenant)
+	state.Revision = rev.Revision
+	rows, err := tx.WithContext(ctx).Raw(`SELECT kind,body FROM site_record WHERE tenant_id=$1 ORDER BY seq`, tenant).Rows()
 	if err != nil {
 		return state, err
 	}
@@ -96,30 +95,27 @@ func loadSites(ctx context.Context, tx pgx.Tx, tenant string) (model.SiteState, 
 	return state, rows.Err()
 }
 
-// SaveSiteState writes only the records that differ from base. The
-// conditional revision update locks the tenant's sites and rejects a base
-// that is no longer current, so base needs no reload.
+// SaveSiteState 仅将相对 base 发生变化的记录写入数据库；
+// 带条件的版本号更新会锁定该租户站点并拒绝过期的 base，因此无需重新加载 base。
 func (r *Repository) SaveSiteState(ctx context.Context, tenant string, base, next model.SiteState) (bool, error) {
 	saved := false
-	err := pgx.BeginFunc(ctx, r.pool, func(tx pgx.Tx) error {
-		tag, err := tx.Exec(ctx, `INSERT INTO site_revision(tenant_id,revision) VALUES($1,1) ON CONFLICT(tenant_id) DO UPDATE SET revision=site_revision.revision+1 WHERE site_revision.revision=$2`, tenant, base.Revision)
-		if err != nil || tag.RowsAffected() != 1 {
-			return err
+	err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		res := tx.Exec(`INSERT INTO site_revision(tenant_id,revision) VALUES($1,1) ON CONFLICT(tenant_id) DO UPDATE SET revision=site_revision.revision+1 WHERE site_revision.revision=$2`, tenant, base.Revision)
+		if res.Error != nil || res.RowsAffected != 1 {
+			return res.Error
 		}
-		batch := &pgx.Batch{}
 		for _, change := range model.SiteChanges(base, next) {
 			if change.Value == nil {
-				batch.Queue(`DELETE FROM site_record WHERE tenant_id=$1 AND kind=$2 AND id=$3`, tenant, change.Kind, change.ID)
+				if err := tx.Exec(`DELETE FROM site_record WHERE tenant_id=$1 AND kind=$2 AND id=$3`, tenant, change.Kind, change.ID).Error; err != nil {
+					return err
+				}
 				continue
 			}
 			body, err := json.Marshal(change.Value)
 			if err != nil {
 				return err
 			}
-			batch.Queue(`INSERT INTO site_record(tenant_id,kind,id,body) VALUES($1,$2,$3,$4) ON CONFLICT(tenant_id,kind,id) DO UPDATE SET body=excluded.body`, tenant, change.Kind, change.ID, body)
-		}
-		if batch.Len() > 0 {
-			if err = tx.SendBatch(ctx, batch).Close(); err != nil {
+			if err := tx.Exec(`INSERT INTO site_record(tenant_id,kind,id,body) VALUES($1,$2,$3,$4) ON CONFLICT(tenant_id,kind,id) DO UPDATE SET body=excluded.body`, tenant, change.Kind, change.ID, body).Error; err != nil {
 				return err
 			}
 		}

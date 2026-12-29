@@ -13,7 +13,7 @@ import (
 	"iot-platform/internal/protocolruntime"
 )
 
-// EnrollError carries a user-facing message and the HTTP status for it.
+// EnrollError 携带面向用户的错误说明及对应的 HTTP 状态码。
 type EnrollError struct {
 	Status  int
 	Message string
@@ -21,13 +21,13 @@ type EnrollError struct {
 
 func (e *EnrollError) Error() string { return e.Message }
 
-// StatusCode is the HTTP status the API answers this error with.
+// StatusCode 返回该错误对应的 HTTP 响应状态码。
 func (e *EnrollError) StatusCode() int { return e.Status }
 
 func invalid(message string) error  { return &EnrollError{Status: 422, Message: message} }
 func conflict(message string) error { return &EnrollError{Status: 409, Message: message} }
 
-// NewProduct is a template created together with its first device.
+// NewProduct 表示随首个设备一并创建的设备模板。
 type NewProduct struct {
 	ID                string         `json:"id"`
 	Name              string         `json:"name"`
@@ -54,7 +54,7 @@ type EnrollDevice struct {
 	Tags        map[string]string `json:"tags,omitempty"`
 }
 
-// EnrollListener describes a shared listener created in the same request.
+// EnrollListener 描述在同一请求中创建的共享监听配置。
 type EnrollListener struct {
 	Network    string `json:"network"`
 	Host       string `json:"host,omitempty"`
@@ -64,7 +64,7 @@ type EnrollListener struct {
 
 type EnrollConnection struct {
 	Mode string `json:"mode"`
-	// Transport selects MQTT or HTTP for the standard protocol.
+	// Transport 用于为内置标准协议选择 MQTT 或 HTTP。
 	Transport string          `json:"transport,omitempty"`
 	ProfileID string          `json:"profileId,omitempty"`
 	Listener  *EnrollListener `json:"listener,omitempty"`
@@ -74,8 +74,7 @@ type EnrollConnection struct {
 	TimeoutMs int             `json:"timeoutMs,omitempty"`
 }
 
-// EnrollRequest registers one device, and optionally its template and its
-// platform connection, in a single transaction.
+// EnrollRequest 在单个事务中完成设备登记，并按需同时创建设备模板和平台连接。
 type EnrollRequest struct {
 	Trial      bool             `json:"trial,omitempty"`
 	RequestID  string           `json:"requestId"`
@@ -114,14 +113,14 @@ func normalizeEnroll(q EnrollRequest) EnrollRequest {
 	return q
 }
 
-// Enroll is idempotent per device ID: repeating the same request returns the
-// saved device without a new secret; a different request for that ID conflicts.
+// Enroll 按设备 ID 保持幂等：重复提交相同请求直接返回已保存设备而不重新签发密钥；
+// 同一设备 ID 提交不同内容时返回冲突错误。
 func (s *Service) Enroll(ctx context.Context, tenant string, q EnrollRequest) (EnrollResult, error) {
 	return s.enroll(ctx, tenant, q, "")
 }
 
-// enroll optionally pins a durable task to the exact template validated at
-// preflight. The fingerprint comes from the task record, never a client flag.
+// enroll 可选地将持久化任务锁定到预检时校验过的精确模板指纹。
+// 该指纹来自任务记录本身，而非客户端参数。
 func (s *Service) enroll(ctx context.Context, tenant string, q EnrollRequest, expectedTemplateFingerprint string) (EnrollResult, error) {
 	q = normalizeEnroll(q)
 	if !segment.MatchString(q.RequestID) {
@@ -149,8 +148,7 @@ func (s *Service) enroll(ctx context.Context, tenant string, q EnrollRequest, ex
 	b, result, err := s.planEnrollWithCache(ctx, tenant, q, nil)
 	var e *EnrollError
 	if errors.As(err, &e) && e.Status == 409 {
-		// A concurrent identical request may have saved the template or
-		// connection between the device lookup above and planning.
+		// 并发的相同请求可能在上方查设备与规划之间保存了模板或连接。
 		if existing, getErr := s.Repo.GetManagedDevice(ctx, tenant, q.Device.ID); getErr == nil {
 			return s.recoverEnroll(ctx, tenant, existing, digest)
 		}
@@ -187,7 +185,7 @@ func (s *Service) enroll(ctx context.Context, tenant string, q EnrollRequest, ex
 	}
 	b.Device.OnboardingRequestHash = digest
 	if err = s.Repo.SaveOnboarding(ctx, b); err != nil {
-		// A competing identical request may have committed first.
+		// 并发的相同请求可能已抢先提交。
 		if existing, getErr := s.Repo.GetManagedDevice(ctx, tenant, q.Device.ID); getErr == nil {
 			return s.recoverEnroll(ctx, tenant, existing, digest)
 		}
@@ -336,8 +334,7 @@ func (s *Service) planEnrollWithCache(ctx context.Context, tenant string, q Enro
 			}
 			connector = t
 		}
-		// Standard reports are parsed by the tenant's standard release; create it
-		// with the device when the tenant has none yet.
+		// 标准上报由租户的标准协议版本解析；若租户尚无该版本，则随设备一并创建。
 		b.Release = &release
 	}
 	if plan.Mode == ModeListener && q.NewProduct == nil {
@@ -352,7 +349,7 @@ func (s *Service) planEnrollWithCache(ctx context.Context, tenant string, q Enro
 		case plan.Mode == ModeStandard:
 			product.Transport = connector
 		case strings.EqualFold(release.Transport, "TCP_UDP") && (transport == "TCP" || transport == "UDP"):
-			// A dual-network protocol may be narrowed to one network per template.
+			// 支持双网络（TCP/UDP）的协议可按模板收窄为单一网络。
 		default:
 			product.Transport = strings.ToUpper(release.Transport)
 		}
@@ -460,8 +457,7 @@ func (s *Service) listenerProfile(ctx context.Context, tenant string, product mo
 		if !profile.Enabled {
 			return profile, false, invalid("所选接入点未启用，请先在设备模板的接入点中启用")
 		}
-		// Listeners parse with the template's bound version, not the version stored
-		// when the listener was created.
+		// 监听按模板当前绑定的协议版本解析，而非创建监听时记录的旧版本。
 		profile.ProtocolID, profile.ProtocolVersion = release.ProtocolID, release.Version
 		return profile, true, nil
 	case c.Listener != nil:
@@ -502,8 +498,7 @@ func (s *Service) listenerProfile(ctx context.Context, tenant string, product mo
 	}
 }
 
-// targetProfile creates the per-device TCP dial connection that the platform
-// opens to the device.
+// targetProfile 为平台主动拨号连接的设备创建专属 TCP 连接配置。
 func (s *Service) targetProfile(ctx context.Context, tenant string, product model.Product, release model.ProtocolRelease, deviceID string, c EnrollConnection, now int64) (model.DeviceAccessProfile, error) {
 	host := strings.TrimSpace(c.Host)
 	if host == "" || len(host) > 253 || strings.ContainsAny(host, "/@?# ") {
@@ -521,7 +516,7 @@ func (s *Service) targetProfile(ctx context.Context, tenant string, product mode
 		return model.DeviceAccessProfile{}, invalid("连接超时须在 100 至 10000 毫秒之间")
 	}
 	if ip := net.ParseIP(host); ip != nil {
-		// Hostnames are resolved again by the runtime; literal addresses can be checked now.
+		// 域名会在运行态再次解析校验；字面 IP 地址可在此处立即校验。
 		checkCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
 		_, err := protocolruntime.ResolveAllowedTarget(checkCtx, host, s.AllowedCIDRs)
 		cancel()
@@ -579,9 +574,8 @@ func artifactFieldsToThingFields(defs []artifactPropertyDef, existing map[string
 	return fields
 }
 
-// ApplyProtocolMetadata inherits self-declared deviceCategory, thingModel
-// properties/events/commands, faultCodes, and defaultListener from a Go SDK
-// protocol release artifact onto product.
+// ApplyProtocolMetadata 将 Go SDK 协议包发布产物中自描述的 deviceCategory、
+// 物模型属性/事件/命令、故障码词典及默认监听配置继承到产品模板。
 func ApplyProtocolMetadata(product *model.Product, release model.ProtocolRelease) {
 	if product == nil || len(release.Artifact) == 0 {
 		return

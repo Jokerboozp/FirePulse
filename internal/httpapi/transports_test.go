@@ -36,8 +36,8 @@ import (
 	"iot-platform/internal/protocolruntime"
 )
 
-// Opt-in live broker check. All business storage is temporary, clients use clean
-// sessions and messages are non-retained under a unique test tenant.
+// 可选的真实 Broker 联调测试。全部业务存储均为临时数据，客户端使用
+// clean session，且消息在唯一测试租户下以非保留方式发送。
 func TestStandardMQTTLiveBroker(t *testing.T) {
 	broker, secret := os.Getenv("IOT_TEST_MQTT_BROKER"), os.Getenv("IOT_TEST_MQTT_JWT_SECRET")
 	if broker == "" || secret == "" {
@@ -178,14 +178,14 @@ func TestStandardMQTTLiveBroker(t *testing.T) {
 	if _, e = repo.GetRawIndex(ctx, tenant, raw.MessageID); e != nil {
 		t.Fatal("live property was not archived", e)
 	}
-	// A clean-session reconnect must still accept the device JWT and resume
-	// ingress. Exercise rule activation/recovery after the transport reconnect.
+	// clean-session 重连后仍须接受设备 JWT 并恢复数据接入；
+	// 验证传输重连后的规则触发与恢复链路。
 	device.Disconnect(100)
 	wait(t, device.Connect())
 	if e = repo.SaveRule(ctx, model.AlarmRule{TenantID: tenant, ID: "temperature-rule", ProductID: "product", Name: "temporary threshold", Enabled: true, AlarmType: "HIGH_TEMPERATURE", Level: "HIGH", Conditions: []model.RuleCondition{{Field: "temperature", Operator: ">", Value: 80}}, Recovery: []model.RuleCondition{{Field: "temperature", Operator: "<", Value: 70}}}); e != nil {
 		t.Fatal(e)
 	}
-	// Saved behind the engine's back: drop its cached rule list as the rule API does.
+	// 绕过引擎直接写入规则：按规则 API 的方式主动失效引擎规则缓存。
 	engine.RulesChanged(tenant)
 	raise := fmt.Sprintf(`{"id":"alarm-property","timestamp":%d,"data":{"temperature":85}}`, time.Now().UnixMilli())
 	wait(t, device.Publish(prefix+"property", 1, false, raise))
@@ -193,7 +193,7 @@ func TestStandardMQTTLiveBroker(t *testing.T) {
 		items, e := repo.ListAlarms(ctx, ports.AlarmFilter{TenantID: tenant, DeviceID: "device", Status: "ACTIVE", Limit: 10})
 		return e == nil && len(items) == 1 && items[0].RuleID == "temperature-rule"
 	})
-	// Retransmit the same application message id before recovery.
+	// 恢复前重发相同应用消息 ID 以验证去重。
 	wait(t, device.Publish(prefix+"property", 1, false, raise))
 	recoverBody := fmt.Sprintf(`{"id":"recovery-property","timestamp":%d,"data":{"temperature":25}}`, time.Now().UnixMilli())
 	wait(t, device.Publish(prefix+"property", 1, false, recoverBody))
@@ -257,7 +257,7 @@ func TestStandardMQTTLiveBroker(t *testing.T) {
 		for _, topic := range forbidden {
 			wait(t, device.Publish(topic, 1, false, `{"id":"acl-denied","timestamp":1000,"data":{"x":1}}`))
 		}
-		// A valid canary proves the observer and publication path are functioning.
+		// 合法探针消息用于证明观察者与发布链路工作正常。
 		wait(t, device.Publish(prefix+"property", 1, false, `{"id":"acl-canary","timestamp":1000,"data":{"x":1}}`))
 		select {
 		case topic := <-received:
@@ -371,7 +371,7 @@ func TestStandardMQTTLiveBroker(t *testing.T) {
 	})
 }
 
-// This probe does not publish or subscribe to any business topic.
+// 该探针不发布也不订阅任何业务主题。
 func TestMQTTBrokerRejectsInvalidJWT(t *testing.T) {
 	broker := os.Getenv("IOT_TEST_MQTT_BROKER")
 	if broker == "" {
@@ -412,9 +412,8 @@ func TestMQTTBrokerBindsJWTUsername(t *testing.T) {
 	}
 }
 
-// Without broker revocation a standard device token must stay short because
-// expiry is the only way to cut off a revoked credential; with revocation it
-// can last long enough that devices are not reconnected every five minutes.
+// 若未启用 Broker 吊销能力，标准设备令牌必须保持较短有效期，因为过期是切断
+// 已吊销凭据的唯一手段；启用吊销后可适当延长，避免设备每五分钟重连一次。
 func TestStandardDeviceTokenTTLFollowsRevocation(t *testing.T) {
 	s := &Server{cfg: config.Config{MQTTDeviceTokenTTL: 12 * time.Hour}, onboarding: onboarding.New(memory.NewRepository(), nil)}
 	if got := s.standardDeviceTokenTTL(); got != 5*time.Minute {
@@ -426,8 +425,8 @@ func TestStandardDeviceTokenTTLFollowsRevocation(t *testing.T) {
 	}
 }
 
-// Real uploaded Go functions, authenticated APIs, TCP sockets, archive, parser,
-// registration and command routing. Bytes below are a teaching test protocol.
+// 真实上传的 Go 协议包、鉴权 API、TCP Socket、归档、解析器、注册与命令路由端到端验证；
+// 下方字节序列为教学用测试协议。
 func TestTCPParentChildPackageChain(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	defer cancel()
@@ -547,7 +546,7 @@ func TestTCPParentChildPackageChain(t *testing.T) {
 		}
 		defer peer.Close()
 		peer.SetDeadline(time.Now().Add(10 * time.Second))
-		// Child information before the registration handshake must not be ACKed.
+		// 注册握手完成前上报的子设备信息不得返回 ACK。
 		if mode == "listen" {
 			bad, e := net.Dial("tcp", peer.RemoteAddr().String())
 			if e != nil {
@@ -570,7 +569,7 @@ func TestTCPParentChildPackageChain(t *testing.T) {
 		if _, e = io.ReadFull(peer, reply); e != nil || reply[0] != 0x81 {
 			t.Fatal("register reply", reply, e)
 		}
-		// Same child address under two different parents must create different rows.
+		// 两个不同主设备下的相同子设备地址必须创建不同记录。
 		peer.Write([]byte{2, id, 7, 42})
 		if _, e = io.ReadFull(peer, reply); e != nil || reply[0] != 0x82 {
 			t.Fatal("child ACK", reply, e)
@@ -585,7 +584,7 @@ func TestTCPParentChildPackageChain(t *testing.T) {
 		if e != nil || message.Properties["temperature"] != float64(42) {
 			t.Fatal(message, e)
 		}
-		// Duplicate registration updates the same child; the state is not inherited from parent.
+		// 重复注册更新同一子设备；子设备状态不继承主设备。
 		peer.Write([]byte{2, id, 7, 43})
 		if _, e = io.ReadFull(peer, reply); e != nil {
 			t.Fatal(e)
@@ -601,7 +600,7 @@ func TestTCPParentChildPackageChain(t *testing.T) {
 		request("GET", "/api/v1/device-registry/"+parentID+"/children", other, nil, 404)
 		request("GET", "/api/v2/products/sensor/protocol-binding", other, nil, 404)
 		request("GET", "/api/v1/device-registry/"+childID+"/connection", token, nil, 200)
-		// A real child codec creates the inner command; the main codec wraps it.
+		// 由真实子设备编解码器构造内层命令，再由主设备编解码器封装。
 		done := make(chan error, 1)
 		go func() {
 			q := make([]byte, 4)
@@ -659,9 +658,8 @@ func TestTCPParentChildPackageChain(t *testing.T) {
 				request("PUT", "/api/v2/device-access-profiles/"+mode, token, p, 201)
 				return
 			}
-			// A used shared listener must go through template preparation. This
-			// runtime fixture seeds the result of that separately tested atomic
-			// apply, while still proving the legacy HTTP route cannot bypass it.
+			// 已使用的共享监听器必须走模板准备流程；此运行时测试夹具直接写入该独立
+			// 验证过的原子应用结果，同时证明旧 HTTP 路由无法绕过该限制。
 			request("PUT", "/api/v2/device-access-profiles/"+mode, token, p, 409)
 			applied, err := repo.GetDeviceAccessProfile(ctx, p.TenantID, p.ID)
 			if err != nil {
@@ -692,7 +690,7 @@ func TestTCPParentChildPackageChain(t *testing.T) {
 		p.Queries = nil
 		updateQueries()
 	}
-	// Disable retains children but prevents any further device command.
+	// 停用后保留子设备记录，但禁止继续下发设备命令。
 	profiles[0].Enabled = false
 	request("PUT", "/api/v2/device-access-profiles/listen", token, profiles[0], 201)
 }

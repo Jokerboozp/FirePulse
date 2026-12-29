@@ -1,7 +1,6 @@
-// Response shapes of the platform API, field for field as the Go handlers
-// write them. Only fields the front end reads are listed.
+// 平台 API 的响应结构，与 Go 处理器输出逐字段对应，仅列出前端实际读取的字段。
 
-/** Token usage reported on run.completed / run.failed (model.AIUsage). */
+/** run.completed / run.failed 上报的 Token 用量（model.AIUsage）。 */
 export interface AIUsage {
   inputTokens: number
   outputTokens: number
@@ -9,7 +8,7 @@ export interface AIUsage {
   reasoningTokens: number
 }
 
-/** One server-sent event of an AI workflow run (ports.AIWorkflowEvent). */
+/** AI 工作流运行的单条 SSE 事件（ports.AIWorkflowEvent）。 */
 export interface AIWorkflowEvent {
   type: string
   runId?: string
@@ -30,7 +29,7 @@ export interface AIWorkflowEvent {
   toolCalls?: number
 }
 
-/** GET /api/v1/events: alarms and device states changed since the cursor. */
+/** GET /api/v1/events：自游标以来发生变更的告警与设备状态。 */
 export interface EventSnapshot {
   alarms: Record<string, unknown>[]
   devices: Record<string, unknown>[]
@@ -38,21 +37,21 @@ export interface EventSnapshot {
   deviceTotal: number
   permissions: string[]
   accessVersion: number
-  /** True when only rows changed since the request cursor are included. */
+  /** 为 true 时表示仅包含自请求游标以来变更的记录。 */
   delta: boolean
   truncated: boolean
   snapshotLimit: number
   cursor: string
 }
 
-/** RFC 7807 style error body written by problem() and problemCode(). */
+/** 由 problem() 与 problemCode() 输出的 RFC 7807 风格错误体。 */
 export interface ProblemBody {
   type?: string
   title?: string
   status?: number
   detail?: string
-  /** ROLE_DENIED, DEVICE_SCOPE_DENIED, AI_REQUEST_REJECTED and other codes. */
+  /** ROLE_DENIED、DEVICE_SCOPE_DENIED、AI_REQUEST_REJECTED 等业务错误码。 */
   code?: string
-  /** Reference of a logged server error (failure()). */
+  /** 服务端错误日志追踪标识（failure()）。 */
   traceId?: string
 }

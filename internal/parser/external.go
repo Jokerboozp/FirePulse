@@ -20,11 +20,9 @@ import (
 	"iot-platform/internal/model"
 )
 
-// GoProtocolParserName is the runtime adapter for a compiled Go protocol
-// package. The package is an executable that implements the line-oriented JSON
-// contract documented in docs/INTEGRATION.md. It is intentionally
-// executed out of process so a parser cannot corrupt the API process or block
-// the parser goroutine forever.
+// GoProtocolParserName 是已编译 Go 协议包的运行态适配器名称。
+// 协议包是以行分隔 JSON 契约（见 docs/INTEGRATION.md）运行的可执行文件；
+// 刻意在独立进程中执行，防止解析器破坏 API 进程或永久阻塞解析 goroutine。
 const GoProtocolParserName = "go_protocol_parser"
 
 const GoProtocolParserVersion = "1.0.0"
@@ -36,17 +34,16 @@ const (
 	maxExternalOutput      = 1 << 20
 )
 
-// ExternalParser runs a tenant-provided compiled protocol worker. Root is the
-// platform data directory; artifact paths are always relative to it.
+// ExternalParser 执行租户提供的已编译协议 Worker。Root 为平台数据目录，
+// 产物路径始终相对于该目录解析。
 type ExternalParser struct {
 	Root string
-	// Local forces execution in this process even when an Executor is
-	// installed; the protocol runner itself uses it.
+	// Local 强制在当前进程内执行（即便已安装 Executor），供 protocol-runner 自身使用。
 	Local bool
 }
 
-// Executor runs workers in another process (the protocol runner). worker
-// returns the binary for a runner that does not have its hash yet.
+// Executor 在另一进程（protocol-runner）中运行 Worker。
+// 当运行器尚未缓存对应哈希时，通过 worker 回调获取二进制内容。
 type Executor interface {
 	Invoke(ctx context.Context, worker func() ([]byte, error), sha256, workerMode string, timeout time.Duration, input []byte) ([]byte, error)
 }
@@ -56,8 +53,7 @@ var executor struct {
 	current Executor
 }
 
-// SetExecutor routes every protocol worker execution of this process through
-// e; nil restores local execution.
+// SetExecutor 将当前进程中所有协议 Worker 的执行路由到 e；传入 nil 则恢复本地执行。
 func SetExecutor(e Executor) {
 	executor.Lock()
 	executor.current = e
@@ -70,8 +66,7 @@ func currentExecutor() Executor {
 	return executor.current
 }
 
-// HasRemoteExecutor reports whether protocol execution is routed to an
-// out-of-process protocol runner.
+// HasRemoteExecutor 返回协议执行是否已路由至进程外 protocol-runner。
 func HasRemoteExecutor() bool {
 	return currentExecutor() != nil
 }
@@ -84,8 +79,7 @@ func (p ExternalParser) Parse(raw model.RawMessage) (*model.StandardMessage, err
 	return nil, errors.New("go protocol parser requires an uploaded artifact")
 }
 
-// ParseWithContext lets publication cancel a sample worker when its request or
-// the overall validation budget expires.
+// ParseWithContext 允许发布校验流程在单次请求或整体校验超时时取消样例 Worker。
 func (p ExternalParser) ParseWithContext(parent context.Context, raw model.RawMessage, config map[string]any) (*model.StandardMessage, error) {
 	artifact, err := externalArtifact(config)
 	if err != nil {
@@ -110,10 +104,9 @@ func (p ExternalParser) ParseWithContext(parent context.Context, raw model.RawMe
 	default:
 		return nil, fmt.Errorf("unsupported external parser messageType %q", message.MessageType)
 	}
-	// The standard message ID is the deduplication key of business
-	// processing, so it is always derived from the raw message. A worker that
-	// returned a constant or a device serial would otherwise make every later
-	// message look already processed. A worker-supplied ID is kept as a tag.
+	// 标准消息 ID 是业务处理的去重键，因此始终基于原始报文 ID 派生。
+	// 若直接采信 Worker 返回的常量或设备序号，会导致后续所有消息都被误判为已处理；
+	// Worker 提供的 ID 仅作为标签保留。
 	expectedID := "msg_" + strings.TrimPrefix(raw.MessageID, "raw_")
 	if workerID := strings.TrimSpace(message.MessageID); workerID != "" && workerID != expectedID && workerID != "std_"+raw.MessageID {
 		if message.Tags == nil {
@@ -142,13 +135,13 @@ func (p ExternalParser) ParseWithContext(parent context.Context, raw model.RawMe
 	return &message, nil
 }
 
-// DecodeRequest is the go-protocol-v2 decode request for one raw message.
+// DecodeRequest 构造单条原始报文的 go-protocol-v2 解码请求。
 func DecodeRequest(raw model.RawMessage) map[string]any {
 	return map[string]any{"version": 2, "operation": "decode", "raw": raw, "state": raw.Metadata["protocolState"], "now": raw.ReceivedAt}
 }
 
-// Invoke executes one protocol operation using the release's verified artifact.
-// All operations share the same process, timeout, environment and output limits.
+// Invoke 使用协议版本已校验的产物执行一次协议操作；
+// 所有操作共享统一的进程、超时、环境变量与输出上限约束。
 func (p ExternalParser) Invoke(parent context.Context, config map[string]any, request any) ([]byte, error) {
 	artifact, err := externalArtifact(config)
 	if err != nil {
@@ -289,13 +282,12 @@ func verifyExternalArtifact(path string, artifact map[string]any) error {
 	return nil
 }
 
-// artifactVerificationTTL bounds how long a verified hash is trusted without
-// re-reading the file, even when size and modification time are unchanged.
+// artifactVerificationTTL 限制已校验哈希在不重读文件情况下的最长信任时长，
+// 即便文件大小和修改时间未发生变化也是如此。
 const artifactVerificationTTL = 5 * time.Minute
 
-// artifactVerifications remembers binaries whose SHA-256 already matched, so
-// every protocol call does not re-read and hash a multi-megabyte Worker. Any
-// change of expected hash, size or modification time forces a full re-check.
+// artifactVerifications 缓存 SHA-256 已通过校验的二进制文件，避免每次协议调用都重读并计算
+// 数 MB 大小 Worker 的哈希。预期哈希、文件大小或修改时间任一变化都会触发完整复核。
 type artifactVerifications struct {
 	mu      sync.Mutex
 	entries map[string]artifactVerification
@@ -374,7 +366,7 @@ func decodeExternalMessage(output []byte) (model.StandardMessage, error) {
 }
 
 func externalEnvironment() []string {
-	// Do not pass application secrets or database credentials to tenant code.
+	// 严禁将应用密钥或数据库凭据传递给租户代码。
 	values := []string{"LANG=C"}
 	for _, name := range []string{"PATH", "SystemRoot", "WINDIR", "TEMP", "TMP"} {
 		if value := os.Getenv(name); value != "" {

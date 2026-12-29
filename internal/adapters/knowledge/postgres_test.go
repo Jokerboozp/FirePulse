@@ -23,7 +23,7 @@ func TestExtractSearchTermsChineseWithoutSpaces(t *testing.T) {
 		}
 	}
 
-	// Shorter CJK phrase emits both 2-rune and 3-rune n-grams.
+	// 较短中文短语同时生成 2 字与 3 字 n-gram。
 	short := extractSearchTerms("烟感误报排查", maxLexicalSearchTerms)
 	for _, want := range []string{"烟感", "误报", "排查", "烟感误", "误报排"} {
 		if !slices.Contains(short, want) {
@@ -31,7 +31,7 @@ func TestExtractSearchTermsChineseWithoutSpaces(t *testing.T) {
 		}
 	}
 
-	// Mixed ASCII + CJK without spaces keeps the fault code and CJK n-grams.
+	// 无空格的中英混排文本同时保留故障码与中文 n-gram。
 	mixed := extractSearchTerms("E01消防水泵压力异常", maxLexicalSearchTerms)
 	for _, want := range []string{"E01", "消防", "水泵", "压力", "异常"} {
 		if !slices.Contains(mixed, want) {
@@ -39,7 +39,7 @@ func TestExtractSearchTermsChineseWithoutSpaces(t *testing.T) {
 		}
 	}
 
-	// Shifted word boundaries (leading 1-rune preposition) still recall core terms.
+	// 词边界偏移（句首多 1 个单字介词）时仍能召回核心词项。
 	shifted := extractSearchTerms("在消防水泵压力异常时", maxLexicalSearchTerms)
 	for _, want := range []string{"消防", "水泵", "压力", "异常"} {
 		if !slices.Contains(shifted, want) {
@@ -47,7 +47,7 @@ func TestExtractSearchTermsChineseWithoutSpaces(t *testing.T) {
 		}
 	}
 
-	// Single-character query still returns the character.
+	// 单字查询仍能回退返回该单字。
 	single := extractSearchTerms("水", maxLexicalSearchTerms)
 	if len(single) != 1 || single[0] != "水" {
 		t.Fatalf("expected single char fallback, got %v", single)

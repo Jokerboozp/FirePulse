@@ -10,9 +10,8 @@ import (
 	"iot-platform/internal/onboarding"
 )
 
-// The older inventory and discovery APIs may still be used by integrations.
-// New inventory records must use the same atomic registration and template
-// snapshot as the onboarding API; ordinary edits retain their existing path.
+// 旧版设备台账与自动发现接口可能仍被外部集成使用。
+// 新增台账记录须复用与设备接入 API 相同的原子登记与模板快照流程；常规编辑沿用原有路径。
 func (s *Server) enrollCompatibleDevice(w http.ResponseWriter, r *http.Request, device model.ManagedDevice, product model.Product, trial bool, auditAction string) {
 	if devicescope.Limited(r.Context()) {
 		problem(w, 403, "登记新设备需要全部设备范围")

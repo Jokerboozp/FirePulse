@@ -11,7 +11,7 @@ import (
 	"iot-platform/internal/aiprompt"
 )
 
-// maxWorkflowInput mirrors the platform's 30 KiB business workflow input limit.
+// maxWorkflowInput 对应平台 30 KiB 的业务工作流输入大小上限。
 const maxWorkflowInput = 30 << 10
 
 type sample struct {
@@ -31,10 +31,9 @@ type sample struct {
 	} `json:"expect"`
 }
 
-// Each sample builds its prompt from a fixed context or requirement, checks the
-// input size and data-fencing markers, and—for structured workflows—decodes the
-// recorded answer with the platform's decoder so a prompt or decoder change that
-// breaks the output contract fails without calling a model.
+// 每个样本基于固定上下文或需求构造提示词，校验输入大小和数据隔离标记；
+// 对结构化工作流，则使用平台解码器解析预置回答，确保提示词或解码器变更
+// 破坏输出契约时无需调用模型即可发现。
 func TestPromptSamples(t *testing.T) {
 	raw, err := os.ReadFile("testdata/samples.json")
 	if err != nil {
@@ -87,7 +86,7 @@ func TestPromptSamples(t *testing.T) {
 	}
 }
 
-// The output contracts in the prompts name exactly what the decoders accept.
+// 提示词中的输出契约必须与解码器接受的字段完全一致。
 func TestOutputContractsMatchDecoders(t *testing.T) {
 	for _, field := range []string{"summary", "possibleReasons", "suggestions", "riskLevel", "confidence"} {
 		if !strings.Contains(aiprompt.AlarmAnalysisOutput, `"`+field+`"`) {

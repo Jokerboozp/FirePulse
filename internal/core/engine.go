@@ -34,23 +34,22 @@ type Engine struct {
 	uiActions     map[string][]model.UIActionEvent
 	Repo          ports.Repository
 	Archive       ports.Archive
-	// Locator, when set, copies the device's site position into new alarms.
+	// Locator 非空时，会将设备所在的单位/建筑/楼层/点位信息复制到新产生的告警中。
 	Locator     *sites.Service
 	RawStore    ports.RawMessageStore
 	Bus         ports.EventBus
 	Realtime    ports.RealtimePublisher
 	AI          ports.AIClient
 	AIWorkflows ports.AIWorkflowRuntime
-	// AIRuns, when set, keeps the record of every finished AI run.
+	// AIRuns 非空时，持久化每次已完成的 AI 运行记录。
 	AIRuns ports.AIRunStore
-	// AIConversations, when set, keeps assistant conversations per user.
+	// AIConversations 非空时，按用户保存助手对话记录。
 	AIConversations ports.AIConversationStore
-	// DeviceSignals and TelemetryStats, when set, keep and compute device
-	// health signals (see ComputeDeviceSignalsOnce).
+	// DeviceSignals 与 TelemetryStats 非空时，用于计算并存储设备健康信号（见 ComputeDeviceSignalsOnce）。
 	DeviceSignals  ports.DeviceSignalStore
 	TelemetryStats ports.DeviceTelemetryStats
 	SignalOptions  DeviceSignalOptions
-	// MCPTokens signs MCP credentials for AI business runs.
+	// MCPTokens 为 AI 业务运行签发短期 MCP 凭证。
 	MCPTokens        *auth.Manager
 	KB               ports.KnowledgeBase
 	KnowledgeReindex *KnowledgeReindexer
@@ -60,21 +59,18 @@ type Engine struct {
 	Log              *slog.Logger
 	Metrics          interface{ Inc(string) }
 	ingestPaused     atomic.Bool
-	// replays tracks running replays of this process; runCtx ends them when
-	// the engine stops.
+	// replays 跟踪本进程运行中的回放任务；runCtx 在引擎停止时统一取消这些任务。
 	replays      replayRegistry
 	runCtx       context.Context
 	identity     string
 	identityOnce sync.Once
-	// BusinessRunTimeout bounds one business AI run (zero: 4 minutes).
+	// BusinessRunTimeout 限制单次业务 AI 运行超时时间（为 0 时默认 4 分钟）。
 	BusinessRunTimeout time.Duration
-	// ChatRunTimeout bounds one chat turn (zero: 90 seconds).
+	// ChatRunTimeout 限制单轮对话超时时间（为 0 时默认 90 秒）。
 	ChatRunTimeout time.Duration
-	// CaptureAlarmSnapshot, when wired by the cameras plugin, captures a live
-	// frame from the highest-priority linked camera and attaches it to the alarm.
+	// CaptureAlarmSnapshot 由 cameras 插件注入时，从优先级最高的关联摄像头抓拍实时画面并挂载到告警。
 	CaptureAlarmSnapshot func(ctx context.Context, alarm model.Alarm) error
-	// RecordAlarmClip, when wired by the cameras plugin, records a short MP4
-	// clip from the highest-priority linked camera and attaches it to the alarm.
+	// RecordAlarmClip 由 cameras 插件注入时，从优先级最高的关联摄像头录制短 MP4 片段并挂载到告警。
 	RecordAlarmClip  func(ctx context.Context, alarm model.Alarm, seconds int) error
 	snapshotInflight sync.Map
 	clipInflight     sync.Map
@@ -96,8 +92,7 @@ func (e *Engine) GetRaw(ctx context.Context, index model.RawArchiveIndex) (model
 	return e.RawStore.GetRaw(ctx, index)
 }
 
-// SetIngestPaused makes IngestRaw refuse new messages with model.ErrBackpressure
-// while the processing backlog is too large.
+// SetIngestPaused 控制背压暂停：处理积压过大时，IngestRaw 将以 model.ErrBackpressure 拒绝新报文。
 func (e *Engine) SetIngestPaused(paused bool) { e.ingestPaused.Store(paused) }
 
 func (e *Engine) IngestRaw(ctx context.Context, raw model.RawMessage) (model.RawArchiveIndex, bool, error) {
@@ -123,8 +118,7 @@ func (e *Engine) IngestRaw(ctx context.Context, raw model.RawMessage) (model.Raw
 	if err := e.ensureGatewayChild(ctx, raw); err != nil {
 		return model.RawArchiveIndex{}, false, err
 	}
-	// Reserving first costs one write for a new message; only a message whose
-	// identity was seen before needs the archive index read.
+	// 先占位预留对新报文仅需一次写入；只有已出现过的消息标识才需要读取归档索引。
 	reserved, newReservation, reserveErr := e.Repo.ReserveRawMessage(ctx, raw)
 	if errors.Is(reserveErr, model.ErrRawConflict) {
 		if e.Log != nil {
@@ -137,11 +131,10 @@ func (e *Engine) IngestRaw(ctx context.Context, raw model.RawMessage) (model.Raw
 		return model.RawArchiveIndex{}, false, reserveErr
 	}
 	if !newReservation {
-		// The reservation keeps the first receive time, which locates the partition.
+		// 预留记录保存了首次接收时间，用于精确定位归档分区。
 		existing, err := e.Repo.GetRawIndexAt(ctx, raw.TenantID, raw.MessageID, reserved.ReceivedAt)
 		if err != nil && !errors.Is(err, model.ErrNotFound) {
-			// The archive may already hold this message; archiving it again
-			// after a transient read error would duplicate it. Retry instead.
+			// 归档库中可能已存在该报文；在瞬态读错误后重复归档会造成副本，因此直接返回错误以便重试。
 			return model.RawArchiveIndex{}, false, fmt.Errorf("read reserved raw index: %w", err)
 		}
 		if err == nil {
@@ -213,8 +206,7 @@ func (e *Engine) publishArchivedRaw(ctx context.Context, idx model.RawArchiveInd
 	return nil
 }
 
-// retryPendingRawOnce republishes archived raw messages whose queue publish
-// failed. It runs as a cluster singleton job.
+// retryPendingRawOnce 重新发布队列投递失败的已归档原始报文，以集群单例任务运行。
 func (e *Engine) retryPendingRawOnce(ctx context.Context) error {
 	indexes, err := e.Repo.ListPendingRawIndexes(ctx, 200)
 	if err != nil {
@@ -244,10 +236,9 @@ func (e *Engine) ensureGatewayChild(ctx context.Context, raw model.RawMessage) e
 	if raw.GatewayID == "" || raw.DeviceID == raw.GatewayID {
 		return nil
 	}
-	// Registration mismatches cannot be fixed by retrying the same message,
-	// so they are marked permanent: the MQTT inbox quarantines them and PG Bus
-	// dead-letters them instead of blocking later messages behind them.
-	// Repository failures stay transient and are retried.
+	// 注册信息不匹配无法通过重试同一条报文修复，因此标记为永久性错误：
+	// MQTT 收件箱会将其隔离，PG Bus 会转入死信队列，避免阻塞后续报文；
+	// 仓储访问故障仍保持瞬态错误并按策略重试。
 	gateway, err := e.Repo.GetManagedDevice(ctx, raw.TenantID, raw.GatewayID)
 	if errors.Is(err, model.ErrNotFound) {
 		return model.Permanent(fmt.Errorf("gateway %s is not registered", raw.GatewayID))
@@ -313,8 +304,7 @@ func (e *Engine) ensureGatewayChild(ctx context.Context, raw model.RawMessage) e
 	return nil
 }
 
-// parseDurationBuckets bound protocol parsing times (including external Go
-// workers), in seconds.
+// parseDurationBuckets 定义协议解析耗时（含外部 Go worker）的统计分桶，单位为秒。
 var parseDurationBuckets = []float64{0.001, 0.005, 0.01, 0.05, 0.1, 0.5, 1, 2, 5, 10}
 
 func (e *Engine) handleRaw(ctx context.Context, b []byte) error {
@@ -326,8 +316,8 @@ func (e *Engine) handleRaw(ctx context.Context, b []byte) error {
 	var err error
 	parseStarted := time.Now()
 	protocolID, protocolVersion := raw.ProtocolID, raw.ProtocolVersion
-	// Repository failures are returned for redelivery; only a missing binding,
-	// release or product is a parse result recorded on the raw message.
+	// 仓储故障返回错误以触发重新投递；仅当绑定、协议版本或产品缺失时，
+	// 才作为解析结果记录在原始报文索引上。
 	if protocolID == "" || protocolVersion == "" {
 		binding, bindingErr := e.productBinding(ctx, raw.TenantID, raw.ProductID)
 		if bindingErr == nil {
@@ -446,8 +436,7 @@ func (e *Engine) handleStandard(ctx context.Context, b []byte) error {
 	inMaintenance := managedDev.MaintenanceUntil > nowMs
 	suppressNewAlarms := deviceDisabled || inMaintenance
 	for _, rule := range rules {
-		// Rules of other products can neither raise nor recover this device's
-		// alarms; skip their per-message queries.
+		// 其他产品的规则既不会触发也不会恢复该设备的告警，跳过逐条查询。
 		if !ruleCovers(rule, msg) {
 			continue
 		}
@@ -506,9 +495,8 @@ func (e *Engine) handleStandard(ctx context.Context, b []byte) error {
 			}
 		}
 	}
-	// An ALARM_REPORT is already an assertion made by the device. Rules can
-	// classify it and trigger actions when they match, but a missing rule must
-	// never discard a device-originated alarm (unless disabled or in maintenance).
+	// ALARM_REPORT 本身就是设备主动上报的告警断言。规则命中时可对其进行分类并触发联动，
+	// 但未命中任何规则时绝不能丢弃设备来源告警（设备停用或处于维护静默期除外）。
 	if len(components) > 0 {
 		if err := e.applyComponentAlarms(ctx, msg, components, suppressNewAlarms); err != nil {
 			return err
@@ -527,10 +515,9 @@ func (e *Engine) handleStandard(ctx context.Context, b []byte) error {
 	return e.completeStandard(ctx, msg, claim.Token)
 }
 
-// completeStandard writes the message's final device state and marks it
-// processed together: one read of state and open alarms, then one
-// version-checked statement. A conflicting state write is retried; if the
-// claim was taken over meanwhile the new owner records completion.
+// completeStandard 将消息最终设备状态更新与已处理标记合并提交：
+// 先读取一次状态与活动告警，再执行单次带版本校验的写入。状态写入冲突时重试；
+// 若期间消息认领已被其他 worker 接管，则由新持有者记录完成状态。
 func (e *Engine) completeStandard(ctx context.Context, msg model.StandardMessage, token int64) error {
 	unlock := e.lockDeviceState(msg.TenantID, msg.DeviceID)
 	locked := true
@@ -581,9 +568,8 @@ func (e *Engine) completeStandard(ctx context.Context, msg model.StandardMessage
 		}
 		switch {
 		case errors.Is(err, model.ErrStaleClaim):
-			// Our lease expired and another worker took the message over; it
-			// records completion. Side effects are idempotent per trigger
-			// identity and state writes are version-checked.
+			// 当前租约已过期并被另一 worker 接管，由新持有者负责记录完成；
+			// 副作用按触发标识幂等且状态写入带版本校验。
 			e.count("standard_claim_fenced_total")
 			if e.Log != nil {
 				e.Log.Warn("standard message claim was taken over; completion left to the new owner", "messageId", msg.MessageID)

@@ -2,12 +2,12 @@ import { defineStore } from 'pinia'
 import { computed, ref } from 'vue'
 import { api, session as storage, type LoginResult } from '../api.ts'
 
-/** Who is signed in. Empty strings when signed out. */
+/** 当前登录身份信息；未登录时各字段为空字符串。 */
 export interface Identity {
   tenant: string
   user: string
   role: string
-  /** Names of a platform user's roles; empty for the built-in administrator. */
+  /** 平台用户的角色名称列表；内置管理员为空。 */
   roleNames: string[]
 }
 
@@ -20,20 +20,18 @@ function savedPermissions(): string[] | null {
   }
 }
 
-// Clean-up of state kept outside the store (AI conversation, alert queue)
-// registers here and runs on sign-out.
+// 存放在 store 之外的状态（AI 对话、告警队列等）在此注册清理回调，退出登录时统一执行。
 const resetHandlers = new Set<() => void>()
 
 /**
- * The signed-in session: identity, effective permissions and their access
- * version. The token itself stays in localStorage (api.ts reads it per
- * request), which also lets other tabs observe sign-in and sign-out.
+ * 当前登录会话：身份信息、生效权限及授权版本。
+ * 令牌本身保存在 localStorage（api.ts 每次请求时读取），同时便于其他标签页感知登录与退出。
  */
 export const useSessionStore = defineStore('session', () => {
   const authenticated = ref(Boolean(storage.token))
   const identity = ref<Identity>({ tenant: storage.tenant, user: storage.user, role: storage.role, roleNames: [] })
   const items = ref<string[]>(savedPermissions() || (storage.role === 'admin' ? ['*'] : []))
-  /** True once permissions were confirmed by the server for this session. */
+  /** 服务端已确认本次会话的权限后置为 true。 */
   const ready = ref(false)
   const accessVersion = ref(storage.accessVersion)
   const enabledMenus = ref<string[] | null>(null)
@@ -78,7 +76,7 @@ export const useSessionStore = defineStore('session', () => {
     try {
       return await api('/api/v1/capabilities')
     } catch {
-      /* Capabilities fall back to full static menu when unavailable. */
+      /* 能力接口不可用时回退为完整静态菜单。 */
       return null
     }
   }
@@ -87,7 +85,7 @@ export const useSessionStore = defineStore('session', () => {
     applyCapabilities(await fetchCapabilities())
   }
 
-  /** Starts a session from a login or password-change response. */
+  /** 根据登录或修改密码响应初始化会话。 */
   function start(data: LoginResult, username: string) {
     storage.save(data, username)
     identity.value = { tenant: data.tenantId || '', user: username, role: data.role || '', roleNames: data.roleNames || [] }
@@ -97,7 +95,7 @@ export const useSessionStore = defineStore('session', () => {
     void loadCapabilities()
   }
 
-  /** Reloads permissions and active plugin capabilities from the server. */
+  /** 从服务端重新拉取权限与当前启用的插件能力。 */
   async function refresh() {
     const [me, caps] = await Promise.all([api('/api/v1/auth/me'), fetchCapabilities()])
     applyAccessVersion(String(me.accessVersion ?? ''))
@@ -107,7 +105,7 @@ export const useSessionStore = defineStore('session', () => {
     return me
   }
 
-  /** Signs out locally: clears storage, the store and every registered module state. */
+  /** 本地退出登录：清空存储、当前 store 及所有已注册的模块状态。 */
   function signOut() {
     for (const reset of resetHandlers) reset()
     storage.clear()
@@ -139,7 +137,7 @@ export const useSessionStore = defineStore('session', () => {
   }
 })
 
-/** Registers clean-up that must run when the session ends; returns its removal. */
+/** 注册会话结束时必须执行的清理函数，返回取消注册的句柄。 */
 export function onSessionReset(reset: () => void): () => void {
   resetHandlers.add(reset)
   return () => resetHandlers.delete(reset)

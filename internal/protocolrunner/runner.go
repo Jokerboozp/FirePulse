@@ -1,9 +1,7 @@
-// Package protocolrunner executes precompiled Go protocol packages in
-// a separate process — in deployments a separate container without network,
-// secrets or platform data — and serves it to the platform over a Unix
-// socket. Workers are cached by content hash, so the runner never needs the
-// platform's data directory: the platform sends a binary the first time the
-// runner does not know its hash.
+// Package protocolrunner 在独立进程中执行预编译 Go 协议包——部署时通常运行在无网络、
+// 无密钥、无平台数据的独立容器中——并通过 Unix Socket 向平台提供调用服务。
+// Worker 按内容哈希缓存，因此运行器无需挂载平台数据目录：当运行器未命中某哈希时，
+// 平台再首次上传对应二进制文件。
 package protocolrunner
 
 import (
@@ -41,7 +39,7 @@ const (
 
 var hashPattern = regexp.MustCompile(`^[0-9a-f]{64}$`)
 
-// InvokeRequest is one protocol operation for a cached worker.
+// InvokeRequest 表示对已缓存 Worker 发起的一次协议操作请求。
 type InvokeRequest struct {
 	SHA256     string          `json:"sha256"`
 	WorkerMode string          `json:"workerMode,omitempty"`
@@ -54,13 +52,13 @@ type errorResponse struct {
 	Unknown bool   `json:"unknownArtifact,omitempty"`
 }
 
-// Server is the runner side.
+// Server 表示运行器服务端。
 type Server struct {
-	// Dir holds the worker cache.
+	// Dir 存放 Worker 缓存目录。
 	Dir string
 	Log *slog.Logger
-	// MaxCachedWorkers and MaxCacheBytes bound the worker cache on disk;
-	// zero uses defaultMaxCachedWorkers / defaultMaxCacheBytes.
+	// MaxCachedWorkers 和 MaxCacheBytes 限制磁盘上的 Worker 缓存上限；
+	// 为 0 时使用 defaultMaxCachedWorkers / defaultMaxCacheBytes。
 	MaxCachedWorkers int
 	MaxCacheBytes    int64
 
@@ -159,7 +157,7 @@ func (s *Server) evict(keepSHA string) {
 	}
 }
 
-// Handler serves /health, /artifacts/{sha256} and /invoke.
+// Handler 提供 /health、/artifacts/{sha256} 和 /invoke 路由。
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /health", func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(`{"status":"ok"}`)) })
@@ -251,7 +249,7 @@ func (s *Server) Serve(ctx context.Context, socket string) error {
 	if err != nil {
 		return err
 	}
-	// The platform process shares the user id; nobody else may connect.
+	// 仅允许与平台进程同属同一 UID 的调用方连接。
 	if err = os.Chmod(socket, 0o600); err != nil {
 		listener.Close()
 		return err
@@ -299,8 +297,7 @@ func (c *Client) post(ctx context.Context, path, contentType string, body []byte
 	return resp, nil
 }
 
-// Invoke implements parser.Executor. The worker binary is uploaded only when
-// the runner does not have its hash yet.
+// Invoke 实现 parser.Executor；仅在运行器尚未缓存该哈希时才上传 Worker 二进制。
 func (c *Client) Invoke(ctx context.Context, worker func() ([]byte, error), sha, workerMode string, timeout time.Duration, input []byte) ([]byte, error) {
 	body, err := json.Marshal(InvokeRequest{SHA256: sha, WorkerMode: workerMode, TimeoutMs: timeout.Milliseconds(), Input: input})
 	if err != nil {

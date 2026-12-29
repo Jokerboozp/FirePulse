@@ -36,7 +36,7 @@ func (r *Repository) ListRules(_ context.Context, tenant string) ([]model.AlarmR
 			out = append(out, v)
 		}
 	}
-	// Same order as PostgreSQL: newest first, then by ID descending.
+	// 与 PostgreSQL 排序一致：按更新时间降序，再按 ID 降序。
 	sort.Slice(out, func(i, j int) bool {
 		return out[i].UpdatedAt > out[j].UpdatedAt || out[i].UpdatedAt == out[j].UpdatedAt && out[i].ID > out[j].ID
 	})
@@ -138,7 +138,7 @@ func (r *Repository) UpsertAlarm(_ context.Context, v model.Alarm) (model.Alarm,
 	return cloneAlarm(v), true, nil
 }
 
-// Caller holds r.mu.
+// 调用方须持有 r.mu。
 func (r *Repository) addOutbox(v model.OutboxEvent) {
 	r.outboxSeq++
 	v.Seq = r.outboxSeq
@@ -146,8 +146,7 @@ func (r *Repository) addOutbox(v model.OutboxEvent) {
 	r.outbox = append(r.outbox, v)
 }
 
-// DrainOutbox publishes without holding r.mu, because in-process bus handlers
-// may call back into the repository.
+// DrainOutbox 在不持有 r.mu 的情况下发布事件，避免进程内总线回调再次访问仓储时发生死锁。
 func (r *Repository) DrainOutbox(_ context.Context, limit int, publish func(model.OutboxEvent) error) (int, error) {
 	if limit <= 0 {
 		return 0, nil

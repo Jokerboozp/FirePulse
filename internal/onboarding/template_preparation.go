@@ -168,8 +168,8 @@ func fieldEvidenceSource(source string) bool {
 	return strings.HasPrefix(source, "go-protocol-")
 }
 
-// VerifyDevice derives evidence exclusively from archived field ingress and its
-// persisted parser result. A UI never submits an acceptance result.
+// VerifyDevice 仅基于已归档的现场原始报文及其持久化的解析结果生成验收证据，
+// 绝不接受前端直接提交验收结果。
 func (s *Service) VerifyDevice(ctx context.Context, tenant, deviceID string) (model.DeviceVerification, error) {
 	d, err := s.Repo.GetManagedDevice(ctx, tenant, deviceID)
 	if err != nil {
@@ -390,8 +390,7 @@ func directReadiness(p model.Product, plan AccessPlan) (string, bool) {
 	return "UNVERIFIED", false
 }
 
-// PopulateReadiness derives each product's readiness directly from its bound
-// published protocol release.
+// PopulateReadiness 直接根据各产品绑定的已发布协议版本推导其就绪状态。
 func (s *Service) PopulateReadiness(ctx context.Context, tenant string, items []model.Product) error {
 	ids := make([]string, 0, len(items))
 	for _, p := range items {

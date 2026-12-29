@@ -30,9 +30,8 @@ const (
 	maxSiteImport  = 10 << 20
 )
 
-// siteService shares the engine's site service, so alarm locations and
-// requests use one cache. An engine built without one (in tests) gets a
-// separate service; alarms then carry no location.
+// siteService 复用引擎的单位建筑服务，使告警定位与接口请求共用同一缓存。
+// 测试中若引擎未配置定位器，则创建独立服务，此时告警不附带位置信息。
 func siteService(engine *core.Engine) *sites.Service {
 	if svc := engine.Locator; svc != nil {
 		return svc
@@ -96,8 +95,7 @@ type sitePointView struct {
 	DeviceName string `json:"deviceName,omitempty"`
 }
 
-// listSites returns the tenant's units, buildings and floors, and the points
-// of devices the caller may see.
+// listSites 返回租户下的单位、建筑与楼层，以及调用方有权查看的设备点位。
 func (s *Server) listSites(w http.ResponseWriter, r *http.Request) {
 	tenant := claims(r).TenantID
 	state, err := s.sites.Snapshot(r.Context(), tenant)
@@ -119,7 +117,7 @@ func (s *Server) listSites(w http.ResponseWriter, r *http.Request) {
 	}
 	state.Points = points
 	sites.SortState(&state)
-	// The IDs are already limited to the caller's scope.
+	// 此处设备 ID 列表已限定在调用方的设备范围内。
 	devicesByID, err := loadDevicesByIDs(r.Context(), s.unscopedRepo(), tenant, ids)
 	if err != nil {
 		s.siteError(w, r, err)
@@ -132,7 +130,7 @@ func (s *Server) listSites(w http.ResponseWriter, r *http.Request) {
 	write(w, 200, map[string]any{"revision": state.Revision, "units": state.Units, "buildings": state.Buildings, "floors": state.Floors, "points": views})
 }
 
-// checkPointDevice requires an existing device within the caller's scope.
+// checkPointDevice 要求目标设备存在且位于调用方的设备范围内。
 func (s *Server) checkPointDevice(r *http.Request, deviceID string) error {
 	tenant := claims(r).TenantID
 	if !devicescope.Allowed(r.Context(), tenant, deviceID) {
@@ -217,8 +215,7 @@ func siteRecordID(v any) string {
 	return ""
 }
 
-// checkExistingPoint keeps a limited user from moving or deleting the point
-// of a device outside their scope.
+// checkExistingPoint 防止受限用户移动或删除其设备范围之外的点位。
 func (s *Server) checkExistingPoint(r *http.Request, id string) error {
 	state, err := s.sites.Snapshot(r.Context(), claims(r).TenantID)
 	if err != nil {
@@ -279,7 +276,7 @@ func (s *Server) removeFloorPlan(r *http.Request, floorID string, plan *model.Fl
 	}
 }
 
-// uploadFloorPlan accepts a PNG or JPEG floor plan of up to 20 MiB.
+// uploadFloorPlan 接收最大 20 MiB 的 PNG 或 JPEG 楼层平面图。
 func (s *Server) uploadFloorPlan(w http.ResponseWriter, r *http.Request) {
 	if s.engine.Archive == nil {
 		problem(w, 503, "对象存储未配置，无法保存平面图")
@@ -325,7 +322,7 @@ func (s *Server) uploadFloorPlan(w http.ResponseWriter, r *http.Request) {
 	write(w, 200, floor)
 }
 
-// readUpload reads the multipart "file" field of at most limit bytes.
+// readUpload 读取 multipart 表单中的 "file" 字段，上限为 limit 字节。
 func readUpload(w http.ResponseWriter, r *http.Request, limit int64, tooLarge string) ([]byte, string, bool) {
 	extendReadDeadline(w, 2*time.Minute)
 	r.Body = http.MaxBytesReader(w, r.Body, limit+(1<<20))
@@ -388,8 +385,8 @@ func (s *Server) floorPlan(w http.ResponseWriter, r *http.Request) {
 	problem(w, 404, "楼层不存在")
 }
 
-// alarmLocationPlan serves the floor plan of an alarm's location to anyone
-// who may read the alarm, without the sites menu.
+// alarmLocationPlan 向有权查看该告警的用户提供告警所在楼层的平面图，
+// 无需单独拥有单位建筑菜单权限。
 func (s *Server) alarmLocationPlan(w http.ResponseWriter, r *http.Request) {
 	tenant := claims(r).TenantID
 	alarm, err := s.engine.Repo.GetAlarm(r.Context(), tenant, r.PathValue("id"))
@@ -569,8 +566,8 @@ func (s *Server) floorMonitor(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	// Batch-load any parent gateways referenced by floor devices so disabled
-	// gateway checks run in O(1) without per-point DB round trips.
+	// 批量预加载楼层设备引用的上级网关，使停用网关检查以 O(1) 完成，
+	// 避免按点位逐次查询数据库。
 	var missingGateways []string
 	seenGW := map[string]bool{}
 	for _, d := range deviceInfo {
@@ -704,7 +701,7 @@ func buildFloorMonitorPoints(points []model.SitePoint, deviceInfo map[string]mod
 	return out, summary
 }
 
-// validUnitGrants keeps unit grants only for the selected scope and checks each unit.
+// validUnitGrants 仅在按指定范围授权时保留单位授权，并校验每个单位是否存在。
 func (s *Server) validUnitGrants(w http.ResponseWriter, r *http.Request, scope string, units []string) ([]string, bool) {
 	if scope != "selected" || len(units) == 0 {
 		return nil, true

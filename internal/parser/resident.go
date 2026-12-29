@@ -18,13 +18,12 @@ import (
 	"time"
 )
 
-// WorkerModeServe marks an artifact whose Worker was verified at publication to
-// answer consecutive requests from one process. Such Workers stay resident and
-// are reused; other artifacts still start one process per call.
+// WorkerModeServe 标记该产物的 Worker 已在发布期验证可在单进程内连续处理多条请求。
+// 此类 Worker 会常驻复用；其他产物仍按单次调用拉起独立进程。
 const WorkerModeServe = "serve"
 
-// WorkerModeEnv tells a Worker to serve newline-delimited requests until stdin
-// closes, echoing each request's requestId in its one-line JSON response.
+// WorkerModeEnv 指示 Worker 持续读取按行分隔的请求直至 stdin 关闭，
+// 并在单行 JSON 响应中原样回显每条请求的 requestId。
 const WorkerModeEnv = "IOT_PROTOCOL_WORKER_MODE"
 
 var (
@@ -33,7 +32,7 @@ var (
 	residentReapEvery   = 30 * time.Second
 )
 
-// The process budget is shared across tenants and artifact versions.
+// 常驻进程配额在所有租户与产物版本间共享。
 var residentWorkers = &residentPool{groups: map[string]*residentGroup{}, limit: 32, changed: make(chan struct{})}
 
 type residentPool struct {
@@ -44,10 +43,10 @@ type residentPool struct {
 	changed     chan struct{}
 }
 
-// residentGroup holds the processes of one artifact. Processes are never shared
-// between artifacts, so tenants and release versions stay separated.
+// residentGroup 管理单个产物对应的常驻进程。
+// 不同产物间绝不共享进程，确保租户与发布版本相互隔离。
 type residentGroup struct {
-	refs  int // includes callers waiting for a per-artifact slot, guarded by pool.mu
+	refs  int // 包含等待单产物槽位的调用方数量，由 pool.mu 保护
 	path  string
 	slots chan struct{}
 	mu    sync.Mutex
@@ -87,9 +86,8 @@ func (p *residentPool) group(key, path string) *residentGroup {
 	return g
 }
 
-// invoke runs one request on an idle process of the artifact, starting one when
-// none is idle. A process that fails, times out or answers out of contract is
-// killed and replaced on a later call.
+// invoke 在该产物的空闲常驻进程上执行一次请求，若无空闲进程则启动新进程。
+// 发生失败、超时或违背契约应答的进程会被终止，并在后续调用时重建。
 func (p *residentPool) invoke(ctx context.Context, key, path string, timeout time.Duration, input []byte) ([]byte, error) {
 	g := p.group(key, path)
 	defer func() { p.mu.Lock(); g.refs--; p.mu.Unlock() }()
@@ -121,7 +119,7 @@ func (p *residentPool) invoke(ctx context.Context, key, path string, timeout tim
 	return output, nil
 }
 
-// signal wakes callers that may now reuse or evict an idle worker.
+// signal 唤醒正在等待复用或淘汰空闲 Worker 的调用方。
 func (p *residentPool) signal()  { close(p.changed); p.changed = make(chan struct{}) }
 func (p *residentPool) release() { p.mu.Lock(); p.live--; p.signal(); p.mu.Unlock() }
 
@@ -150,7 +148,7 @@ func (p *residentPool) acquire(ctx context.Context, key string, g *residentGroup
 			go func() { <-proc.exited; p.release() }()
 			return proc, nil
 		}
-		// Retire the least recently used idle process, keeping its slot until Wait.
+		// 淘汰最久未使用的空闲进程，在其 Wait 完成前仍保留进程配额计数。
 		var oldest *residentGroup
 		var last time.Time
 		for _, other := range p.groups {
@@ -244,10 +242,9 @@ func (p *residentPool) reap() {
 	}
 }
 
-// StopResidentWorkers stops the resident Workers of artifacts under root (or all
-// artifacts when root is empty) and waits until they have exited, so root can
-// be removed; Windows cannot delete a running executable. Calls in progress
-// finish first, and a later call starts a new Worker as usual.
+// StopResidentWorkers 停止 root 目录下的产物常驻 Worker（root 为空时停止全部），
+// 并等待其完全退出以便清理目录（Windows 下无法删除正在运行的可执行文件）。
+// 进行中的调用会先完成，后续新调用会按常启动新 Worker。
 func StopResidentWorkers(root string) {
 	var absRoot string
 	if root != "" {
@@ -277,8 +274,7 @@ func StopResidentWorkers(root string) {
 	}
 }
 
-// stopIdle holds every slot, so no process is serving a call, then stops the
-// idle processes and waits for them to exit.
+// stopIdle 先占满所有并发槽位以确保无进行中的调用，再停止全部空闲进程并等待退出。
 func (g *residentGroup) stopIdle() {
 	for range cap(g.slots) {
 		g.slots <- struct{}{}
@@ -321,8 +317,7 @@ func startResident(path string) (*residentProcess, error) {
 	return proc, nil
 }
 
-// readResponses owns the process lifetime: it reads one line per request and
-// waits for the process once stdout closes.
+// readResponses 负责进程生命周期：逐行读取每次请求的响应，并在 stdout 关闭后等待进程退出。
 func (p *residentProcess) readResponses(stdout io.Reader) {
 	defer close(p.exited)
 	reader := bufio.NewReaderSize(stdout, 64<<10)
@@ -373,7 +368,7 @@ func (p *residentProcess) call(ctx context.Context, input []byte) ([]byte, error
 			RequestID string `json:"requestId"`
 		}
 		if err := json.Unmarshal(line.data, &envelope); err != nil || envelope.RequestID != id {
-			// A stray or late line would otherwise be read as the next answer.
+			// 若放行多余或迟到的输出行，将会错配为下一次请求的响应。
 			return nil, errors.New("external parser response does not match the request")
 		}
 		return line.data, nil
@@ -397,7 +392,7 @@ func (p *residentProcess) kill() {
 	_ = p.cmd.Process.Kill()
 }
 
-// stop closes stdin so the Worker exits on its own, then kills it if it lingers.
+// stop 关闭 stdin 让 Worker 自行退出，若超时未退则强制终止。
 func (p *residentProcess) stop() {
 	_ = p.stdin.Close()
 	go func() {
@@ -409,7 +404,7 @@ func (p *residentProcess) stop() {
 	}()
 }
 
-// withRequestID adds the requestId field to a JSON object request line.
+// withRequestID 向单行 JSON 对象请求中注入 requestId 字段。
 func withRequestID(input []byte, id string) []byte {
 	input = bytes.TrimRight(input, "\r\n")
 	field := `"requestId":"` + id + `"`
@@ -423,8 +418,8 @@ func withRequestID(input []byte, id string) []byte {
 	return append(out, '\n')
 }
 
-// stderrTail keeps the start of a Worker's stderr for the current request and
-// keeps draining the pipe once full so the Worker never blocks on logging.
+// stderrTail 保留当前请求期间 Worker stderr 的开头部分，写满后继续排空管道，
+// 防止 Worker 因日志输出阻塞。
 type stderrTail struct {
 	mu  sync.Mutex
 	buf bytes.Buffer
@@ -451,9 +446,8 @@ func (s *stderrTail) String() string {
 	return s.buf.String()
 }
 
-// ProbeServe reports whether the artifact's Worker answers consecutive requests
-// from one process exactly as it answers a fresh process. Publication records
-// the result as the artifact's workerMode; it is never guessed at runtime.
+// ProbeServe 检查产物的 Worker 在单进程连续处理请求时，响应是否与全新进程完全一致。
+// 发布流程会将结果固化为产物的 workerMode，运行期从不猜测。
 func (p ExternalParser) ProbeServe(ctx context.Context, config map[string]any, request any) error {
 	artifact, err := externalArtifact(config)
 	if err != nil {

@@ -151,13 +151,12 @@ func (r *Repository) ListAllKnowledgeDocs(_ context.Context) ([]model.KnowledgeD
 	return out, nil
 }
 
-// TryKnowledgeReindexLock always succeeds: the memory repository serves a
-// single process.
+// TryKnowledgeReindexLock 总是成功：内存仓储仅服务于单进程。
 func (r *Repository) TryKnowledgeReindexLock(context.Context) (func(), bool, error) {
 	return func() {}, true, nil
 }
 
-// TryKnowledgeDocumentLock always succeeds for the same reason.
+// TryKnowledgeDocumentLock 同理总是成功。
 func (r *Repository) TryKnowledgeDocumentLock(context.Context) (func(), bool, error) {
 	return func() {}, true, nil
 }

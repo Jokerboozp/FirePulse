@@ -68,7 +68,7 @@ func TestEmbeddingConfigurationPermissionsSecretsAndIndependentTest(t *testing.T
 	if rerank, _ := view["rerank"].(map[string]any); rerank["enabled"] != true || rerank["local"] != true || rerank["model"] != bundledRerankModel {
 		t.Fatalf("bundled reranker not shown: %s", raw)
 	}
-	// Updating settings for the same base URL with a blank key preserves the stored secret.
+	// 同一 baseUrl 留空密钥更新配置时保留服务端已存密钥。
 	sameHost := map[string]any{"baseUrl": "https://embedding.example/v1/", "model": "other-model", "dimensions": 768, "batchSize": 8, "timeoutSeconds": 30, "apiKey": ""}
 	requestJSON(t, server.Client(), "PUT", server.URL+"/api/v1/ai/embedding-config", viewer, sameHost, 403)
 	if runtime.updates != 0 {
@@ -78,7 +78,7 @@ func TestEmbeddingConfigurationPermissionsSecretsAndIndependentTest(t *testing.T
 	if runtime.config.APIKey != "private-embedding-credential" || saved["dimensions"] != float64(768) {
 		t.Fatal("blank key on same base URL did not preserve server credential")
 	}
-	// Changing baseUrl with a blank key must never forward or copy the previous host's secret.
+	// 更换 baseUrl 且留空密钥时，严禁转发或复制原主机的密钥。
 	otherHost := map[string]any{"baseUrl": "https://other-embedding.example/v1", "model": "other-model", "dimensions": 768, "batchSize": 8, "timeoutSeconds": 30, "apiKey": ""}
 	before := runtime.updates
 	tested := requestJSON(t, server.Client(), "POST", server.URL+"/api/v1/ai/embedding-test", admin, otherHost, 200)
@@ -89,7 +89,7 @@ func TestEmbeddingConfigurationPermissionsSecretsAndIndependentTest(t *testing.T
 	if runtime.config.APIKey != "" {
 		t.Fatal("switching baseUrl leaked previous server credential into new config")
 	}
-	// Restore a key and verify explicit clear still removes it on the same host.
+	// 恢复密钥并验证在同一主机上显式清除仍会移除密钥。
 	otherHost["apiKey"] = "new-host-secret"
 	requestJSON(t, server.Client(), "PUT", server.URL+"/api/v1/ai/embedding-config", admin, otherHost, 200)
 	if runtime.config.APIKey != "new-host-secret" {
@@ -106,7 +106,7 @@ func TestEmbeddingConfigurationPermissionsSecretsAndIndependentTest(t *testing.T
 	candidate["dimensions"] = 4096
 	requestJSON(t, server.Client(), "PUT", server.URL+"/api/v1/ai/embedding-config", admin, candidate, 422)
 	candidate["dimensions"] = 768
-	// Plain HTTP is only for the bundled service (IOT_LOCAL_AI_HOSTS).
+	// 明文 HTTP 仅允许用于内置本地服务（IOT_LOCAL_AI_HOSTS）。
 	candidate["baseUrl"] = "http://intranet-vectors:80/v1"
 	requestJSON(t, server.Client(), "PUT", server.URL+"/api/v1/ai/embedding-config", admin, candidate, 422)
 	if runtime.updates != before {
@@ -162,7 +162,7 @@ func TestKnowledgeNilLoggerAndSeedIndexFailureRecovery(t *testing.T) {
 	archive := &toggleFailArchive{Archive: baseArchive}
 	kb := &toggleFailKB{Local: knowledge.NewLocal()}
 	engine := &core.Engine{Repo: devicescope.Wrap(repo), Archive: archive, KB: kb, Clock: ports.RealClock{}, Bus: local.NewBus(), Realtime: local.NewRealtime()}
-	// Explicitly pass nil logger to verify error paths never panic.
+	// 显式传入 nil logger，验证各错误路径不会 panic。
 	api := New(config.Config{DevMode: true, AdminUser: "admin", AdminTenants: []string{"tenant-a"}, JWTSecret: "knowledge-nil-logger-test-secret-012345"}, engine, metrics.New(), nil)
 	server := newTestHTTPServer(api)
 	defer server.Close()
@@ -171,12 +171,12 @@ func TestKnowledgeNilLoggerAndSeedIndexFailureRecovery(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// 1. Search failure with nil logger returns 502 instead of panicking.
+	// 1. logger 为 nil 时检索失败应返回 502 而非 panic。
 	kb.searchErr = errors.New("vector backend down")
 	requestJSON(t, server.Client(), "POST", server.URL+"/api/v1/ai/workflows/alarm-handler/knowledge-binding/test", admin, map[string]any{"question": "烟感报警怎么排查", "topK": 3, "minScore": 0.1}, 502)
 	kb.searchErr = nil
 
-	// 2. Upload & seed archive PutObject failures with nil logger return 502 instead of panicking.
+	// 2. logger 为 nil 时上传与种子归档 PutObject 失败应返回 502 而非 panic。
 	archive.putErr = errors.New("disk full")
 	var body bytes.Buffer
 	mw := multipart.NewWriter(&body)
@@ -198,7 +198,7 @@ func TestKnowledgeNilLoggerAndSeedIndexFailureRecovery(t *testing.T) {
 	requestJSON(t, server.Client(), "POST", server.URL+"/api/v1/knowledge/seeds/fire-safety", admin, map[string]any{"workflowId": model.AlarmAnalysisWorkflowID}, 502)
 	archive.putErr = nil
 
-	// 3. Seed sync indexing failure marks docs INDEX_FAILED (not UPLOADED), returns 502, and retries cleanly.
+	// 3. 种子文档同步索引失败应标记为 INDEX_FAILED（而非 UPLOADED）、返回 502，且可正常重试。
 	kb.indexErr = errors.New("index write failed")
 	requestJSON(t, server.Client(), "POST", server.URL+"/api/v1/knowledge/seeds/fire-safety", admin, map[string]any{"workflowId": model.AlarmAnalysisWorkflowID}, 502)
 	docs, err := repo.ListKnowledgeDocs(context.Background(), "tenant-a")
@@ -210,12 +210,12 @@ func TestKnowledgeNilLoggerAndSeedIndexFailureRecovery(t *testing.T) {
 			t.Fatalf("seed doc stuck in status=%q metadata=%v", doc.Status, doc.Metadata)
 		}
 	}
-	// Older versions left these seeds in UPLOADED on synchronous indexing failure.
+	// 旧版本在同步索引失败后会将这些种子文档留在 UPLOADED 状态。
 	docs[0].Status = "UPLOADED"
 	if err := repo.SaveKnowledgeDoc(context.Background(), docs[0]); err != nil {
 		t.Fatal(err)
 	}
-	// Once indexing recovers, re-seeding re-indexes the failed docs without creating duplicates.
+	// 索引恢复后重新导入种子文档应重新索引失败文档，且不产生重复记录。
 	kb.indexErr = nil
 	res := requestJSON(t, server.Client(), "POST", server.URL+"/api/v1/knowledge/seeds/fire-safety", admin, map[string]any{"workflowId": model.AlarmAnalysisWorkflowID}, 200)
 	if int(res["created"].(float64)) != len(docs) || int(res["skipped"].(float64)) != 0 {
@@ -230,7 +230,7 @@ func TestKnowledgeNilLoggerAndSeedIndexFailureRecovery(t *testing.T) {
 			t.Fatalf("expected INDEXED after retry, got %q", doc.Status)
 		}
 	}
-	// Subsequent call is idempotent and skips all indexed seeds.
+	// 再次调用应保持幂等并跳过所有已索引的种子文档。
 	res2 := requestJSON(t, server.Client(), "POST", server.URL+"/api/v1/knowledge/seeds/fire-safety", admin, map[string]any{"workflowId": model.AlarmAnalysisWorkflowID}, 200)
 	if int(res2["created"].(float64)) != 0 || int(res2["skipped"].(float64)) != len(docs) {
 		t.Fatalf("unexpected idempotent seed response: %+v", res2)

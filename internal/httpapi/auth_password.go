@@ -14,7 +14,7 @@ import (
 
 const passwordChangeTTL = 15 * time.Minute
 
-// writeManagedSession issues a managed user's console session.
+// writeManagedSession 为托管用户签发控制台会话。
 func (s *Server) writeManagedSession(w http.ResponseWriter, r *http.Request, state model.AccessState, u model.PlatformUser, tenant string) {
 	token, err := s.auth.IssueUser(u.Username, tenant, u.SessionVersion, 8*time.Hour)
 	if err != nil {
@@ -31,8 +31,8 @@ func (s *Server) writeManagedSession(w http.ResponseWriter, r *http.Request, sta
 	write(w, 200, map[string]any{"accessToken": token, "expiresIn": 28800, "tenantId": tenant, "role": "operator", "roleNames": roleNames(state, u), "permissions": permissionList(permissions), "displayName": u.DisplayName, "accessVersion": scopeAccessVersion(scope, permissions, u.SessionVersion), "platformVersion": version.Version})
 }
 
-// roleNames lists the names of the roles assigned to u, for display; the
-// token role of every managed user is "operator" and says nothing about them.
+// roleNames 返回分配给 u 的角色名称列表供界面展示；
+// 所有托管用户的令牌角色均为 "operator"，本身不体现具体角色。
 func roleNames(state model.AccessState, u model.PlatformUser) []string {
 	names := []string{}
 	for _, role := range state.Roles {
@@ -43,9 +43,8 @@ func roleNames(state model.AccessState, u model.PlatformUser) []string {
 	return names
 }
 
-// changeOwnPassword lets a managed user change the password with the current
-// one, using either a console session or the password-change token issued
-// at login. Every existing session ends; the response is a new session.
+// changeOwnPassword 允许托管用户凭当前密码修改密码，支持使用控制台会话或登录时签发的改密令牌。
+// 修改后原有会话全部失效，并在响应中返回新会话。
 func (s *Server) changeOwnPassword(w http.ResponseWriter, r *http.Request) {
 	c, err := s.auth.Parse(auth.Bearer(r.Header.Get("Authorization")))
 	if err != nil {

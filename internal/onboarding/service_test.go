@@ -24,8 +24,7 @@ func (credentialOutageRepository) GetManagedDeviceByAccessKey(context.Context, s
 	return model.ManagedDevice{}, errors.New("failed to connect: too many clients already")
 }
 
-// Only a missing or mismatched credential is an authentication failure; a
-// repository failure must let the caller answer "retry later".
+// 仅凭据缺失或不匹配才算认证失败；仓储故障必须让调用方返回“稍后重试”。
 func TestAuthenticateSeparatesOutageFromInvalidCredential(t *testing.T) {
 	if _, err := New(credentialOutageRepository{memory.NewRepository()}, nil).Authenticate(context.Background(), "dk_1", "secret"); !errors.Is(err, ErrUnavailable) || errors.Is(err, ErrAuth) {
 		t.Fatalf("outage must be ErrUnavailable, got %v", err)
@@ -35,9 +34,8 @@ func TestAuthenticateSeparatesOutageFromInvalidCredential(t *testing.T) {
 	}
 }
 
-// A full rate table admits new devices once earlier windows end, instead of
-// rejecting every device beyond the limit for a minute. The clock is frozen
-// so the fill cannot straddle a window boundary.
+// 限流表满时，旧时间窗口结束后应放行新设备，而不是持续拒绝超限设备整整一分钟。
+// 冻结时钟以确保填充过程不会跨越时间窗口边界。
 func TestRateTableReleasesEndedWindows(t *testing.T) {
 	s := New(memory.NewRepository(), nil)
 	now := time.Unix(1000, 0)
@@ -153,7 +151,7 @@ func statusOf(err error) int {
 	return 0
 }
 
-// protocolProduct saves a published release and a template bound to it.
+// protocolProduct 保存一个已发布协议版本及其绑定的设备模板。
 func protocolProduct(t *testing.T, repo *memory.Repository, product model.Product, release model.ProtocolRelease, bind bool) {
 	t.Helper()
 	ctx := context.Background()

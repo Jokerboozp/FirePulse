@@ -101,7 +101,7 @@ function realtime(api, options = {}) {
     .replace(/^import\s[^'"]*['"][^'"]+['"];?$/gm, '')
     .replace("import('mqtt')", 'Promise.resolve({ default: mqtt })')
     .replace(/export /g, '')
-  // Mirrors the server ETag: an unchanged snapshot answers "not modified".
+  // 模拟服务端 ETag：快照未变更时返回“未修改”。
   const polls = { full: 0 }
   const apiIfChanged = async (path, etag) => {
     const data = await api(path)
@@ -111,7 +111,7 @@ function realtime(api, options = {}) {
     return { changed: true, etag: tag, data }
   }
   const context = vm.createContext({
-    // Each test gets its own store, as a fresh page would.
+    // 每个测试用例使用独立 store，与新打开页面一致。
     pinia: createPinia(),
     useRealtimeStore,
     api,
@@ -244,7 +244,7 @@ test('管理员 HTTP 访问且 MQTT 不通时仍接收新告警，重试不丢�
   await settle()
   failed = false
   snapshot = { ...snapshot, alarms: [{ alarmId: 'offline-new', deviceId: 'allowed' }] }
-  // Includes the broker retry timer and the independent event timer.
+  // 包含 Broker 重试定时器以及独立的事件轮询定时器。
   for (const timer of r.timers.splice(0)) {
     await timer()
     await settle()
@@ -431,7 +431,7 @@ test('增量快照只含变化的告警，按游标请求并保留此前的快�
   assert.equal(paths[1], '/api/v1/events?since=p.1.x')
   assert.equal(r.messages.length, 1)
   assert.equal(JSON.parse(r.messages[0][1]).alarmId, 'b')
-  // An empty delta keeps the earlier rows, so an unchanged alarm is not re-announced.
+  // 空增量保留既有记录，因此未变更的告警不会重复播报。
   await r.timers.shift()()
   assert.equal(r.messages.length, 1)
 })

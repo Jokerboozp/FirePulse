@@ -13,7 +13,7 @@ func TestPaginationAndBatchBounds(t *testing.T) {
 	ctx := context.Background()
 	repo := NewRepository()
 
-	// #18 InspectionHistory handles non-positive limits, negative offsets, and huge offsets without panic.
+	// #18 InspectionHistory 处理非正 limit、负 offset 及超大 offset 且不发生 panic。
 	for i := 1; i <= 3; i++ {
 		ok, err := repo.CreateHealthInspectionJob(ctx, model.HealthInspectionJob{
 			ID:        fmt.Sprintf("job-%d", i),
@@ -38,7 +38,7 @@ func TestPaginationAndBatchBounds(t *testing.T) {
 		t.Fatalf("InspectionHistory(MaxInt,-3) = %+v, %v", gotHistory, err)
 	}
 
-	// #19 ListDeviceStatesForDevicesPage sorts deterministically (last_seen_at DESC, device_id ASC) and normalizes page size.
+	// #19 ListDeviceStatesForDevicesPage 保持确定性排序（last_seen_at DESC, device_id ASC）并规范化分页大小。
 	for i := 0; i < 25; i++ {
 		if err := repo.UpsertDeviceState(ctx, model.DeviceState{
 			TenantID:   "t1",
@@ -60,7 +60,7 @@ func TestPaginationAndBatchBounds(t *testing.T) {
 		t.Fatalf("scoped page = (%+v, %d, %v)", scopedPage, scopedTotal, err)
 	}
 
-	// #21 PendingObjectCleanups and #22 DrainOutbox guard limit <= 0 without panic or leaked locks.
+	// #21 PendingObjectCleanups 与 #22 DrainOutbox 保护 limit <= 0，避免 panic 或锁泄漏。
 	if err := repo.EnqueueObjectCleanup(ctx, "b", "k1"); err != nil {
 		t.Fatal(err)
 	}
@@ -80,7 +80,7 @@ func TestPaginationAndBatchBounds(t *testing.T) {
 		t.Fatalf("DrainOutbox(10) = (%d, %v), want 1 (and lock must not be leaked)", n, err)
 	}
 
-	// #29 Onboarding records (default 20, max 100) and protocol children (min 1, max 100).
+	// #29 接入记录（默认 20，最大 100）与协议子设备（最小 1，最大 100）分页边界。
 	for i := 0; i < 25; i++ {
 		if _, err := repo.SaveOnboardingRecord(ctx, model.OnboardingRecord{
 			TenantID: "t1", ID: fmt.Sprintf("rec-%02d", i), OwnerID: "u1", Kind: "batch", Status: "QUEUED", Body: []byte(`{}`),
@@ -111,7 +111,7 @@ func TestSaveOnboardingValidationAndClone(t *testing.T) {
 	ctx := context.Background()
 	repo := NewRepository()
 
-	// #32 New product without release must return error without panic or partial write.
+	// #32 新建产品缺少协议版本时必须返回错误，且不发生 panic 或部分写入。
 	err := repo.SaveOnboarding(ctx, model.OnboardingBundle{
 		Product: &model.Product{TenantID: "t1", ID: "p-no-rel", Status: "ENABLED", ProtocolPackageID: "pkg-1"},
 		Device:  model.ManagedDevice{TenantID: "t1", ID: "d-no-rel", ProductID: "p-no-rel", AccessKey: "ak-1"},
@@ -123,7 +123,7 @@ func TestSaveOnboardingValidationAndClone(t *testing.T) {
 		t.Fatalf("failed SaveOnboarding mutated product store: %v", err)
 	}
 
-	// #32 Disabled new product must be rejected before mutating state.
+	// #32 处于禁用状态的新建产品必须在修改任何状态前被拒绝。
 	rel := &model.ProtocolRelease{TenantID: "t1", ProtocolID: "proto-1", Version: "1.0.0", Status: "PUBLISHED"}
 	err = repo.SaveOnboarding(ctx, model.OnboardingBundle{
 		Product: &model.Product{TenantID: "t1", ID: "p-disabled", Status: "DISABLED", ProtocolPackageID: "pkg-1"},
@@ -137,7 +137,7 @@ func TestSaveOnboardingValidationAndClone(t *testing.T) {
 		t.Fatalf("disabled product should not be persisted: %v", err)
 	}
 
-	// #30 SaveOnboarding preserves SecretHash and isolates Tags via cloneManaged.
+	// #30 SaveOnboarding 保留 SecretHash，并通过 cloneManaged 隔离 Tags。
 	tags := map[string]string{"zone": "A"}
 	err = repo.SaveOnboarding(ctx, model.OnboardingBundle{
 		Product: &model.Product{TenantID: "t1", ID: "p-ok", Status: "ENABLED", ProtocolPackageID: "pkg-ok"},
@@ -166,12 +166,12 @@ func TestChangeDeviceCredentialSelfAndConflict(t *testing.T) {
 	if err := repo.SaveManagedDevice(ctx, model.ManagedDevice{TenantID: "t1", ID: "d2", AccessKey: "ak-2", SecretHash: "old"}); err != nil {
 		t.Fatal(err)
 	}
-	// #20 Updating credential with the same device's own AccessKey succeeds (matches PG).
+	// #20 使用同一设备自身的 AccessKey 更新凭据应成功（与 PG 行为一致）。
 	updated, _, err := repo.ChangeDeviceCredential(ctx, "t1", "d1", "ak-1", "new-hash", 100)
 	if err != nil || updated.SecretHash != "new-hash" || updated.AccessKey != "ak-1" {
 		t.Fatalf("same-device AccessKey update failed: %+v %v", updated, err)
 	}
-	// Conflicting with another device's AccessKey must fail.
+	// 与其他设备的 AccessKey 冲突时必须失败。
 	if _, _, err := repo.ChangeDeviceCredential(ctx, "t1", "d1", "ak-2", "new-hash-2", 200); err == nil {
 		t.Fatal("expected duplicate access key error against other device")
 	}

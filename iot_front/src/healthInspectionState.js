@@ -21,7 +21,7 @@ export function clearHealthInspection(storage, session) {
     try {
       storage.removeItem(key)
     } catch {
-      /* ignore storage cleanup failures */
+      /* 忽略存储清理失败 */
     }
   }
   return keys.length
@@ -48,7 +48,7 @@ export function loadHealthInspection(storage, session) {
     try {
       storage.removeItem(key)
     } catch {
-      /* ignore storage cleanup failures */
+      /* 忽略存储清理失败 */
     }
     return null
   }

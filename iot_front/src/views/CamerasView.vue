@@ -42,11 +42,11 @@ const filterBuildingId = ref('')
 const filterAccessType = ref('')
 const keyword = ref('')
 
-// Live wall state (1 | 4 | 9)
+// 视频监控墙分屏状态（1 | 4 | 9）
 const gridLayout = ref(4)
 const wallSlots = ref([])
 
-// Camera dialog
+// 摄像头新增/编辑弹窗
 const cameraDialogVisible = ref(false)
 const cameraSaving = ref(false)
 function cameraFields(cam) {
@@ -68,7 +68,7 @@ function cameraFields(cam) {
 }
 const cameraForm = reactive(cameraFields())
 
-// GB28181 device dialog
+// GB28181 国标设备弹窗
 const gbDialogVisible = ref(false)
 const gbSaving = ref(false)
 function gbFields(dev) {
@@ -86,14 +86,14 @@ function gbFields(dev) {
 }
 const gbForm = reactive(gbFields())
 
-// Bindings dialog
+// 报警联动绑定弹窗
 const bindingDialogVisible = ref(false)
 const bindingCamera = ref(null)
 const bindingLoading = ref(false)
 const bindingSaving = ref(false)
 const bindingRows = ref([])
 
-// Quick preview dialog
+// 单路快速预览弹窗
 const previewCamera = ref(null)
 const testingId = ref('')
 const syncingGbId = ref('')
@@ -647,7 +647,7 @@ onBeforeUnmount(() => {
       </ui-tab-pane>
     </ui-tabs>
 
-    <!-- Camera Add/Edit Dialog -->
+    <!-- 摄像头新增/编辑弹窗 -->
     <ui-dialog v-model="cameraDialogVisible" :title="cameraForm.id ? '编辑摄像头' : '新增摄像头'" width="540px">
       <div class="cam-form">
         <div class="cam-form-row">
@@ -719,7 +719,7 @@ onBeforeUnmount(() => {
       </template>
     </ui-dialog>
 
-    <!-- GB28181 Device Dialog -->
+    <!-- GB28181 国标设备弹窗 -->
     <ui-dialog v-model="gbDialogVisible" :title="gbForm.id ? '编辑国标设备' : '登记国标设备'" width="500px">
       <div class="cam-form">
         <div class="cam-form-row">
@@ -772,7 +772,7 @@ onBeforeUnmount(() => {
       </template>
     </ui-dialog>
 
-    <!-- Bindings Dialog -->
+    <!-- 报警联动绑定弹窗 -->
     <ui-dialog v-model="bindingDialogVisible" :title="`报警联动绑定 · ${bindingCamera?.name || ''}`" width="640px">
       <div v-loading="bindingLoading" class="binding-editor">
         <p class="binding-editor__hint">
@@ -802,7 +802,7 @@ onBeforeUnmount(() => {
       </template>
     </ui-dialog>
 
-    <!-- Single Camera Preview Dialog -->
+    <!-- 单路摄像头实时预览弹窗 -->
     <ui-dialog
       :model-value="Boolean(previewCamera)"
       :title="`实时预览 · ${previewCamera?.name || ''}`"

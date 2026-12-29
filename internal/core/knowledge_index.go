@@ -19,7 +19,7 @@ const (
 	maxKnowledgeDocBytes   = 32 << 20
 )
 
-// KnowledgeChunkingMetadata records which alignment policy produced the index.
+// KnowledgeChunkingMetadata 记录生成索引时采用的分块与偏移对齐策略。
 func KnowledgeChunkingMetadata() map[string]any {
 	return map[string]any{
 		"strategy": KnowledgeChunkStrategy, "size": KnowledgeChunkSize, "overlap": KnowledgeChunkOverlap,
@@ -27,22 +27,21 @@ func KnowledgeChunkingMetadata() map[string]any {
 	}
 }
 
-// KnowledgeContentError marks documents that cannot be indexed because of
-// their content (unsupported format, no text) rather than an index failure.
+// KnowledgeContentError 标记因文档自身内容问题（不支持的格式、无有效文本）而无法索引的错误，
+// 以区别于索引服务或存储故障。
 type KnowledgeContentError struct{ Err error }
 
 func (e KnowledgeContentError) Error() string { return e.Err.Error() }
 func (e KnowledgeContentError) Unwrap() error { return e.Err }
 
-// KnowledgeIndexResult describes what was stored for a document.
+// KnowledgeIndexResult 描述单个文档入库后的索引结果。
 type KnowledgeIndexResult struct {
 	Characters int
 	Chunks     int
 }
 
-// IndexKnowledgeDocument extracts text, splits it with the platform chunking
-// strategy and writes every chunk to the workflow-bound index. Upload and the
-// index rebuild share it so both produce identical chunks.
+// IndexKnowledgeDocument 提取文档文本、按平台分块策略切分并写入工作流绑定的知识索引。
+// 上传入库与全量索引重建共用此函数，保证两者产出的分块完全一致。
 func IndexKnowledgeDocument(ctx context.Context, kb ports.KnowledgeBase, doc model.KnowledgeDoc, data []byte) (KnowledgeIndexResult, error) {
 	text, err := ExtractKnowledgeText(doc.Filename, data)
 	if err != nil {
@@ -74,28 +73,25 @@ func IndexKnowledgeDocument(ctx context.Context, kb ports.KnowledgeBase, doc mod
 	return KnowledgeIndexResult{Characters: len([]rune(text)), Chunks: len(chunks)}, nil
 }
 
-// errRebuildElsewhere means another API replica holds the rebuild lock.
+// errRebuildElsewhere 表示另一 API 副本正持有知识库重建锁。
 var errRebuildElsewhere = errors.New("knowledge index rebuild is running on another replica")
 
-// KnowledgeIndexStatus is reported on the knowledge page while the index is
-// rebuilt for a new embedding model.
+// KnowledgeIndexStatus 在切换 Embedding 模型重建索引期间，向知识库页面回报重建进度。
 type KnowledgeIndexStatus struct {
-	State  string `json:"state"` // ready, rebuilding, failed
+	State  string `json:"state"` // ready（就绪）、rebuilding（重建中）、failed（失败）
 	Done   int    `json:"done"`
 	Failed int    `json:"failed"`
 	Total  int    `json:"total"`
 	Error  string `json:"error,omitempty"`
 }
 
-// KnowledgeDocuments is the repository part knowledge indexing uses: it saves
-// the index state of documents and removes documents with their resources.
+// KnowledgeDocuments 是知识库索引流程所需的仓储子接口，用于保存文档索引状态及删除文档资源。
 type KnowledgeDocuments interface {
 	SaveKnowledgeDoc(context.Context, model.KnowledgeDoc) error
 	DeleteResource(ctx context.Context, tenant, kind, id string) error
 }
 
-// KnowledgeReindexer re-embeds every stored document from its archived
-// original when the persistent index was built with another embedding model.
+// KnowledgeReindexer 在持久化索引由旧 Embedding 模型构建时，从归档原件重新向量化全部已存文档。
 type KnowledgeReindexer struct {
 	KB      ports.KnowledgeBase
 	Store   ports.KnowledgeReindexStore
@@ -147,11 +143,11 @@ func (k *KnowledgeReindexer) runOnce(ctx context.Context, index ports.Rebuildabl
 		return err
 	}
 	if !locked {
-		// Another replica is rebuilding; check again later.
+		// 另一副本正在执行重建，稍后再检查。
 		return errRebuildElsewhere
 	}
 	defer release()
-	// Re-check under the lock: another replica may have just finished.
+	// 持锁后再次检查：可能刚由另一副本完成重建。
 	if needed, err = index.NeedsRebuild(ctx); err != nil || !needed {
 		if err == nil {
 			k.setStatus(func(s *KnowledgeIndexStatus) { *s = KnowledgeIndexStatus{State: "ready"} })
@@ -195,9 +191,8 @@ func (k *KnowledgeReindexer) runOnce(ctx context.Context, index ports.Rebuildabl
 		doc.Metadata["embeddingModel"] = index.EmbeddingModel()
 		if indexErr != nil {
 			failed++
-			// A legacy INDEXED document can have no PostgreSQL chunks yet. Keep
-			// it required after a failed attempt so a later retry cannot silently
-			// activate an index which omits previously available knowledge.
+			// 旧版 INDEXED 文档可能尚未写入 PostgreSQL 分块；重建失败后保留必选标记，
+			// 防止后续重试静默激活一份遗漏原有知识的新索引。
 			doc.Metadata["rebuildRequired"] = true
 			doc.Status = "INDEX_FAILED"
 			doc.Metadata["indexError"] = indexErr.Error()

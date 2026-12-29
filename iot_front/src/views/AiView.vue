@@ -50,7 +50,7 @@ async function refreshRuleDraftStatuses() {
     reconcileRuleDraftMessages(messages.value, response?.items || [])
     conversation.persist()
   } catch {
-    /* keep the last known card state when rule status cannot be loaded */
+    /* 规则状态无法加载时保留最近一次已知的卡片状态 */
   }
 }
 
@@ -108,9 +108,8 @@ async function loadRuntime() {
   workflowError.value = ''
   try {
     const [providerResult, workflowResult] = await Promise.allSettled([apiAll('/api/v1/ai/providers'), apiAll('/api/v1/ai/workflows')])
-    // A delete/create/update can start a newer refresh while this request is
-    // still in flight. Never let the older response put a removed Agent back
-    // into the workbench dropdown.
+    // 请求在途期间，删除/新建/更新操作可能已触发更新一轮刷新；
+    // 绝不允许旧响应把已删除的智能体重新放回工作台下拉列表。
     if (requestSequence !== runtimeRequestSequence) return
     if (providerResult.status === 'fulfilled') {
       runtime.value = providerResult.value
@@ -231,7 +230,7 @@ function loadHistoryWidth() {
     const raw = Number(localStorage.getItem(HISTORY_WIDTH_KEY))
     if (Number.isFinite(raw) && raw >= MIN_HISTORY_WIDTH && raw <= MAX_HISTORY_WIDTH) return raw
   } catch {
-    /* ignore storage errors */
+    /* 忽略本地存储读写错误 */
   }
   return DEFAULT_HISTORY_WIDTH
 }
@@ -251,7 +250,7 @@ function saveHistoryWidth(value) {
   try {
     localStorage.setItem(HISTORY_WIDTH_KEY, String(value))
   } catch {
-    /* ignore storage errors */
+    /* 忽略本地存储读写错误 */
   }
 }
 

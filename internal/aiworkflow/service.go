@@ -1,7 +1,6 @@
-// Package aiworkflow runs the platform's business AI workflows (alarm
-// analysis, device inspection, operations reports, protocol assistant and rule
-// drafts) through Eino. It reads platform data through the core engine but
-// is kept out of the message pipeline, which does not depend on it.
+// Package aiworkflow 通过 Eino 运行平台的业务 AI 工作流（告警研判、设备智能巡检、
+// 运维报告、协议助手与规则草稿）。本包经由核心引擎读取平台数据，但不进入主消息处理流水线，
+// 消息流水线也不反向依赖本包。
 package aiworkflow
 
 import (
@@ -11,20 +10,18 @@ import (
 	"iot-platform/internal/plugin"
 )
 
-// Authorizer checks that the identity in ctx may still start a workflow and
-// returns the context the run acts in (current permissions and device scope).
+// Authorizer 校验 ctx 中的调用身份是否仍允许启动工作流，并返回本次运行所使用的
+// 上下文（含当前最新权限与设备范围）。
 type Authorizer func(ctx context.Context, tenantID, workflowID string) (context.Context, error)
 
-// Service runs business workflows over the engine's stores and runtime
-// configuration.
+// Service 基于核心引擎的存储与运行时配置执行业务 AI 工作流。
 type Service struct {
 	engine *core.Engine
-	// Authorizer, when set, re-checks the requester before data is read and
-	// again before it is sent to the model.
+	// Authorizer 非空时，在读取数据前及发送给模型前分别复核调用方权限。
 	Authorizer Authorizer
-	// Quota, when set, admits each run against the tenant's AI budget.
+	// Quota 非空时，按租户 AI 配额准入每次运行。
 	Quota func(context.Context, string) error
-	// Plugins provides active DiagnosisProvider and InspectionChecker plugins.
+	// Plugins 提供当前启用的 DiagnosisProvider 与 InspectionChecker 插件。
 	Plugins *plugin.Registry
 }
 
@@ -35,12 +32,12 @@ func (e *Service) admit(ctx context.Context, tenantID string) error {
 	return e.Quota(ctx, tenantID)
 }
 
-// New returns the workflows of engine.
+// New 基于 engine 创建业务工作流服务。
 func New(engine *core.Engine, authorizer Authorizer) *Service {
 	return &Service{engine: engine, Authorizer: authorizer}
 }
 
-// authorize applies the Authorizer when one is configured.
+// authorize 在配置了 Authorizer 时执行权限校验。
 func (e *Service) authorize(ctx context.Context, tenantID, workflowID string) (context.Context, error) {
 	if e.Authorizer == nil {
 		return ctx, nil

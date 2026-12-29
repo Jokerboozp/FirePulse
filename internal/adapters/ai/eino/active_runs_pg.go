@@ -2,71 +2,101 @@ package einoruntime
 
 import (
 	"context"
+	"database/sql/driver"
 	"encoding/json"
 	"errors"
 	"log/slog"
 	"strings"
 	"time"
 
-	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/jackc/pgx/v5/stdlib"
+	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 
 	"iot-platform/internal/ports"
 )
 
 const activeRunStopChannel = "ai_workflow_run_stop"
 
-// PostgresActiveRunStore coordinates active AI workflow runs across multiple
-// API replicas via the ai_workflow_active_run table and LISTEN/NOTIFY.
+type activeRunRow struct {
+	RunID        string    `gorm:"column:run_id;primaryKey"`
+	TenantID     string    `gorm:"column:tenant_id"`
+	Actor        string    `gorm:"column:actor"`
+	WorkflowID   string    `gorm:"column:workflow_id"`
+	WorkflowName string    `gorm:"column:workflow_name"`
+	Model        string    `gorm:"column:model"`
+	InstanceID   string    `gorm:"column:instance_id"`
+	Status       string    `gorm:"column:status"`
+	StartedAt    int64     `gorm:"column:started_at"`
+	UpdatedAt    time.Time `gorm:"column:updated_at"`
+}
+
+func (activeRunRow) TableName() string { return "ai_workflow_active_run" }
+
+// PostgresActiveRunStore 通过 ai_workflow_active_run 表与 LISTEN/NOTIFY
+// 在多个 API 副本间协调活跃的 AI 工作流运行。
 type PostgresActiveRunStore struct {
-	pool       *pgxpool.Pool
+	db         *gorm.DB
 	instanceID string
 	log        *slog.Logger
 }
 
-// NewPostgresActiveRunStore returns a store backed by pool.
-func NewPostgresActiveRunStore(pool *pgxpool.Pool, instanceID string, log *slog.Logger) *PostgresActiveRunStore {
+// NewPostgresActiveRunStore 创建基于 db 的活跃运行存储实例。
+func NewPostgresActiveRunStore(db *gorm.DB, instanceID string, log *slog.Logger) *PostgresActiveRunStore {
 	return &PostgresActiveRunStore{
-		pool:       pool,
+		db:         db,
 		instanceID: strings.TrimSpace(instanceID),
 		log:        log,
 	}
 }
 
 func (s *PostgresActiveRunStore) Register(ctx context.Context, run ports.AIWorkflowRun) error {
-	_, err := s.pool.Exec(ctx, `
-		INSERT INTO ai_workflow_active_run(run_id, tenant_id, actor, workflow_id, workflow_name, model, instance_id, status, started_at, updated_at)
-		VALUES($1, $2, $3, $4, $5, $6, $7, $8, $9, now())
-		ON CONFLICT(run_id) DO UPDATE SET status=EXCLUDED.status, updated_at=now()
-	`, run.RunID, run.TenantID, run.Actor, run.WorkflowID, run.WorkflowName, run.Model, s.instanceID, run.Status, run.StartedAt)
-	return err
+	row := activeRunRow{
+		RunID:        run.RunID,
+		TenantID:     run.TenantID,
+		Actor:        run.Actor,
+		WorkflowID:   run.WorkflowID,
+		WorkflowName: run.WorkflowName,
+		Model:        run.Model,
+		InstanceID:   s.instanceID,
+		Status:       run.Status,
+		StartedAt:    run.StartedAt,
+		UpdatedAt:    time.Now(),
+	}
+	return s.db.WithContext(ctx).Clauses(clause.OnConflict{
+		Columns:   []clause.Column{{Name: "run_id"}},
+		DoUpdates: clause.Assignments(map[string]any{"status": run.Status, "updated_at": gorm.Expr("now()")}),
+	}).Create(&row).Error
 }
 
 func (s *PostgresActiveRunStore) Unregister(ctx context.Context, runID string) error {
-	_, err := s.pool.Exec(ctx, `DELETE FROM ai_workflow_active_run WHERE run_id=$1`, runID)
-	return err
+	return s.db.WithContext(ctx).Where("run_id = ?", runID).Delete(&activeRunRow{}).Error
 }
 
 func (s *PostgresActiveRunStore) ListByTenant(ctx context.Context, tenantID string) ([]ports.AIWorkflowRun, error) {
-	// Exclude stale rows from dead instances that missed cleanup (> 30m old).
-	rows, err := s.pool.Query(ctx, `
-		SELECT run_id, tenant_id, actor, workflow_id, workflow_name, model, status, started_at
-		FROM ai_workflow_active_run
-		WHERE tenant_id=$1 AND updated_at > now() - interval '30 minutes'
-		ORDER BY started_at ASC
-	`, tenantID)
-	if err != nil {
+	// 排除超过 30 分钟未更新的陈旧记录（通常来自异常退出、未及清理的实例）。
+	var rows []activeRunRow
+	if err := s.db.WithContext(ctx).
+		Select("run_id", "tenant_id", "actor", "workflow_id", "workflow_name", "model", "status", "started_at").
+		Where("tenant_id = ? AND updated_at > now() - interval '30 minutes'", tenantID).
+		Order("started_at ASC").
+		Find(&rows).Error; err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-	out := []ports.AIWorkflowRun{}
-	for rows.Next() {
-		var r ports.AIWorkflowRun
-		if err := rows.Scan(&r.RunID, &r.TenantID, &r.Actor, &r.WorkflowID, &r.WorkflowName, &r.Model, &r.Status, &r.StartedAt); err != nil {
-			return nil, err
+	out := make([]ports.AIWorkflowRun, len(rows))
+	for i, r := range rows {
+		out[i] = ports.AIWorkflowRun{
+			RunID:        r.RunID,
+			TenantID:     r.TenantID,
+			Actor:        r.Actor,
+			WorkflowID:   r.WorkflowID,
+			WorkflowName: r.WorkflowName,
+			Model:        r.Model,
+			Status:       r.Status,
+			StartedAt:    r.StartedAt,
 		}
-		out = append(out, r)
 	}
-	return out, rows.Err()
+	return out, nil
 }
 
 type stopNotification struct {
@@ -75,24 +105,20 @@ type stopNotification struct {
 }
 
 func (s *PostgresActiveRunStore) RequestStop(ctx context.Context, tenantID, runID string) error {
-	tag, err := s.pool.Exec(ctx, `
-		UPDATE ai_workflow_active_run
-		SET status='stopping', updated_at=now()
-		WHERE run_id=$1 AND tenant_id=$2
-	`, runID, tenantID)
-	if err != nil {
-		return err
+	res := s.db.WithContext(ctx).Model(&activeRunRow{}).
+		Where("run_id = ? AND tenant_id = ?", runID, tenantID).
+		Updates(map[string]any{"status": "stopping", "updated_at": gorm.Expr("now()")})
+	if res.Error != nil {
+		return res.Error
 	}
-	if tag.RowsAffected() == 0 {
+	if res.RowsAffected == 0 {
 		return ports.ErrAIWorkflowRunNotFound
 	}
 	payload, _ := json.Marshal(stopNotification{TenantID: tenantID, RunID: runID})
-	_, err = s.pool.Exec(ctx, `SELECT pg_notify($1, $2)`, activeRunStopChannel, string(payload))
-	return err
+	return s.db.WithContext(ctx).Exec(`SELECT pg_notify($1, $2)`, activeRunStopChannel, string(payload)).Error
 }
 
-// ListenStops subscribes to PostgreSQL NOTIFY messages so any replica can
-// cancel a run executing on this process within milliseconds.
+// ListenStops 订阅 PostgreSQL NOTIFY 消息，使任意副本可在毫秒级中止本进程内的运行。
 func (s *PostgresActiveRunStore) ListenStops(ctx context.Context, onStop func(tenantID, runID string)) {
 	for {
 		if ctx.Err() != nil {
@@ -114,25 +140,58 @@ func (s *PostgresActiveRunStore) ListenStops(ctx context.Context, onStop func(te
 }
 
 func (s *PostgresActiveRunStore) listenOnce(ctx context.Context, onStop func(tenantID, runID string)) error {
-	conn, err := s.pool.Acquire(ctx)
+	sqlDB, err := s.db.DB()
 	if err != nil {
 		return err
 	}
-	defer conn.Release()
-	if _, err := conn.Exec(ctx, "LISTEN "+activeRunStopChannel); err != nil {
+	sqlConn, err := sqlDB.Conn(ctx)
+	if err != nil {
 		return err
 	}
-	for {
-		n, err := conn.Conn().WaitForNotification(ctx)
-		if err != nil {
-			if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-				return nil
-			}
-			return err
-		}
-		var msg stopNotification
-		if json.Unmarshal([]byte(n.Payload), &msg) == nil && msg.RunID != "" {
-			onStop(msg.TenantID, msg.RunID)
-		}
+	defer sqlConn.Close()
+	if _, err := sqlConn.ExecContext(ctx, "LISTEN "+activeRunStopChannel); err != nil {
+		return err
 	}
+	var listenErr error
+	rawErr := sqlConn.Raw(func(driverConn any) error {
+		pgxStdConn, ok := driverConn.(*stdlib.Conn)
+		if !ok {
+			return errors.New("unexpected database driver for LISTEN/NOTIFY")
+		}
+		pgConn := pgxStdConn.Conn()
+		for {
+			n, err := pgConn.WaitForNotification(ctx)
+			if err != nil {
+				if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+					return nil
+				}
+				listenErr = err
+				// 强制 database/sql 丢弃损坏的 LISTEN 连接，避免归还到连接池。
+				_ = pgConn.Close(context.Background())
+				return driver.ErrBadConn
+			}
+			var msg stopNotification
+			if json.Unmarshal([]byte(n.Payload), &msg) == nil && msg.RunID != "" {
+				onStop(msg.TenantID, msg.RunID)
+			}
+		}
+	})
+	if listenErr != nil {
+		return listenErr
+	}
+	if rawErr != nil {
+		return rawErr
+	}
+	unlistenCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	if _, err := sqlConn.ExecContext(unlistenCtx, "UNLISTEN "+activeRunStopChannel); err != nil {
+		// 若 UNLISTEN 失败则主动丢弃连接，避免仍带订阅状态的会话泄漏回共享连接池。
+		_ = sqlConn.Raw(func(driverConn any) error {
+			if pgxStdConn, ok := driverConn.(*stdlib.Conn); ok {
+				_ = pgxStdConn.Conn().Close(unlistenCtx)
+			}
+			return driver.ErrBadConn
+		})
+	}
+	return nil
 }

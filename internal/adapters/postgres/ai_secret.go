@@ -13,9 +13,8 @@ import (
 
 const encryptedSecretPrefix = "enc:v1:"
 
-// SetAISecretKey configures the platform key used to encrypt AI model API keys
-// stored in ai_model_config with AES-256-GCM (prefixed with "enc:v1:").
-// Existing plaintext values remain readable for seamless upgrades.
+// SetAISecretKey 配置用于加密 ai_model_config 中 AI 模型 API 密钥的平台密钥，
+// 采用 AES-256-GCM 加密（带 "enc:v1:" 前缀），同时兼容读取历史明文以支持平滑升级。
 func (r *Repository) SetAISecretKey(secret string) {
 	secret = strings.TrimSpace(secret)
 	if secret == "" {
@@ -26,7 +25,7 @@ func (r *Repository) SetAISecretKey(secret string) {
 	r.aiSecretKey = sum[:]
 }
 
-// EncryptAISecret encrypts an AI or embedding API key with the configured secret key.
+// EncryptAISecret 使用已配置的密钥加密 AI 或 Embedding API 密钥。
 func (r *Repository) EncryptAISecret(plain string) (string, error) {
 	if plain == "" || len(r.aiSecretKey) == 0 || strings.HasPrefix(plain, encryptedSecretPrefix) {
 		return plain, nil
@@ -47,10 +46,10 @@ func (r *Repository) EncryptAISecret(plain string) (string, error) {
 	return encryptedSecretPrefix + base64.StdEncoding.EncodeToString(ciphertext), nil
 }
 
-// DecryptAISecret decrypts a stored AI or embedding API key, keeping legacy plaintext readable.
+// DecryptAISecret 解密已存储的 AI 或 Embedding API 密钥，并兼容读取历史明文记录。
 func (r *Repository) DecryptAISecret(stored string) (string, error) {
 	if !strings.HasPrefix(stored, encryptedSecretPrefix) {
-		// Backward-compatible with legacy plaintext records.
+		// 向后兼容历史明文记录。
 		return stored, nil
 	}
 	if len(r.aiSecretKey) == 0 {

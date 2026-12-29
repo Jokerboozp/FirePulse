@@ -1,5 +1,5 @@
-// Presets change only the chosen feature. Existing custom grants stay untouched
-// until an administrator explicitly chooses a preset or edits an action.
+// 预设仅调整所选功能项；既有自定义授权保持不变，
+// 直到管理员显式选择预设或单独修改具体操作。
 const chatActions = new Set(['POST /api/v1/ai/chat', 'POST /api/v1/ai/chat/stream'])
 export const permissionSections = [
   { name: '日常监控', menus: ['dashboard', 'devices', 'alarms', 'cameras', 'ai', 'raw'] },

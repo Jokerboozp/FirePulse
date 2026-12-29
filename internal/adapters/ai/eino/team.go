@@ -27,8 +27,8 @@ var (
 	evidenceRefPattern    = regexp.MustCompile(`\bcall_\d+\b`)
 )
 
-// Only reference IDs from successful reads in this root run may cross the
-// delegation boundary. Never accept model-supplied history, scope or prompts.
+// 仅允许本次根运行中成功只读查询返回的证据编号跨越委派边界；
+// 严禁接受模型自行构造的历史、范围或提示词。
 type evidenceTool struct {
 	tool.InvokableTool
 	o *runObserver
@@ -88,8 +88,8 @@ func (t evidenceTool) InvokableRun(ctx context.Context, args string, _ ...tool.O
 	}
 	ctx, cancel := branchContext(ctx)
 	defer cancel()
-	// Run experts in non-streaming mode (no parent streaming tool options) so
-	// Generate returns a single complete message without stream copy/concat issues.
+	// 以非流式模式运行专家（不透传父级流式工具选项），
+	// 确保 Generate 返回单条完整消息，避免流复制/拼接问题。
 	out, err := t.InvokableTool.InvokableRun(ctx, data)
 	if err == nil && strings.TrimSpace(out) == "" {
 		return "", errEmptyExpertOutput
@@ -207,7 +207,7 @@ func dedupeEvidenceKeys(keys []string, evidence map[string]any) ([]string, error
 	return out, nil
 }
 
-// Fixed fan-out; no sibling can see the other's input or model state.
+// 固定并发扇出；同级专家之间互不可见对方的输入与模型状态。
 func (r *Runtime) review(ctx context.Context, req *ports.AIWorkflowRequest, cfg ports.AIPluginConfig, o *runObserver) {
 	if !req.OneShot || req.Review == nil || ctx.Err() != nil {
 		return

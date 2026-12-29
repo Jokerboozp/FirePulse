@@ -16,9 +16,8 @@ import (
 	"iot-platform/internal/ports"
 )
 
-// BuildEinoTools wraps the requested subset of the platform tools as
-// in-process Eino InvokableTools using utils.InferTool. Every tool enforces
-// strict scope checks and records audit logs through the shared aitools core.
+// BuildEinoTools 通过 utils.InferTool 将平台工具子集封装为进程内 Eino InvokableTool。
+// 所有工具均强制执行严格权限校验，并通过共享 aitools 内核记录审计日志。
 func BuildEinoTools(engine *core.Engine, allowedTools []string) ([]tool.BaseTool, error) {
 	if engine == nil {
 		return nil, fmt.Errorf("engine is required to build AI tools")

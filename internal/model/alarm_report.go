@@ -5,8 +5,7 @@ import (
 	"time"
 )
 
-// AlarmDispositionStats summarizes the verification of the alarms in a
-// report period.
+// AlarmDispositionStats 汇总报表周期内的告警核实情况。
 type AlarmDispositionStats struct {
 	Total                 int64              `json:"total"`
 	Verified              int64              `json:"verified"`
@@ -19,8 +18,7 @@ type AlarmDispositionStats struct {
 	TopFalseAlarmDevices  []AlarmDeviceCount `json:"topFalseAlarmDevices"`
 }
 
-// DurationStats holds how long a step took: the mean and the nearest-rank
-// 90th percentile in milliseconds.
+// DurationStats 记录某一环节的耗时统计：均值与最近秩第 90 百分位（单位：毫秒）。
 type DurationStats struct {
 	Count int64 `json:"count"`
 	AvgMs int64 `json:"avgMs"`
@@ -34,10 +32,10 @@ type AlarmDeviceCount struct {
 	Alarms      int64  `json:"alarms"`
 }
 
-// TopFalseAlarmDevices is how many devices a report lists by false alarms.
+// TopFalseAlarmDevices 定义报表中按误报数排行的设备展示上限。
 const TopFalseAlarmDevices = 10
 
-// FireAlarmTypes lists the alarm types that need verification before closing.
+// FireAlarmTypes 返回关闭前必须核实的告警类型列表。
 func FireAlarmTypes() []string {
 	out := make([]string, 0, len(fireAlarmTypes))
 	for t := range fireAlarmTypes {
@@ -47,9 +45,8 @@ func FireAlarmTypes() []string {
 	return out
 }
 
-// SummarizeAlarms computes the statistics in memory; alarms are expected
-// newest first, so a device is named after its latest alarm. Stores that can
-// aggregate in the database return the same result.
+// SummarizeAlarms 在内存中汇总告警核实统计；要求入参告警按最新在前排序，以便设备名称取自其最近一条告警。
+// 支持数据库聚合的存储实现会返回相同结果。
 func SummarizeAlarms(alarms []Alarm) AlarmDispositionStats {
 	out := AlarmDispositionStats{Total: int64(len(alarms)), ByResult: map[string]int64{}, TopFalseAlarmDevices: []AlarmDeviceCount{}}
 	acks, verifies := []int64{}, []int64{}
@@ -118,16 +115,14 @@ func summarizeDurations(values []int64) DurationStats {
 	for _, v := range values {
 		sum += v
 	}
-	index := (len(values)*9+9)/10 - 1 // nearest-rank 90th percentile
+	index := (len(values)*9+9)/10 - 1 // 最近秩第 90 百分位
 	return DurationStats{Count: int64(len(values)), AvgMs: sum / int64(len(values)), P90Ms: values[index]}
 }
 
-// ReportZone is the time zone of report days and months (China Standard
-// Time, a fixed offset so no time zone database is needed).
+// ReportZone 为报表按日、按月统计使用的时区（中国标准时间，固定偏移，不依赖系统时区数据库）。
 var ReportZone = time.FixedZone("CST", 8*3600)
 
-// AlarmBreakdown counts the alarms of a report period by level, type,
-// status and day, and lists the devices with most alarms.
+// AlarmBreakdown 按等级、类型、状态和日期统计报表周期内的告警分布，并列出告警最多的设备。
 type AlarmBreakdown struct {
 	ByLevel    map[string]int64   `json:"byLevel"`
 	ByType     map[string]int64   `json:"byType"`
@@ -141,11 +136,10 @@ type AlarmDayCount struct {
 	Count int64  `json:"count"`
 }
 
-// TopAlarmDevices is how many devices a report lists by alarm count.
+// TopAlarmDevices 定义报表中按告警数排行的设备展示上限。
 const TopAlarmDevices = 10
 
-// BreakdownAlarms computes the breakdown in memory; alarms are expected
-// newest first. Stores that aggregate in the database return the same.
+// BreakdownAlarms 在内存中计算告警分布统计；要求入参告警按最新在前排序。支持数据库聚合的存储实现返回一致结果。
 func BreakdownAlarms(alarms []Alarm) AlarmBreakdown {
 	out := AlarmBreakdown{ByLevel: map[string]int64{}, ByType: map[string]int64{}, ByStatus: map[string]int64{}, ByDay: []AlarmDayCount{}, TopDevices: []AlarmDeviceCount{}}
 	days := map[string]int64{}
@@ -182,7 +176,7 @@ func BreakdownAlarms(alarms []Alarm) AlarmBreakdown {
 	return out
 }
 
-// AlarmMonthlyReport is the content of the monthly PDF report.
+// AlarmMonthlyReport 为月度 PDF 报表的数据结构。
 type AlarmMonthlyReport struct {
 	TenantID    string                `json:"tenantId"`
 	Month       string                `json:"month"`
@@ -191,8 +185,7 @@ type AlarmMonthlyReport struct {
 	GeneratedAt int64                 `json:"generatedAt"`
 	Stats       AlarmDispositionStats `json:"stats"`
 	Breakdown   AlarmBreakdown        `json:"breakdown"`
-	// Highlights are the confirmed real fires and the fire alarms still
-	// unverified, newest first; Omitted counts those not listed.
+	// Highlights 为已确认的真实火警及尚未核实的火警，按最新在前排序；Omitted 为未列出的条数。
 	Highlights []Alarm `json:"highlights"`
 	Omitted    int     `json:"omitted"`
 }

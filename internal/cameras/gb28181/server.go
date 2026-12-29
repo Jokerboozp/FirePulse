@@ -16,7 +16,7 @@ import (
 	"github.com/emiago/sipgo/sip"
 )
 
-// Config configures the embedded GB/T 28181 SIP signaling server.
+// Config 配置内置 GB/T 28181 SIP 信令服务。
 type Config struct {
 	SIPID           string
 	SIPDomain       string
@@ -26,13 +26,13 @@ type Config struct {
 	RequireAuth     bool
 }
 
-// DeviceAuth resolves a registered GB/T 28181 device's expected password and enabled status.
+// DeviceAuth 表示已注册 GB/T 28181 设备的预期密码与启用状态。
 type DeviceAuth struct {
 	Allowed  bool
 	Password string
 }
 
-// Callbacks bridges SIP signaling events into the FirePulse cameras domain service.
+// Callbacks 将 SIP 信令事件桥接到 FirePulse 摄像头领域服务。
 type Callbacks struct {
 	LookupDevice func(ctx context.Context, gbDeviceID string) (DeviceAuth, error)
 	OnRegister   func(ctx context.Context, gbDeviceID, remoteIP string, remotePort int, online bool)
@@ -58,8 +58,7 @@ type nonceEntry struct {
 	expires time.Time
 }
 
-// Server implements the GB/T 28181 SIP signaling subset required for device
-// registration, heartbeat, catalog discovery, and on-demand live play.
+// Server 实现设备注册、心跳、目录发现与按需实时点播所需的 GB/T 28181 SIP 信令子集。
 type Server struct {
 	cfg       Config
 	callbacks Callbacks
@@ -74,7 +73,7 @@ type Server struct {
 
 	mu            sync.Mutex
 	nonces        map[string]nonceEntry
-	transports    map[string]string // gbDeviceID -> "UDP" | "TCP"
+	transports    map[string]string // gbDeviceID 对应的传输协议（"UDP" 或 "TCP"）
 	dialogs       map[string]*playDialog
 	recordWaiters map[string]recordWaiter
 }
@@ -146,7 +145,7 @@ func NewServer(cfg Config, cb Callbacks, log *slog.Logger) (*Server, error) {
 	return s, nil
 }
 
-// Start launches UDP and TCP SIP listeners until ctx is cancelled.
+// Start 启动 UDP 和 TCP SIP 监听，直到 ctx 取消。
 func (s *Server) Start(ctx context.Context) {
 	addr := fmt.Sprintf("0.0.0.0:%d", s.cfg.SIPPort)
 	go func() {
@@ -162,7 +161,7 @@ func (s *Server) Start(ctx context.Context) {
 	s.log.Info("gb28181 sip server listening", "addr", addr, "sipId", s.cfg.SIPID, "domain", s.cfg.SIPDomain)
 }
 
-// Close sends BYE to all active live-play dialogs and closes the SIP user agent.
+// Close 向所有活跃的实时点播会话发送 BYE 并关闭 SIP UserAgent。
 func (s *Server) Close() {
 	s.mu.Lock()
 	ids := make([]string, 0, len(s.dialogs))
@@ -470,26 +469,26 @@ func (s *Server) sendMANSCDP(ctx context.Context, gbDeviceID, targetUser, remote
 	return nil
 }
 
-// QueryCatalog sends a GB/T 28181 Catalog query MESSAGE to discover IPC/NVR channels.
+// QueryCatalog 发送 GB/T 28181 Catalog 查询 MESSAGE，用于发现 IPC/NVR 通道。
 func (s *Server) QueryCatalog(ctx context.Context, gbDeviceID, remoteIP string, remotePort int) error {
 	return s.sendMANSCDP(ctx, gbDeviceID, gbDeviceID, remoteIP, remotePort, buildCatalogQueryXML(gbDeviceID, s.snSeq.Add(1)), "国标目录查询")
 }
 
-// NextSSRC allocates the next 10-digit GB/T 28181 live-play SSRC and its uint32 value.
+// NextSSRC 分配下一个 10 位 GB/T 28181 实时点播 SSRC 及其 uint32 数值。
 func (s *Server) NextSSRC() (string, uint32) {
 	str := FormatSSRC(s.cfg.SIPDomain, s.ssrcSeq.Add(1))
 	n, _ := strconv.ParseUint(str, 10, 32)
 	return str, uint32(n)
 }
 
-// NextPlaybackSSRC allocates the next 10-digit GB/T 28181 playback SSRC (prefix 1).
+// NextPlaybackSSRC 分配下一个 10 位 GB/T 28181 录像回放 SSRC（前缀为 1）。
 func (s *Server) NextPlaybackSSRC() (string, uint32) {
 	str := FormatPlaybackSSRC(s.cfg.SIPDomain, s.ssrcSeq.Add(1))
 	n, _ := strconv.ParseUint(str, 10, 32)
 	return str, uint32(n)
 }
 
-// SendPTZ sends a GB/T 28181 DeviceControl PTZ SIP MESSAGE to a camera channel.
+// SendPTZ 向指定通道发送 GB/T 28181 DeviceControl PTZ SIP MESSAGE。
 func (s *Server) SendPTZ(ctx context.Context, gbDeviceID, channelID, remoteIP string, remotePort int, cmd string, speed int) error {
 	ptzHex, err := EncodePTZCommand(cmd, speed)
 	if err != nil {
@@ -498,7 +497,7 @@ func (s *Server) SendPTZ(ctx context.Context, gbDeviceID, channelID, remoteIP st
 	return s.sendMANSCDP(ctx, gbDeviceID, channelID, remoteIP, remotePort, buildPTZControlXML(channelID, ptzHex, s.snSeq.Add(1)), "国标云台控制")
 }
 
-// QueryRecordInfo queries historical recording segments from a GB/T 28181 NVR/IPC.
+// QueryRecordInfo 查询 GB/T 28181 NVR/IPC 上的历史录像片段。
 func (s *Server) QueryRecordInfo(ctx context.Context, gbDeviceID, channelID, remoteIP string, remotePort int, startTime, endTime string) ([]RecordItem, error) {
 	sn := s.snSeq.Add(1)
 	snKey := strconv.FormatUint(uint64(sn), 10)
@@ -547,7 +546,7 @@ func (s *Server) QueryRecordInfo(ctx context.Context, gbDeviceID, channelID, rem
 	}
 }
 
-// StartPlayback sends SIP INVITE + ACK with s=Playback to stream a historical time window to ZLM.
+// StartPlayback 发送带 s=Playback 的 SIP INVITE 与 ACK，将历史时间段录像推流至 ZLMediaKit。
 func (s *Server) StartPlayback(ctx context.Context, streamID, gbDeviceID, gbChannelID, remoteIP string, remotePort int, rtpIP string, rtpPort int, tcpPassive bool, ssrc string, startUnix, endUnix int64) (string, error) {
 	if ssrc == "" {
 		ssrc, _ = s.NextPlaybackSSRC()
@@ -556,7 +555,7 @@ func (s *Server) StartPlayback(ctx context.Context, streamID, gbDeviceID, gbChan
 	return s.startInvite(ctx, streamID, gbDeviceID, gbChannelID, remoteIP, remotePort, ssrc, sdp)
 }
 
-// StartPlay sends SIP INVITE + ACK to ask a GB/T 28181 camera/NVR to push PS-over-RTP to ZLM.
+// StartPlay 发送 SIP INVITE 与 ACK，请求 GB/T 28181 摄像头/NVR 向 ZLMediaKit 推送 PS-over-RTP 流。
 func (s *Server) StartPlay(ctx context.Context, streamID, gbDeviceID, gbChannelID, remoteIP string, remotePort int, rtpIP string, rtpPort int, tcpPassive bool, ssrc string) (string, error) {
 	if ssrc == "" {
 		ssrc, _ = s.NextSSRC()
@@ -651,7 +650,7 @@ func (s *Server) startInvite(ctx context.Context, streamID, gbDeviceID, gbChanne
 	return ssrc, nil
 }
 
-// StopPlay sends SIP BYE for an active stream dialog.
+// StopPlay 为指定活跃推流会话发送 SIP BYE。
 func (s *Server) StopPlay(ctx context.Context, streamID string) error {
 	s.mu.Lock()
 	dlg, ok := s.dialogs[streamID]

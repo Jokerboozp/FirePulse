@@ -16,8 +16,7 @@ import (
 	"iot-platform/internal/model"
 )
 
-// isStructuredWorkflow reports whether workflowID uses single-turn
-// JSON-constrained generation with one validation-feedback retry.
+// isStructuredWorkflow 判断 workflowID 是否采用单轮 JSON 约束生成加一次校验反馈重试。
 func isStructuredWorkflow(workflowID string) bool {
 	return workflowID == "rule-drafter"
 }
@@ -82,9 +81,8 @@ func runStructuredWorkflow(
 	return generateValidatedJSON(ctx, engine, tenantID, workflowID, msgs, 1, cm, observer)
 }
 
-// repairStructuredAnswer asks the model once in JSON mode to fix a structured
-// workflow output that failed platform validation (such as alarm-handler after
-// an ADK run) and returns the validation error if the repaired answer is still invalid.
+// repairStructuredAnswer 在结构化工作流输出未通过平台校验时（如 ADK 运行后的 alarm-handler），
+// 以 JSON 模式要求模型修正一次；若修正后仍不合规，则返回校验错误。
 func repairStructuredAnswer(
 	ctx context.Context,
 	engine *core.Engine,

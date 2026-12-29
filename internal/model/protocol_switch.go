@@ -6,25 +6,24 @@ import (
 	"sort"
 )
 
-// ErrBindingChanged reports that a template's protocol binding changed after it was read.
+// ErrBindingChanged 表示产品模板的协议绑定在读取后已被其他操作修改。
 var ErrBindingChanged error = Conflict("产品协议绑定已被其他操作修改，请刷新后重试")
 
-// ProtocolSwitch changes the protocol version that parses a template's data. The
-// binding is the single source of that version; the template's protocol
-// reference and its compatibility package are written with it atomically.
+// ProtocolSwitch 用于切换解析某产品模板数据的协议版本。
+// Binding 是该版本的唯一数据源，模板的协议引用及兼容协议包记录会随其原子写入。
 type ProtocolSwitch struct {
 	Create          bool
 	ExpectedProduct *Product
 	Product         Product
 	Package         ProtocolPackage
 	Binding         ProductProtocolBinding
-	// Expected is the binding read before the switch; nil means there was none.
+	// Expected 为切换前读取到的原绑定；nil 表示此前无绑定。
 	Expected *ProductProtocolBinding
-	// RequireUnused prevents a direct initial bind from racing with enrollment.
+	// RequireUnused 防止首次直接绑定与设备接入并发竞争。
 	RequireUnused bool
 }
 
-// SameTemplateSnapshot checks configuration, never transient listener health.
+// SameTemplateSnapshot 仅比对配置快照，忽略瞬时监听器运行健康状态。
 func SameTemplateSnapshot(current, expected Product, profiles, expectedProfiles []DeviceAccessProfile) bool {
 	current.PreparationStatus = ""
 	current.Reusable = false

@@ -53,8 +53,7 @@ func sortedScopes(c auth.Claims) string {
 	return strings.Join(scopes, ",")
 }
 
-// Every business feature runs its own AI workflow with only the tool
-// scopes that feature needs.
+// 每个业务功能运行各自专属的 AI 工作流，且仅授予该功能所需的工具作用域。
 func TestBusinessFeaturesRunTheirWorkflows(t *testing.T) {
 	ctx := localAIContext(context.Background())
 	e, repo, workflows := newBusinessEngine(t, func(req ports.AIWorkflowRequest) (string, error) {
@@ -105,8 +104,7 @@ func TestBusinessFeaturesRunTheirWorkflows(t *testing.T) {
 	if len(workflows.Requests()) != 3 {
 		t.Fatalf("expected three business runs, got %d", len(workflows.Requests()))
 	}
-	// Knowledge follows each Agent's binding: disabled for the report, bound to
-	// the inspector's own documents otherwise.
+	// 知识检索遵循各 Agent 绑定策略：运维报告已禁用，巡检则绑定至自身文档。
 	for _, req := range workflows.Requests() {
 		claims, _ := localAIClaims(req)
 		if req.WorkflowID == WorkflowHealthInspection && (claims.Knowledge == nil || claims.Knowledge.WorkflowID != WorkflowHealthInspection) {
@@ -118,8 +116,7 @@ func TestBusinessFeaturesRunTheirWorkflows(t *testing.T) {
 	}
 }
 
-// The caller's permissions cap the run: a caller without a tool scope cannot
-// hand it to the workflow.
+// 调用方权限构成运行上限：调用方不具备的工具作用域绝不能授予工作流。
 func TestBusinessRunNeverExceedsCallerScopes(t *testing.T) {
 	e, _, workflows := newBusinessEngine(t, func(ports.AIWorkflowRequest) (string, error) { return "结论", nil })
 	ctx := ports.WithAIRunIdentity(context.Background(), ports.AIRunIdentity{TenantID: "t1", Username: "reader", ManagedUser: true, SessionVersion: 7, Scopes: []string{auth.ScopeQueryAlarmList}})
@@ -249,8 +246,7 @@ func TestBusinessFirstRuntimeRequestContainsScopedKnowledgeEvidence(t *testing.T
 	}
 }
 
-// "auto" (按需检索) leaves retrieval to the knowledge tool: no prefetch, but
-// the tool scope and an instruction to use it when needed.
+// "auto"（按需检索）将检索交由知识库工具执行：不做预检，但授予工具作用域并提示按需调用。
 func TestAutoRetrievalLeavesSearchToTheKnowledgeTool(t *testing.T) {
 	ctx := localAIContext(context.Background())
 	engine, repo, _ := newBusinessEngine(t, nil)
@@ -425,8 +421,8 @@ func TestAlarmContextWaterFillBudgetAllocation(t *testing.T) {
 	if jsonSize(blocks) > alarmContextBudgets["domainEvidence"] {
 		t.Fatalf("fitted domainEvidence exceeds budget: %d > %d", jsonSize(blocks), alarmContextBudgets["domainEvidence"])
 	}
-	// Under naive even-split (4096/3 = 1365), large block would be capped at <= 1365 bytes.
-	// Water-filling must give it significantly more budget (> 2500 bytes).
+	// 若按简单均分（4096/3 = 1365），大块会被压到 <= 1365 字节；
+	// 注水法分配应把小块剩余预算流向大块（> 2500 字节）。
 	if sz := jsonSize(blocks[2]); sz < 2500 {
 		t.Fatalf("water-filling did not flow unused budget to large block: size=%d", sz)
 	}
@@ -434,7 +430,7 @@ func TestAlarmContextWaterFillBudgetAllocation(t *testing.T) {
 
 const analysisAnswer = `{"summary":"研判完成","possibleReasons":["现场存在烟雾"],"suggestions":["核实现场"],"riskLevel":"HIGH","confidence":0.8}`
 
-// lastPrompt returns the prompt of the latest alarm analysis run.
+// lastPrompt 返回最近一次告警研判运行的提示词。
 func lastPrompt(w *localWorkflows) string { return w.Last().Question }
 
 func newAlarmKnowledgeEngine(t *testing.T) (*testEngine, *memory.Repository, *local.Realtime, *localWorkflows) {
@@ -575,7 +571,7 @@ func (r *countingHistoryRepo) PropertyHistory(_ context.Context, _, _, property 
 func TestAlarmPropertyHistoryQueriesOncePerPropertyAndCondenses(t *testing.T) {
 	end := int64(100 * alarmHistoryDayMs)
 	temperature := []map[string]any{}
-	for i := 0; i < 120; i++ { // one point per minute for two hours, newest first like the stores
+	for i := 0; i < 120; i++ { // 连续两小时每分钟一个点，与仓储一致按时间倒序排列
 		temperature = append(temperature, map[string]any{"timestamp": end - int64(i)*60*1000, "value": float64(20 + i%10)})
 	}
 	smoke := []map[string]any{{"timestamp": end, "value": true}, {"timestamp": end - 1000, "value": false}, {"timestamp": end - 2000, "value": true}}
@@ -702,8 +698,7 @@ func TestRenderHealthInspectionPDFStandardLayout(t *testing.T) {
 	}
 }
 
-// A tenant with more devices than the PDF lists gets the most severe rows and
-// a note of how many were left out, not thousands of pages.
+// 当租户设备数超过 PDF 展示上限时，仅渲染最严重的设备并注明省略条数，避免生成数千页。
 func TestRenderHealthInspectionPDFBoundsDeviceRows(t *testing.T) {
 	items := make([]model.DeviceHealthItem, core.InspectionPDFMaxDevices+500)
 	for i := range items {
@@ -771,8 +766,7 @@ func TestKnowledgeEvidenceFitsCharacterAndEscapedJSONBudgets(t *testing.T) {
 	}
 }
 
-// Business runs have no conversation history and their own time limit; the
-// MCP credential must outlive waiting for a runtime slot plus the run.
+// 业务运行为无对话历史的单次执行并拥有独立超时预算，MCP 凭据有效期须覆盖排队等待加运行耗时。
 func TestBusinessRunsAreOneShotWithTheirOwnTimeout(t *testing.T) {
 	e, _, workflows := newBusinessEngine(t, nil)
 	e.BusinessRunTimeout = 7 * time.Minute
@@ -792,10 +786,8 @@ func TestBusinessRunsAreOneShotWithTheirOwnTimeout(t *testing.T) {
 	}
 }
 
-// Business features retrieve with a short question about their topic. Their
-// prompt carries data (device snapshots, statistics) that must not be sent to
-// the vector service: it can exceed the model's input limit and dilutes the
-// match. Keyword-only evidence is marked in the prompt.
+// 业务功能仅用简短主题检索词查询知识库；含设备快照或统计数据的提示词正文不得发往向量服务，
+// 以免超长或稀释检索相关性。降级为仅关键词匹配的证据须在提示词中标注。
 func TestBusinessFeaturesRetrieveWithShortQuestions(t *testing.T) {
 	ctx := localAIContext(context.Background())
 	e, repo, workflows := newBusinessEngine(t, func(ports.AIWorkflowRequest) (string, error) { return "结论", nil })
@@ -824,8 +816,7 @@ func TestBusinessFeaturesRetrieveWithShortQuestions(t *testing.T) {
 	}
 }
 
-// Every business run leaves a record with its prompt version, sizes, usage
-// and outcome, and updates the labeled AI metrics.
+// 每次业务运行都会落库记录（含提示词版本、字节数、Token 用量与结果状态）并更新带标签的 AI 指标。
 func TestBusinessRunsAreRecorded(t *testing.T) {
 	failing := false
 	engine, _, workflows := newBusinessEngine(t, func(ports.AIWorkflowRequest) (string, error) {
@@ -880,8 +871,7 @@ func TestBusinessRunsAreRecorded(t *testing.T) {
 	}
 }
 
-// Products with a thing model are analysed by their numeric properties, the
-// rule's fields first, with unit, range and thresholds attached.
+// 带物模型定义的产品按数值属性进行分析，触发规则涉及的字段优先，并附带单位、量程与告警阈值。
 func TestAlarmPropertyHistoryUsesThingModel(t *testing.T) {
 	end := int64(100 * alarmHistoryDayMs)
 	point := func(v any) []map[string]any { return []map[string]any{{"timestamp": end, "value": v}} }
@@ -906,16 +896,15 @@ func TestAlarmPropertyHistoryUsesThingModel(t *testing.T) {
 	}
 }
 
-// A run the requester cancelled is recorded as stopped, not failed.
+// 调用方取消的运行应记为 STOPPED，而非 FAILED。
 func TestAIRunStatusTreatsCancellationAsStopped(t *testing.T) {
 	if got := AIRunStatus(context.Canceled); got != model.AIRunStopped {
 		t.Fatalf("cancelled run recorded as %q", got)
 	}
 }
 
-// Chat follows the business run steps: the credential outlives the runtime
-// limit, the run is recorded with the chat prompt version, and the runtime
-// conversation is bound to the tenant and user.
+// 对话遵循与业务运行一致的治理步骤：凭据有效期大于单轮超时，运行记录带对话提示词版本，
+// 且运行时会话与租户和用户绑定。
 func TestRunChatCredentialAndRecord(t *testing.T) {
 	engine, _, workflows := newBusinessEngine(t, func(ports.AIWorkflowRequest) (string, error) { return "回答", nil })
 	store := memory.NewRepository()
@@ -1086,7 +1075,7 @@ func TestManualVsAutoAlarmReviewAndPromptVersionSync(t *testing.T) {
 		t.Fatalf("run prompt versions out of sync: %+v err=%v", runs, err)
 	}
 
-	// Inspection review requires >=2 items and >=2 distinct finding groups.
+	// 巡检多专家复核要求至少 2 台异常设备且包含至少 2 类不同隐患。
 	if r := inspectionReview(map[string]any{"devicesNeedingAttention": []model.DeviceHealthItem{{DeviceID: "d1", Findings: []string{"offline"}}}}); r != nil {
 		t.Fatalf("single item should not trigger inspection review: %+v", r)
 	}

@@ -18,9 +18,8 @@ func New(engine *core.Engine) http.Handler {
 	return newServer(engine, false, "/mcp")
 }
 
-// NewWorkflow exposes a scoped MCP surface backed by the shared aitools
-// package. Authentication, audience and token-use checks live at the HTTP
-// boundary; each tool enforces its exact scope and device scope.
+// NewWorkflow 基于共享的 aitools 包暴露受作用域约束的 MCP 接口。
+// 认证、受众（audience）和令牌用途校验在 HTTP 边界完成；每个工具内部强制校验精确权限与设备范围。
 func NewWorkflow(engine *core.Engine) http.Handler {
 	return newServer(engine, true, "/mcp/workflow")
 }

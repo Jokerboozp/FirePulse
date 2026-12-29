@@ -10,11 +10,13 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgxpool"
+	gormpostgres "gorm.io/driver/postgres"
+	"gorm.io/gorm"
+	"gorm.io/gorm/logger"
 
 	"iot-platform/internal/adapters/memory"
 	"iot-platform/internal/adapters/postgres"
@@ -24,16 +26,16 @@ import (
 	"iot-platform/internal/ports"
 )
 
-// testAPI is a Server behind an httptest server that closes with the test.
+// testAPI 封装挂在 httptest 服务后面的 Server，随测试结束自动关闭。
 type testAPI struct {
 	*Server
 	repo   ports.Repository
 	server *httptest.Server
 }
 
-// newTestAPI serves repo with the defaults most tests share: built-in admin
-// root / root-password-test for tenant_a, a fixed signing key and development
-// mode. configure adjusts the configuration before the server is built.
+// newTestAPI 使用大多数测试共享的默认配置启动 repo 对应的服务：
+// 为 tenant_a 配置内置管理员 root / root-password-test、固定签名密钥及开发模式；
+// 可通过 configure 在构建服务前调整配置。
 func newTestAPI(t *testing.T, repo ports.Repository, configure func(*config.Config)) *testAPI {
 	t.Helper()
 	cfg := config.Load()
@@ -50,13 +52,13 @@ func newTestAPI(t *testing.T, repo ports.Repository, configure func(*config.Conf
 	return &testAPI{Server: api, repo: repo, server: server}
 }
 
-// request sends a JSON request and checks the status; see requestJSON.
+// request 发送 JSON 请求并断言响应状态码，详见 requestJSON。
 func (a *testAPI) request(t *testing.T, method, path, token string, body any, status int) map[string]any {
 	t.Helper()
 	return requestJSON(t, a.server.Client(), method, a.server.URL+path, token, body, status)
 }
 
-// adminToken is a session token of the built-in administrator for tenant.
+// adminToken 返回指定租户内置管理员的会话令牌。
 func (a *testAPI) adminToken(t *testing.T, tenant string) string {
 	t.Helper()
 	token, err := a.auth.IssueWithVersion(a.cfg.AdminUser, tenant, "admin", a.adminSessionVersion(), time.Hour)
@@ -66,14 +68,14 @@ func (a *testAPI) adminToken(t *testing.T, tenant string) string {
 	return token
 }
 
-// login signs in through the API and returns the access token.
+// login 通过登录 API 获取访问令牌。
 func (a *testAPI) login(t *testing.T, username, password, tenant string) string {
 	t.Helper()
 	return a.request(t, "POST", "/api/v1/auth/login", "", map[string]any{"username": username, "password": password, "tenantId": tenant}, 200)["accessToken"].(string)
 }
 
-// postgresTestRepo is a migrated PostgreSQL repository in its own schema,
-// dropped with the test; the test is skipped without IOT_TEST_POSTGRES_DSN.
+// postgresTestRepo 在独立 schema 中初始化已迁移的 PostgreSQL 仓储，随测试结束自动清理；
+// 未设置 IOT_TEST_POSTGRES_DSN 时跳过测试。
 func postgresTestRepo(t *testing.T) ports.Repository {
 	t.Helper()
 	dsn := os.Getenv("IOT_TEST_POSTGRES_DSN")
@@ -81,14 +83,18 @@ func postgresTestRepo(t *testing.T) ports.Repository {
 		t.Skip("IOT_TEST_POSTGRES_DSN not configured")
 	}
 	ctx := context.Background()
-	admin, err := pgxpool.New(ctx, dsn)
+	admin, err := gorm.Open(gormpostgres.Open(dsn), &gorm.Config{Logger: logger.Discard})
+	if err != nil {
+		t.Fatal(err)
+	}
+	adminSQL, err := admin.DB()
 	if err != nil {
 		t.Fatal(err)
 	}
 	schema := fmt.Sprintf("httpapi_test_%d", time.Now().UnixNano())
-	ident := pgx.Identifier{schema}.Sanitize()
-	if _, err = admin.Exec(ctx, "CREATE SCHEMA "+ident); err != nil {
-		admin.Close()
+	ident := `"` + strings.ReplaceAll(schema, `"`, `""`) + `"`
+	if err = admin.WithContext(ctx).Exec("CREATE SCHEMA " + ident).Error; err != nil {
+		_ = adminSQL.Close()
 		t.Fatal(err)
 	}
 	u, err := url.Parse(dsn)
@@ -104,21 +110,19 @@ func postgresTestRepo(t *testing.T) ports.Repository {
 	}
 	t.Cleanup(func() {
 		repo.Close()
-		_, _ = admin.Exec(context.Background(), "DROP SCHEMA "+ident+" CASCADE")
-		admin.Close()
+		_ = admin.WithContext(context.Background()).Exec("DROP SCHEMA " + ident + " CASCADE").Error
+		_ = adminSQL.Close()
 	})
 	return repo
 }
 
-// forEachStore runs check against the memory repository and, when
-// IOT_TEST_POSTGRES_DSN is set, against PostgreSQL.
+// forEachStore 针对内存仓储执行 check，并在设置了 IOT_TEST_POSTGRES_DSN 时同时针对 PostgreSQL 执行。
 func forEachStore(t *testing.T, check func(t *testing.T, repo ports.Repository)) {
 	t.Run("memory", func(t *testing.T) { check(t, memory.NewRepository()) })
 	t.Run("postgres", func(t *testing.T) { check(t, postgresTestRepo(t)) })
 }
 
-// mcpTokens is the workflow MCP credential issuer the process installs in
-// the engine; chat runs sign with it and the API verifies with the same key.
+// mcpTokens 为进程注入引擎的工作流 MCP 凭据签发器；对话运行用其签发令牌，API 用同一密钥验签。
 func mcpTokens(cfg config.Config) *auth.Manager {
 	return auth.New(auth.MCPSecret(cfg.JWTSecret, cfg.MCPJWTSecret))
 }

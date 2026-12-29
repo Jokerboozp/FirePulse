@@ -5,15 +5,16 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/gin-gonic/gin"
+
 	"iot-platform/internal/mcpserver"
 	"iot-platform/internal/version"
 )
 
-// routeModule registers the routes of one area of the API.
+// routeModule 负责注册某一业务域的 API 路由。
 type routeModule func(*Server)
 
-// routeModules are registered in this order; paths, roles and middleware are
-// defined by each module.
+// routeModules 按此顺序注册；路径、角色与中间件由各模块自行定义。
 var routeModules = []routeModule{
 	(*Server).accessRoutes,
 	(*Server).openAPIRoutes,
@@ -35,7 +36,7 @@ var routeModules = []routeModule{
 	(*Server).aiRoutes,
 }
 
-// routes registers every route module and the fallback handlers.
+// routes 注册所有路由模块及兜底 handler。
 func (s *Server) routes() {
 	for _, register := range routeModules {
 		register(s)
@@ -62,17 +63,17 @@ func (s *Server) routes() {
 		s.mcpRoutes()
 	}
 	s.buildRouteMeta()
-	s.router.NoRoute(func(c *routerContext) { ginProblem(c, http.StatusNotFound, "route not found") })
-	s.router.NoMethod(func(c *routerContext) { ginProblem(c, http.StatusMethodNotAllowed, "method not allowed") })
+	s.router.NoRoute(func(c *gin.Context) { ginProblem(c, http.StatusNotFound, "route not found") })
+	s.router.NoMethod(func(c *gin.Context) { ginProblem(c, http.StatusMethodNotAllowed, "method not allowed") })
 }
 
-// connectorRoutes registers connector types and status.
+// connectorRoutes 注册连接器类型与状态路由。
 func (s *Server) connectorRoutes() {
 	s.router.GET("/api/v1/connectors/types", s.authorize("viewer"), s.endpoint(s.connectorTypes))
 	s.router.GET("/api/v1/connectors", s.authorize("viewer"), s.endpoint(s.connectorStatus))
 }
 
-// deviceRegistryRoutes registers registered devices, children, credentials and test devices.
+// deviceRegistryRoutes 注册已登记设备、子设备、凭据及测试设备路由。
 func (s *Server) deviceRegistryRoutes() {
 	s.router.GET("/api/v1/device-registry/:id/connection", s.authorize("viewer"), s.endpoint(s.deviceConnection, "id"))
 	s.router.GET("/api/v1/device-registry/:id/verification", s.authorize("viewer"), s.endpoint(s.verifyRegisteredDevice, "id"))
@@ -92,13 +93,13 @@ func (s *Server) deviceRegistryRoutes() {
 	s.router.POST("/api/v1/device-registry/:id/debug", s.authorize("operator"), s.endpoint(s.debugDeviceIngest, "id"))
 }
 
-// onboardingRoutes registers device onboarding preflight and enrollment.
+// onboardingRoutes 注册设备接入预检与登记路由。
 func (s *Server) onboardingRoutes() {
 	s.router.GET("/api/v1/onboarding/preflight", s.authorize("operator"), s.endpoint(s.onboardingPreflight))
 	s.router.POST("/api/v1/onboarding", s.authorize("operator"), s.endpoint(s.onboardingEnroll))
 }
 
-// deviceIngestRoutes registers device data received over HTTP.
+// deviceIngestRoutes 注册通过 HTTP 接收设备上报数据的路由。
 func (s *Server) deviceIngestRoutes() {
 	s.router.POST("/api/v1/device-ingest/standard/:tenantId/:productId/:deviceId/:kind", s.endpoint(s.standardDeviceIngest, "tenantId", "productId", "deviceId", "kind"))
 	s.router.POST("/api/v1/device-ingest/:deviceId", s.endpoint(s.deviceIngest, "deviceId"))
@@ -120,7 +121,7 @@ func (s *Server) probeRoutes() {
 	}))
 }
 
-// platformRoutes registers login, password change, health, metrics and MQTT credentials.
+// platformRoutes 注册登录、改密、健康检查、指标和 MQTT 凭据路由。
 func (s *Server) platformRoutes() {
 	s.router.POST("/api/v1/auth/login", s.endpoint(s.login))
 	s.router.POST("/api/v1/auth/password", s.endpoint(s.changeOwnPassword))
@@ -130,7 +131,7 @@ func (s *Server) platformRoutes() {
 	s.router.GET("/api/v1/capabilities", s.authorize("viewer"), s.endpoint(s.capabilities))
 }
 
-// productRoutes registers device templates.
+// productRoutes 注册设备模板路由。
 func (s *Server) productRoutes() {
 	s.router.GET("/api/v1/products", s.authorize("viewer"), s.endpoint(s.products))
 	s.router.GET("/api/v1/products/protocol-binding-check", s.authorize("viewer"), s.endpoint(s.productBindingCheck))
@@ -139,7 +140,7 @@ func (s *Server) productRoutes() {
 	s.router.PUT("/api/v1/products/:id", s.authorize("operator"), s.endpoint(s.saveProduct, "id"))
 }
 
-// protocolRoutes registers precompiled packages, version bindings and device connections.
+// protocolRoutes 注册预编译协议包、版本绑定与设备接入配置路由。
 func (s *Server) protocolRoutes() {
 	s.router.GET("/api/v2/protocols", s.authorize("viewer"), s.endpoint(s.protocolDefinitionsV2))
 	s.router.POST("/api/v2/protocols/:id/releases/:version/preview", s.authorize("operator"), s.endpoint(s.previewGeneratedRelease, "id", "version"))
@@ -160,7 +161,7 @@ func (s *Server) protocolRoutes() {
 	s.router.POST("/api/v2/device-access-profiles/:id/devices/:deviceId/commands", s.authorize("operator"), s.endpoint(s.protocolDeviceCommand, "id", "deviceId"))
 }
 
-// rawMessageRoutes registers raw message archive, download and replay.
+// rawMessageRoutes 注册原始报文归档、下载与回放路由。
 func (s *Server) rawMessageRoutes() {
 	s.router.POST("/api/v1/raw-messages", s.authorize("operator"), s.endpoint(s.ingestRaw))
 	s.router.GET("/api/v1/raw-messages", s.authorize("viewer"), s.endpoint(s.listRaw))
@@ -173,7 +174,7 @@ func (s *Server) rawMessageRoutes() {
 	s.router.POST("/api/v1/replays/:id/cancel", s.authorize("operator"), s.endpoint(s.cancelReplay, "id"))
 }
 
-// dashboardRoutes registers dashboard, device lists, latest data and history.
+// dashboardRoutes 注册总览、设备列表、最新数据与历史数据路由。
 func (s *Server) dashboardRoutes() {
 	s.router.GET("/api/v1/dashboard", s.authorize("viewer"), s.endpoint(s.dashboard))
 	s.router.GET("/api/v1/devices", s.authorize("viewer"), s.endpoint(s.devices))
@@ -182,7 +183,7 @@ func (s *Server) dashboardRoutes() {
 	s.router.POST("/api/v1/device-states", s.authorize("operator"), s.endpoint(s.stateEvent))
 }
 
-// ruleRoutes registers alarm rules.
+// ruleRoutes 注册告警规则路由。
 func (s *Server) ruleRoutes() {
 	s.router.GET("/api/v1/rules", s.authorize("viewer"), s.endpoint(s.rules))
 	s.router.GET("/api/v1/rules/fields", s.authorize("viewer"), s.endpoint(s.ruleFields))
@@ -192,7 +193,7 @@ func (s *Server) ruleRoutes() {
 	s.router.DELETE("/api/v1/rules/:id", s.authorize("operator"), s.endpoint(s.deleteRule, "id"))
 }
 
-// alarmRoutes registers alarm lists, details and actions.
+// alarmRoutes 注册告警列表、详情与处置动作路由。
 func (s *Server) alarmRoutes() {
 	s.router.GET("/api/v1/alarms", s.authorize("viewer"), s.endpoint(s.alarms))
 	s.router.POST("/api/v1/alarms/batch-actions", s.authorize("operator"), s.endpoint(s.batchAlarmActions))
@@ -200,7 +201,7 @@ func (s *Server) alarmRoutes() {
 	s.router.POST("/api/v1/alarms/:id/actions", s.authorize("operator"), s.endpoint(s.alarmAction, "id"))
 }
 
-// aiRoutes registers AI analysis, inspection, providers, workflows and chat.
+// aiRoutes 注册 AI 告警研判、智能巡检、模型供应商、工作流与问答路由。
 func (s *Server) aiRoutes() {
 	diagnosis, inspection, knowledge := s.plugins.Enabled("ai-diagnosis"), s.plugins.Enabled("ai-inspection"), s.plugins.Enabled("knowledge")
 	if diagnosis {
@@ -251,7 +252,7 @@ func (s *Server) aiRoutes() {
 
 }
 
-// knowledgeRoutes registers knowledge documents.
+// knowledgeRoutes 注册知识库文档路由。
 func (s *Server) knowledgeRoutes() {
 	s.router.POST("/api/v1/knowledge/documents/:id/retry", s.authorize("operator"), s.endpoint(s.retryKnowledgeDocument, "id"))
 	s.router.GET("/api/v1/knowledge/documents", s.authorize("viewer"), s.endpoint(s.knowledgeDocs))
@@ -261,18 +262,18 @@ func (s *Server) knowledgeRoutes() {
 	s.router.POST("/api/v1/knowledge/seeds/fire-safety", s.authorize("operator"), s.endpoint(s.seedFireSafetyKnowledge))
 }
 
-// mcpRoutes registers MCP endpoints for browser assistants and the runtime.
+// mcpRoutes 注册供浏览器助手与运行时使用的 MCP 端点。
 func (s *Server) mcpRoutes() {
-	mcpHandler := wrapHTTPHandler(mcpserver.New(s.engine))
+	mcpHandler := gin.WrapH(mcpserver.New(s.engine))
 	s.router.GET("/mcp", s.authorize("viewer"), mcpHandler)
 	s.router.POST("/mcp", s.authorize("viewer"), mcpHandler)
 	s.router.DELETE("/mcp", s.authorize("viewer"), mcpHandler)
-	workflowMCPHandler := wrapHTTPHandler(mcpserver.NewWorkflow(s.engine))
+	workflowMCPHandler := gin.WrapH(mcpserver.NewWorkflow(s.engine))
 	s.router.POST("/mcp/workflow", s.authorizeWorkflowMCP(), workflowMCPHandler)
 }
 
-// capabilities returns the enabled modules, menus, diagnosis providers, and
-// inspection checkers for dynamic frontend navigation trimming.
+// capabilities 返回已启用的模块、菜单、告警归因插件与巡检插件，
+// 供前端动态裁剪导航菜单。
 func (s *Server) capabilities(w http.ResponseWriter, r *http.Request) {
 	caps := s.plugins.Capabilities()
 	scheduleInterval := ""

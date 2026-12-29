@@ -25,13 +25,13 @@ func TestAISecretEncryptionAndLegacyCompatibility(t *testing.T) {
 		t.Fatalf("decrypt mismatch: got %q want %q", got, plain)
 	}
 
-	// Legacy plaintext records must remain readable without error.
+	// 历史明文记录必须能够无报错正常读取。
 	legacy, err := r.DecryptAISecret("sk-legacy-plaintext")
 	if err != nil || legacy != "sk-legacy-plaintext" {
 		t.Fatalf("legacy decrypt = %q, %v", legacy, err)
 	}
 
-	// Wrong key must reject decryption.
+	// 错误密钥必须拒绝解密。
 	other := &Repository{}
 	other.SetAISecretKey("different-platform-secret-key-at-least-32-chars")
 	if _, err := other.DecryptAISecret(enc); err == nil {

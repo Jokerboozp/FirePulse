@@ -15,50 +15,47 @@ type RawFilter struct {
 	MessageID, Protocol, PayloadFormat, ParseStatus, MessageType, Parser string
 	Start, End                                                           int64
 	Limit, Offset                                                        int
-	// DeviceIDs, when non-nil, restricts results to these devices.
+	// DeviceIDs 非 nil 时将结果限定在这些设备内。
 	DeviceIDs []string
-	// MessageIDs, when non-nil, restricts results to these raw messages.
+	// MessageIDs 非 nil 时将结果限定在这些原始报文内。
 	MessageIDs []string
-	// CountLimit, when positive, stops CountRawIndexes at this many rows.
+	// CountLimit 为正数时，CountRawIndexes 至多统计到该行数即停止。
 	CountLimit int
-	// After, when set, makes ListRawIndexes return the rows that follow this
-	// one in the listing order (newest first) and ignore Offset, so paging
-	// forward does not rescan the skipped rows. It does not affect counts.
+	// After 非空时，ListRawIndexes 按列表排序（最新在前）返回其后的行并忽略 Offset，
+	// 使向后翻页无需重复扫描已跳过的行；该游标不影响总数统计。
 	After *RawCursor
 }
 
-// RawCursor marks a row of the raw message listing by its sort key.
+// RawCursor 通过排序键定位原始报文列表中的某一行。
 type RawCursor struct {
 	ReceivedAt int64
 	MessageID  string
 }
 
 type AlarmFilter struct {
-	Summary                                   bool // omit telemetry details for notifications and AI summaries
+	Summary                                   bool // 省略遥测明细，用于通知与 AI 摘要
 	TenantID, DeviceID, Status, Level, Source string
 	RootCauseCategory                         string
-	// RuleID, when set, restricts results to one exact rule ID.
+	// RuleID 非空时仅匹配该精确规则 ID。
 	RuleID string
-	// RuleIDPrefix, when set, restricts results to rule IDs starting with this prefix.
+	// RuleIDPrefix 非空时仅匹配以该前缀开头的规则 ID。
 	RuleIDPrefix string
-	// ExcludeComponent, when true, restricts results to alarms without a component ID.
+	// ExcludeComponent 为 true 时仅匹配不含部件 ID 的告警。
 	ExcludeComponent bool
 	Start, End       int64
 	Limit, Offset    int
-	// DeviceIDs, when non-nil, restricts results to these devices.
+	// DeviceIDs 非 nil 时将结果限定在这些设备内。
 	DeviceIDs []string
-	// AlarmType, when set, restricts results to one alarm type.
+	// AlarmType 非空时仅匹配单一告警类型。
 	AlarmType string
-	// AlarmTypes, when non-empty, restricts results to these alarm types.
+	// AlarmTypes 非空时仅匹配这些告警类型。
 	AlarmTypes []string
 }
 
-// Repository is the platform store: the domain stores below plus resource
-// deletion, overview/report queries, object cleanup and lifecycle.
+// Repository 为平台统一仓储接口，聚合各领域存储以及资源删除、总览/报表查询、对象清理与生命周期管理。
 type Repository interface {
 	DeleteResource(context.Context, string, string, string) error
-	// DeleteDedicatedProfile removes a disabled poll/dial profile and clears
-	// its target device's matching reference in the same transaction.
+	// DeleteDedicatedProfile 删除已停用的专用轮询/主动拨号接入配置，并在同一事务中清除目标设备上的对应引用。
 	DeleteDedicatedProfile(ctx context.Context, tenant, profileID, deviceID string) error
 	DeleteProtocolRelease(context.Context, string, string, string) error
 	EnqueueObjectCleanup(ctx context.Context, bucket, key string) error
@@ -98,16 +95,14 @@ type ObjectDeleter interface {
 	DeleteObject(context.Context, string, string) error
 }
 
-// RawMessageStore keeps the raw device payload available for parsing and
-// replay. It is separate from Archive, which stores uploaded files such as
-// floor plans, alarm attachments and knowledge documents on the local volume.
+// RawMessageStore 保存设备原始报文载荷，供解析与回放读取。
+// 它与 Archive 分离：Archive 负责在本地文件卷保存上传文件（平面图、告警附件、知识文档等）。
 type RawMessageStore interface {
 	PutRaw(context.Context, model.RawMessage) (model.RawArchiveIndex, error)
 	GetRaw(context.Context, model.RawArchiveIndex) (model.RawMessage, error)
 }
 
-// RawMessageDatabase is implemented by the PostgreSQL and memory repository
-// adapters; the active repository provides the raw message store directly.
+// RawMessageDatabase 由 PostgreSQL 与内存仓储适配器实现，由当前活动仓储直接提供原始报文存取能力。
 type RawMessageDatabase interface {
 	SaveRawMessage(context.Context, model.RawMessage) error
 	GetRawMessage(context.Context, string, string) (model.RawMessage, error)
@@ -158,8 +153,7 @@ type AIInspectable interface {
 	ProviderInfo() AIPluginInfo
 }
 
-// AIProviderRuntime supplies model connection tests and health checks. Business
-// model calls run through Eino with this provider's synchronized configuration.
+// AIProviderRuntime 提供模型连通性测试与健康检查；业务模型调用通过 Eino 使用此处同步后的配置执行。
 type AIProviderRuntime interface {
 	AIClient
 	AIInspectable
@@ -167,23 +161,19 @@ type AIProviderRuntime interface {
 	Configure(context.Context, AIPluginConfig) error
 }
 
-// AIWorkflowProviderRuntime keeps the embedded runtime's model provider in
-// sync with the platform provider.  Implementations may reject a change while
-// an active workflow is still using the runtime.
+// AIWorkflowProviderRuntime 使内嵌运行时的模型服务商配置与平台配置保持同步；若仍有活动工作流在使用运行时，实现可拒绝变更。
 type AIWorkflowProviderRuntime interface {
 	ConfigureProvider(context.Context, AIPluginConfig) error
 }
 
-// AIProviderConfigStore persists the selected provider independently from the
-// process environment.  The store is deliberately small because the active
-// provider is a single platform-wide setting; API responses redact API keys.
+// AIProviderConfigStore 独立于进程环境变量持久化所选模型服务商配置。
+// 因活动模型配置为全局单一设置，接口保持精简；API 响应须脱敏 API 密钥。
 type AIProviderConfigStore interface {
 	LoadAIProviderConfig(context.Context) (AIPluginConfig, bool, error)
 	SaveAIProviderConfig(context.Context, AIPluginConfig) error
 }
 
-// EmbeddingConfig is independent of the conversational model. API responses
-// must redact APIKey; changing a vector space requires a new knowledge index.
+// EmbeddingConfig 独立于对话模型配置。API 响应须脱敏 APIKey；切换向量空间后须重建知识库索引。
 type EmbeddingConfig struct {
 	BaseURL          string `json:"baseUrl"`
 	Model            string `json:"model"`
@@ -196,14 +186,12 @@ type EmbeddingConfig struct {
 
 type EmbeddingConfigStore interface {
 	LoadEmbeddingConfig(context.Context, bool) (EmbeddingConfig, bool, error)
-	// LoadEmbeddingConfigs reads the saved and the active configuration in
-	// one round trip.
+	// LoadEmbeddingConfigs 在单次往返中同时读取已保存配置与当前生效配置。
 	LoadEmbeddingConfigs(context.Context) (EmbeddingConfigs, error)
 	SaveEmbeddingConfig(context.Context, EmbeddingConfig, bool) error
 }
 
-// EmbeddingConfigs are the configuration an operator saved and the one the
-// persistent index was built with; Has* is false for a missing record.
+// EmbeddingConfigs 包含运维人员保存的向量配置以及当前持久化索引构建所用的配置；Has* 为 false 表示记录不存在。
 type EmbeddingConfigs struct {
 	Saved, Active       EmbeddingConfig
 	HasSaved, HasActive bool
@@ -214,10 +202,8 @@ type EmbeddingRuntime interface {
 	Configure(context.Context, EmbeddingConfig) error
 }
 
-// AIWorkflowPlugin describes a business workflow exposed by an external AI
-// runtime. Provider plugins and workflow plugins deliberately use separate
-// contracts: providers generate text, workflows may orchestrate read-only MCP
-// tools and stream progress events.
+// AIWorkflowPlugin 描述 AI 运行时暴露的单个业务工作流。
+// 模型服务商插件与工作流插件采用分离契约：前者仅生成文本，后者可编排只读 MCP 工具并流式输出进度事件。
 type AIWorkflowPlugin struct {
 	SchemaVersion    int      `json:"schemaVersion,omitempty"`
 	ID               string   `json:"id"`
@@ -245,7 +231,7 @@ type AIWorkflowManifest struct {
 	AllowedTools  []string `json:"allowedTools"`
 }
 
-// AIImageInput carries one bounded base64 image for cloud multimodal review.
+// AIImageInput 携带单张受大小限制的 base64 图片，用于云端多模态复核。
 type AIImageInput struct {
 	AttachmentID string `json:"attachmentId,omitempty"`
 	Name         string `json:"name,omitempty"`
@@ -253,8 +239,7 @@ type AIImageInput struct {
 	Base64Data   string `json:"-"`
 }
 
-// AIReview contains only evidence retained in the root prompt. The two
-// partitions are constructed by the business service, never by an API caller.
+// AIReview 仅包含保留在根提示词中的核实证据；两个分区均由业务服务构造，绝不由 API 调用方传入。
 type AIReview struct {
 	Evidence    [2]map[string]any
 	AllowedKeys map[string]bool
@@ -275,13 +260,12 @@ type AIWorkflowRequest struct {
 	Model          string         `json:"model,omitempty"`
 	MaxTokens      int            `json:"maxTokens"`
 	MCPToken       string         `json:"-"`
-	// OneShot marks a run without conversation history (business runs).
+	// OneShot 标记不携带对话历史的单次运行（如后台业务研判）。
 	OneShot bool `json:"-"`
-	// RawConversationID and AccessVersion allow an in-process runtime to reload
-	// sliding-window history from AIConversationStore without keeping session state.
+	// RawConversationID 与 AccessVersion 使进程内运行时可从 AIConversationStore 重载滑动窗口历史，无需在内存中保留会话状态。
 	RawConversationID string `json:"-"`
 	AccessVersion     string `json:"-"`
-	// Timeout bounds the whole run; zero uses the client default.
+	// Timeout 限定整次运行的超时时间；为 0 时使用客户端默认值。
 	Timeout time.Duration `json:"-"`
 }
 
@@ -300,10 +284,10 @@ type AIWorkflowEvent struct {
 	Success    *bool          `json:"success,omitempty"`
 	Code       string         `json:"code,omitempty"`
 	Data       map[string]any `json:"data,omitempty"`
-	// Usage and ToolCalls are reported on run.completed and run.failed.
+	// Usage 与 ToolCalls 在 run.completed 和 run.failed 事件中上报。
 	Usage     *model.AIUsage `json:"usage,omitempty"`
 	ToolCalls int            `json:"toolCalls,omitempty"`
-	// WorkflowVersion is the Agent manifest version, sent on run.started.
+	// WorkflowVersion 为 Agent 清单版本号，在 run.started 事件中发送。
 	WorkflowVersion string `json:"workflowVersion,omitempty"`
 }
 
@@ -313,11 +297,11 @@ type AIWorkflowResult struct {
 	WorkflowID string `json:"workflowId,omitempty"`
 	Model      string `json:"model,omitempty"`
 	Answer     string `json:"answer"`
-	// UsageReported is false when the provider omits token usage.
+	// UsageReported 为 false 表示模型服务商未返回 token 用量。
 	Usage         model.AIUsage `json:"usage"`
 	UsageReported bool          `json:"usageReported,omitempty"`
 	ToolCalls     int           `json:"toolCalls,omitempty"`
-	// WorkflowVersion is the Agent manifest version that handled the run.
+	// WorkflowVersion 为处理本次运行的 Agent 清单版本号。
 	WorkflowVersion string `json:"workflowVersion,omitempty"`
 }
 
@@ -327,19 +311,18 @@ type AIWorkflowRuntime interface {
 	Health(context.Context) error
 }
 
-// AIWorkflowManager exposes dynamic Agent manifest management to the platform
-// administration API. The public runtime contract (AIWorkflowRuntime) remains
-// read-only and only returns enabled plugin metadata.
+// AIWorkflowManager 向平台管理 API 暴露动态 Agent 清单管理能力；
+// 公共运行时契约（AIWorkflowRuntime）保持只读，且仅返回已启用插件的元数据。
 type AIWorkflowManager interface {
 	SaveWorkflow(context.Context, AIWorkflowManifest) (AIWorkflowPlugin, error)
 	ListWorkflowManifests(context.Context) ([]AIWorkflowManifest, error)
 	DeleteWorkflow(context.Context, string) error
 }
 
-// BuiltinAIWorkflowIDs are the read-only Agents shipped with the runtime.
+// BuiltinAIWorkflowIDs 为随运行时内置发布的只读 Agent 标识列表。
 var BuiltinAIWorkflowIDs = []string{"alarm-handler", "ops-assistant", "system-observer", "device-health-inspector", "rule-drafter"}
 
-// IsBuiltinAIWorkflow reports whether id names a shipped, read-only Agent.
+// IsBuiltinAIWorkflow 判断 id 是否为内置只读 Agent。
 func IsBuiltinAIWorkflow(id string) bool {
 	for _, builtin := range BuiltinAIWorkflowIDs {
 		if id == builtin {
@@ -349,17 +332,15 @@ func IsBuiltinAIWorkflow(id string) bool {
 	return false
 }
 
-// StoredAIWorkflowManifest is the desired state of one dynamic Agent. A
-// deleted entry is kept so an instance that missed the delete is cleaned up
-// instead of spreading the Agent again.
+// StoredAIWorkflowManifest 表示单个动态 Agent 的期望状态。
+// 删除后的条目仍保留删除标记，以便漏过删除事件的副本能清理本地副本，避免重新扩散该 Agent。
 type StoredAIWorkflowManifest struct {
 	ID       string
 	Manifest AIWorkflowManifest
 	Deleted  bool
 }
 
-// AIWorkflowManifestStore keeps the dynamic Agents every runtime instance is
-// reconciled to; the instances' own plugin directories are copies.
+// AIWorkflowManifestStore 持久化供所有运行时副本同步对齐的动态 Agent 清单；各实例本地插件目录仅为副本。
 type AIWorkflowManifestStore interface {
 	ListAIWorkflowManifests(context.Context) ([]StoredAIWorkflowManifest, error)
 	SaveAIWorkflowManifest(context.Context, StoredAIWorkflowManifest) error
@@ -413,23 +394,20 @@ type KnowledgeHit struct {
 	EndChar        int      `json:"endChar"`
 	CharacterCount int      `json:"characterCount"`
 	OverlapChars   int      `json:"overlapChars"`
-	// KeywordOnly marks a hit found by keyword matching alone because the
-	// vector service was unavailable; Score is then the keyword match share.
+	// KeywordOnly 标记因向量服务不可用而仅靠关键词匹配命中的结果，此时 Score 为关键词命中占比。
 	KeywordOnly bool `json:"keywordOnly,omitempty"`
 }
 
-// IsTransient reports errors that mark themselves as worth retrying later
-// (an unreachable or rate-limited external service).
+// IsTransient 判断错误是否声明自身可稍后重试（例如外部服务不可达或被限流）。
 func IsTransient(err error) bool {
 	var t interface{ Transient() bool }
 	return errors.As(err, &t) && t.Transient()
 }
 
-// MaxKnowledgeQueryRunes bounds a retrieval question: it is embedded as one
-// input, and a question longer than a few sentences only dilutes the match.
+// MaxKnowledgeQueryRunes 限制知识检索问题的最大字符数：问题会作为单条输入向量化，过长反而会稀释匹配度。
 const MaxKnowledgeQueryRunes = 512
 
-// BoundKnowledgeQuery trims a retrieval question to MaxKnowledgeQueryRunes.
+// BoundKnowledgeQuery 将检索问题截断到 MaxKnowledgeQueryRunes 个字符以内。
 func BoundKnowledgeQuery(q string) string {
 	q = strings.TrimSpace(q)
 	if r := []rune(q); len(r) > MaxKnowledgeQueryRunes {
@@ -438,8 +416,7 @@ func BoundKnowledgeQuery(q string) string {
 	return q
 }
 
-// KnowledgeDocumentJobs is used by the trusted background indexer. Claims
-// and updates are durable and conditional so deleted documents cannot return.
+// KnowledgeDocumentJobs 供受信任的后台索引器使用；认领与更新均为持久化条件操作，确保已删除文档不会复现。
 type KnowledgeDocumentJobs interface {
 	ClaimKnowledgeDocument(context.Context) (model.KnowledgeDoc, bool, error)
 	UpdateKnowledgeDocument(context.Context, model.KnowledgeDoc) (bool, error)
@@ -459,29 +436,24 @@ func ReportKnowledgeIndexProgress(ctx context.Context, done, total int) {
 	}
 }
 
-// FilteredKnowledgeBase is implemented by indexes that support workflow-bound
-// metadata filters. Keeping it separate preserves compatibility with custom
-// KnowledgeBase adapters.
+// FilteredKnowledgeBase 由支持按工作流元数据过滤的索引实现，与 KnowledgeBase 分离以保持对自定义适配器的兼容。
 type FilteredKnowledgeBase interface {
 	IndexKnowledge(context.Context, KnowledgeIndexInput) error
 	SearchKnowledge(context.Context, KnowledgeSearchRequest) ([]KnowledgeHit, error)
 }
 
-// KnowledgeDocumentManager exposes document-level chunk inspection and deletion
-// without exposing stored embedding vectors.
+// KnowledgeDocumentManager 提供文档级切片查看与删除能力，且不暴露已存储的向量值。
 type KnowledgeDocumentManager interface {
 	ListKnowledgeChunks(context.Context, string, string) ([]model.KnowledgeChunk, error)
 	DeleteKnowledgeDocument(context.Context, string, string, string) error
 }
 
-// BatchKnowledgeBase indexes every chunk of one document in a single call so
-// the embedding service can batch requests.
+// BatchKnowledgeBase 支持单次调用索引整份文档的所有切片，以便向量服务批量处理请求。
 type BatchKnowledgeBase interface {
 	IndexKnowledgeBatch(context.Context, []KnowledgeIndexInput) error
 }
 
-// RebuildableKnowledgeBase is implemented by persistent indexes whose
-// vectors depend on the configured embedding model.
+// RebuildableKnowledgeBase 由向量依赖于当前 Embedding 模型的持久化索引实现。
 type RebuildableKnowledgeBase interface {
 	NeedsRebuild(context.Context) (bool, error)
 	ResetIndex(context.Context) error
@@ -489,18 +461,15 @@ type RebuildableKnowledgeBase interface {
 	EmbeddingModel() string
 }
 
-// KnowledgeReindexStore lists documents across tenants for an index rebuild
-// and serializes rebuilds between API replicas. Document jobs share a lock
-// that only a rebuild excludes, so replicas index documents in parallel while
-// a rebuild never swaps the index under a running job.
+// KnowledgeReindexStore 跨租户列出用于重建索引的文档，并在多个 API 副本间串行化重建操作。
+// 文档索引任务共享一把仅被索引重建互斥的锁，从而允许副本并发索引文档，同时防止重建在任务运行期间切换索引。
 type KnowledgeReindexStore interface {
 	ListAllKnowledgeDocs(context.Context) ([]model.KnowledgeDoc, error)
 	TryKnowledgeReindexLock(context.Context) (release func(), locked bool, err error)
 	TryKnowledgeDocumentLock(context.Context) (release func(), locked bool, err error)
 }
 
-// EmbedPurpose distinguishes retrieval queries from indexed documents; some
-// embedding models expect an instruction prefix for queries only.
+// EmbedPurpose 区分检索查询与入库文档；部分 Embedding 模型仅对查询文本要求指令前缀。
 type EmbedPurpose string
 
 const (
@@ -508,9 +477,7 @@ const (
 	EmbedDocument EmbedPurpose = "document"
 )
 
-// Embedder turns text into vectors through an external embedding
-// service. Model identifies the vector space so stored indexes can detect
-// a model change.
+// Embedder 通过外部 Embedding 服务将文本转为向量；Model 标识向量空间，便于持久化索引检测模型变更。
 type Embedder interface {
 	Embed(context.Context, []string, EmbedPurpose) ([][]float32, error)
 	Model() string

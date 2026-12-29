@@ -10,7 +10,7 @@ import (
 	"iot-platform/internal/ports"
 )
 
-// Deps are the collaborators a process wires into the engine.
+// Deps 是进程注入到引擎中的外部依赖集合。
 type Deps struct {
 	RawStore             ports.RawMessageStore
 	Metrics              interface{ Inc(string) }
@@ -30,12 +30,10 @@ type Deps struct {
 	RecordAlarmClip      func(ctx context.Context, alarm model.Alarm, seconds int) error
 }
 
-// errInstalledLate reports an Install after the engine started: its background
-// readers would race with the field writes.
+// errInstalledLate 表示引擎启动后才调用 Install：后台读取协程会与字段写入产生数据竞争。
 var errInstalledLate = errors.New("engine dependencies must be installed before the engine starts")
 
-// Install sets the engine's collaborators from d. It must run before
-// StartWith.
+// Install 将 d 中的依赖注入引擎，必须在 StartWith 之前调用。
 func (e *Engine) Install(d Deps) error {
 	if e.runCtx != nil {
 		return errInstalledLate

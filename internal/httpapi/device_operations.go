@@ -16,7 +16,7 @@ func (s *Server) SetDeviceOperations(publish func(context.Context, string, []byt
 	s.onboarding.RevokeUsername = revoke
 }
 
-// SetRateLimiter shares device, open API and login budgets within the process.
+// SetRateLimiter 在进程内共享设备接入、开放 API 与登录限流配额。
 func (s *Server) SetRateLimiter(l *ratelimit.Local) {
 	if s.onboarding != nil {
 		s.onboarding.Limiter = l
@@ -24,7 +24,7 @@ func (s *Server) SetRateLimiter(l *ratelimit.Local) {
 	s.logins = newLoginLimiter(l)
 }
 
-// RetryCredentialRevocationsOnce retries pending broker revocations once.
+// RetryCredentialRevocationsOnce 重试一次待处理的 Broker 凭据吊销任务。
 func (s *Server) RetryCredentialRevocationsOnce(ctx context.Context) error {
 	return s.onboarding.RetryRevocationsOnce(ctx)
 }
@@ -103,7 +103,7 @@ func (s *Server) sendDeviceCommand(w http.ResponseWriter, r *http.Request) {
 	write(w, 202, v)
 }
 
-// deviceSignals lists a device's current health signals.
+// deviceSignals 列出设备当前的健康信号。
 func (s *Server) deviceSignals(w http.ResponseWriter, r *http.Request) {
 	if !s.operationDevice(w, r) {
 		return

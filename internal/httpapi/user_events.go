@@ -8,8 +8,8 @@ import (
 	"strings"
 )
 
-// Authenticated polling re-evaluates roles and device scope on every request.
-// Managed accounts never receive a reusable tenant-wide broker credential.
+// 鉴权轮询在每次请求时都会重新计算角色权限与设备范围；
+// 托管账户绝不下发可复用的租户级 Broker 凭据。
 func (s *Server) userEvents(w http.ResponseWriter, r *http.Request) {
 	c := claims(r)
 	alarms := []model.Alarm{}
@@ -32,16 +32,14 @@ func (s *Server) userEvents(w http.ResponseWriter, r *http.Request) {
 	permissions := permissionList(p)
 	accessVersion := requestAccessVersion(r.Context(), c)
 	access := eventAccess(c.TenantID+"\x00"+c.Username+"\x00"+accessVersion, permissions)
-	// With a valid cursor the page receives only rows changed since it; any
-	// other request receives the full snapshot.
+	// 传入有效游标时仅返回自该游标之后发生变更的行；其余请求返回全量快照。
 	since, delta := s.events.revisions.since(r.URL.Query().Get("since"), access)
 	var seq int64
 	deviceTotal := 0
 	truncated := false
 	if wantAlarms || wantStates {
-		// Users who see every device read identical rows, so they share one
-		// snapshot per tenant; a restricted user's snapshot is loaded through
-		// their own device scope and stays private to their view.
+		// 可见全部设备的用户读取到的数据完全一致，因此按租户共享一份快照；
+		// 受限用户的快照按其自身设备范围加载，仅在其视图内私有。
 		view := access
 		if scope, scoped := devicescope.FromContext(r.Context()); !scoped || scope.All {
 			view = "all"
@@ -79,7 +77,7 @@ func (s *Server) userEvents(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err, "读取消息失败")
 		return
 	}
-	// Pages poll every few seconds; an unchanged view answers 304 without a body.
+	// 页面每隔数秒轮询一次；视图无变化时返回 304 且不带响应体。
 	tag := eventETag(body)
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("ETag", tag)
@@ -92,7 +90,7 @@ func (s *Server) userEvents(w http.ResponseWriter, r *http.Request) {
 	_, _ = w.Write(append(body, '\n'))
 }
 
-// changedRows keeps the rows whose revision is newer than since in delta mode.
+// changedRows 在增量模式下仅保留修订号大于 since 的行。
 func changedRows[T any](rows []T, revs []int64, since int64, delta bool) []T {
 	if !delta {
 		return rows

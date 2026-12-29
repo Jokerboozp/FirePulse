@@ -19,8 +19,7 @@ type Parser interface {
 	Parse(model.RawMessage) (*model.StandardMessage, error)
 }
 
-// ContextParser is a configurable parser whose work (an external protocol
-// worker) can be cancelled with the caller's context.
+// ContextParser 表示支持按调用方上下文取消的可配置解析器（如外部协议 Worker）。
 type ContextParser interface {
 	ParseWithContext(context.Context, model.RawMessage, map[string]any) (*model.StandardMessage, error)
 }
@@ -29,17 +28,15 @@ type Registry struct{ parsers, automatic []Parser }
 
 func NewRegistry(parsers ...Parser) *Registry { return &Registry{parsers: parsers, automatic: parsers} }
 
-// NewPlatformRegistry registers only the built-in standard envelope parser
-// (autodetected) and the precompiled Go protocol package runner (explicitly bound).
+// NewPlatformRegistry 仅注册内置标准信封解析器（自动匹配）与预编译 Go 协议包执行器（显式绑定）。
 func NewPlatformRegistry(root string) *Registry {
 	r := NewRegistry(StandardParser{})
 	r.parsers = append(r.parsers, ExternalParser{Root: root})
 	return r
 }
 
-// ErrNoProtocolBinding means no parser applies to a raw message: its template
-// has no published protocol release or package and the payload is not in the
-// platform's standard format.
+// ErrNoProtocolBinding 表示没有适用于该原始报文的解析器：
+// 对应产品未绑定已发布的协议版本，且载荷也不符合平台标准格式。
 var ErrNoProtocolBinding = errors.New("设备模板未绑定可用的协议版本，且报文不是平台标准格式；请在设备模板中绑定已发布的协议")
 
 func ManagedParserType(name string) bool {

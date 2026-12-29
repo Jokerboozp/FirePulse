@@ -163,8 +163,7 @@ func TestProtocolDevicesHaveNoPlatformCredentials(t *testing.T) {
 			if _, err := repo.GetManagedDevice(ctx, "tenant", discoveredID); !errors.Is(err, model.ErrNotFound) {
 				t.Fatal("rejected discovery persisted", err)
 			}
-			// Existing records may still contain formerly generated secrets. They
-			// must not expose or accept those as an alternate HTTP/MQTT identity.
+			// 历史记录中可能仍保留曾生成的密钥，但绝不能暴露或将其接受为备用 HTTP/MQTT 身份。
 			d := model.ManagedDevice{TenantID: "tenant", ID: id, Name: "历史协议设备", ProductID: id, Status: "ENABLED", AccessKey: model.ProtocolDeviceAccessKey("tenant", id), SecretHash: onboarding.Hash("old-secret"), SecretHint: "secret"}
 			if err := repo.SaveManagedDevice(ctx, d); err != nil {
 				t.Fatal(err)
@@ -226,8 +225,7 @@ func checkDeviceRegistryFiltersBeforePagination(t *testing.T, repo ports.Reposit
 			t.Fatal(err)
 		}
 	}
-	// Saved oldest first: PostgreSQL orders by the row's write time, the
-	// memory store by UpdatedAt, and in use both advance together.
+	// 按从旧到新顺序写入：PostgreSQL 按行写入时间排序，内存仓储按 UpdatedAt 排序，实际使用中两者同步递增。
 	devices := []model.ManagedDevice{
 		{ID: "other-1", Name: "其他", ProductID: "bare", Status: "ENABLED", UpdatedAt: 1},
 		{ID: "direct-1", Name: "独立烟感", ProductID: "smoke-product", DeviceRole: "DIRECT", Status: "DISABLED", UpdatedAt: 2},
@@ -290,7 +288,7 @@ func checkDeviceRegistryFiltersBeforePagination(t *testing.T, repo ports.Reposit
 		req("GET", "/api/v1/device-registry?"+query, root, nil, 422)
 	}
 
-	// Users limited to selected devices get the same filters within their scope.
+	// 仅授权部分设备的用户在各自范围内同样支持这些筛选条件。
 	req("POST", "/api/v1/access/roles", root, map[string]any{"id": "viewer", "name": "查看", "permissions": []string{"menu:devices"}}, 200)
 	req("POST", "/api/v1/access/users", root, map[string]any{"username": "viewer", "displayName": "查看", "password": "viewer-password", "enabled": true, "roleIds": []string{"viewer"}, "permissions": []string{}, "deviceScope": "selected", "deviceIds": []string{"gw-1", "direct-1"}}, 200)
 	limited := api.login(t, "viewer", "viewer-password", "tenant_a")
@@ -527,8 +525,7 @@ func TestDeviceOperationsHTTPAndRawReply(t *testing.T) {
 	if w.Code != 401 {
 		t.Fatal("disabled token accepted", w.Code)
 	}
-	// Details follow the current binding even while a profile still records the
-	// original release, and the alarm preview must remain device/tenant scoped.
+	// 即使接入实例仍记录着旧版本，详情也应跟随当前产品协议绑定；且告警预览须严格限定在设备与租户范围内。
 	d, _ := repo.GetManagedDevice(ctx, "t", "d")
 	d.Connector, d.ConnectorProfileID = "TCP", "profile"
 	repo.SaveManagedDevice(ctx, d)
@@ -669,7 +666,7 @@ func TestIndependentProductAndDeviceRegistration(t *testing.T) {
 	if !ok || credential["secret"] == "" {
 		t.Fatal("device registration did not issue credential")
 	}
-	// Product creation is repeatable and never rewrites the immutable release.
+	// 重复保存产品是幂等的，且绝不改写不可变的协议发布版本。
 	requestJSON(t, server.Client(), "PUT", server.URL+"/api/v1/products/standard-product", token, product, 201)
 	again, _ := repo.GetProtocolRelease(ctx, "tenant", parser.StandardProtocolID, "1.0.0")
 	if again.CreatedAt != release.CreatedAt {
@@ -693,7 +690,7 @@ func TestIndependentProductAndDeviceRegistration(t *testing.T) {
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	// A published Go release is selectable before a compatibility package exists.
+	// 已发布的 Go 协议版本无需等待兼容包即可直接选择绑定。
 	goRelease := model.ProtocolRelease{TenantID: "tenant", ProtocolID: "fire-go", Version: "1.0.0", Status: "PUBLISHED", ParserType: parser.GoProtocolParserName, Transport: "TCP", PayloadFormat: "hex"}
 	if err := repo.CreateProtocolRelease(ctx, goRelease); err != nil {
 		t.Fatal(err)
@@ -909,7 +906,7 @@ func TestBatchDeviceOperationsAndTagFilter(t *testing.T) {
 		}
 	}
 
-	// Tag filtering: key=value and plain tag value/key.
+	// 标签筛选：支持 key=value 及纯标签值或键匹配。
 	for query, wantCount := range map[string]int{
 		"tag=floor%3D1F": 1,
 		"tag=east":       1,
@@ -922,7 +919,7 @@ func TestBatchDeviceOperationsAndTagFilter(t *testing.T) {
 		}
 	}
 
-	// Batch disable & maintenance.
+	// 批量停用与进入维护模式。
 	res := api.request(t, "POST", "/api/v1/device-registry/batch", root, map[string]any{
 		"action":    "disable",
 		"deviceIds": []string{"dev-1", "dev-2"},
@@ -947,7 +944,7 @@ func TestBatchDeviceOperationsAndTagFilter(t *testing.T) {
 		t.Fatalf("dev-1 maintenance not set: %+v", d)
 	}
 
-	// Cap > 100 rejected with 422.
+	// 超过 100 台上限时返回 422 拒绝。
 	tooMany := make([]string, 101)
 	for i := range tooMany {
 		tooMany[i] = fmt.Sprintf("d-%d", i)
@@ -957,7 +954,7 @@ func TestBatchDeviceOperationsAndTagFilter(t *testing.T) {
 		"deviceIds": tooMany,
 	}, 422)
 
-	// Managed user with selected deviceScope can only operate on allowed devices.
+	// 设备范围设为 selected 的托管用户只能操作已授权设备。
 	api.request(t, "POST", "/api/v1/access/roles", root, map[string]any{
 		"id": "ops", "name": "运维",
 		"permissions": []string{"menu:devices", "POST /api/v1/device-registry/batch", "PUT /api/v1/device-registry/:id"},
@@ -969,13 +966,13 @@ func TestBatchDeviceOperationsAndTagFilter(t *testing.T) {
 	}, 200)
 	opToken := api.login(t, "op1", "op1-password", "tenant_a")
 
-	// Attempt to delete without DELETE permission -> 403.
+	// 无 DELETE 权限时尝试删除应返回 403。
 	api.request(t, "POST", "/api/v1/device-registry/batch", opToken, map[string]any{
 		"action":    "delete",
 		"deviceIds": []string{"dev-1"},
 	}, 403)
 
-	// Enable dev-1 (allowed) and dev-2 (out of scope) -> 1 succeeded, 1 failed.
+	// 同时启用 dev-1（范围内）和 dev-2（范围外）-> 1 成功，1 失败。
 	res = api.request(t, "POST", "/api/v1/device-registry/batch", opToken, map[string]any{
 		"action":    "enable",
 		"deviceIds": []string{"dev-1", "dev-2"},
@@ -990,7 +987,7 @@ func TestBatchDeviceOperationsAndTagFilter(t *testing.T) {
 		t.Fatalf("out-of-scope dev-2 was mutated: %+v", d)
 	}
 
-	// Root batch delete dev-3.
+	// root 批量删除 dev-3。
 	res = api.request(t, "POST", "/api/v1/device-registry/batch", root, map[string]any{
 		"action":    "delete",
 		"deviceIds": []string{"dev-3"},
@@ -1212,7 +1209,7 @@ func TestBatchProductOperations(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Saving a disabled template must not partially cascade through a filtered device list.
+	// 保存停用状态的模板时，不得经由受限设备列表只级联停用部分设备。
 	restricted := model.PlatformUser{Username: "operator", Enabled: true, SessionVersion: 1, DeviceScope: "selected", Permissions: []string{"menu:devices", "menu:products", "PUT /api/v1/products/:id", "POST /api/v1/products/batch"}}
 	if ok, err := repo.SaveAccessState(ctx, "tenant_a", model.AccessState{Users: []model.PlatformUser{restricted}}); err != nil || !ok {
 		t.Fatalf("prepare restricted user: %v", err)

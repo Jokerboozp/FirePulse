@@ -17,6 +17,6 @@ func lockQueue(path string) (*os.File, error) {
 	return f, nil
 }
 
-// File contents are flushed before atomic replacement. Windows does not expose
-// directory fsync through os.File; this queue promises process-restart recovery.
+// 原子替换前文件内容已完成落盘。Windows 不通过 os.File 暴露目录 fsync，
+// 因此队列在该平台上提供进程重启级恢复保证。
 func syncDirectory(string) error { return nil }

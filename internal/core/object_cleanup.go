@@ -6,11 +6,10 @@ import (
 	"iot-platform/internal/ports"
 )
 
-// objectCleanupBatch is how many queued files one cleanup pass deletes.
+// objectCleanupBatch 限制单次清理任务删除的待清理文件数量。
 const objectCleanupBatch = 200
 
-// DeleteObjectLater deletes a file whose record is gone; when the delete
-// fails the file is queued for CleanupObjectsOnce.
+// DeleteObjectLater 删除对应记录已移除的文件；若删除失败，则入队等待 CleanupObjectsOnce 重试。
 func (e *Engine) DeleteObjectLater(ctx context.Context, bucket, key string) {
 	if deleter, ok := e.Archive.(ports.ObjectDeleter); ok && deleter.DeleteObject(ctx, bucket, key) == nil {
 		return
@@ -20,7 +19,7 @@ func (e *Engine) DeleteObjectLater(ctx context.Context, bucket, key string) {
 	}
 }
 
-// CleanupObjectsOnce deletes queued files; it runs as a Jobs singleton.
+// CleanupObjectsOnce 删除队列中的待清理文件，作为 Jobs 单例任务运行。
 func (e *Engine) CleanupObjectsOnce(ctx context.Context) error {
 	deleter, ok := e.Archive.(ports.ObjectDeleter)
 	if !ok {

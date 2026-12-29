@@ -36,8 +36,7 @@ func TestIssueChatRunTokenCreatesRestrictedShortLivedToken(t *testing.T) {
 	}
 }
 
-// Business runs name tools through ports.MCPToolScope; it must produce the
-// same scopes the MCP endpoint checks.
+// 业务运行通过 ports.MCPToolScope 命名工具权限，其结果必须与 MCP 端点校验的权限一致。
 func TestPortsToolScopesMatchMCPScopes(t *testing.T) {
 	for _, scope := range MCPToolScopes() {
 		tool := strings.TrimPrefix(scope, "mcp:tool:")

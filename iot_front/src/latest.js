@@ -12,7 +12,7 @@ export function latest() {
       try {
         result = await task(controller.signal)
       } catch (error) {
-        // A failure of a request that a newer one replaced is stale too.
+        // 已被更新请求取代的旧请求即使失败也按过期处理。
         throw current === version ? error : stale()
       }
       if (current !== version) throw stale()

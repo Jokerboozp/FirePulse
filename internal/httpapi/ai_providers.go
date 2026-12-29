@@ -22,9 +22,8 @@ func disabledModelMessage(info ports.AIPluginInfo) string {
 	return "AI 模型尚未启用"
 }
 
-// A workflow engine can serve manifests and knowledge even with no active
-// model. Read the current provider on every request so saving a key takes
-// effect immediately, without probing a remote endpoint on the hot path.
+// 工作流引擎在无可用模型时仍可提供清单与知识库服务。
+// 每次请求直接读取当前 Provider，使保存密钥后立即生效，无需在热路径探测远端端点。
 func (s *Server) modelUnavailableReason() string {
 	if provider, ok := s.engine.AI.(ports.AIInspectable); ok {
 		return disabledModelMessage(provider.ProviderInfo())
@@ -135,8 +134,7 @@ func (s *Server) updateAIProviderConfig(w http.ResponseWriter, r *http.Request) 
 	}
 	current := s.aiProviderRuntime.CurrentConfig()
 	if s.aiProviderStore != nil {
-		// Another replica may have saved since this process last reconciled;
-		// the stored settings decide the kept API key and the rollback target.
+		// 自本进程上次同步以来其他副本可能已保存新配置；保留的 API Key 与回滚目标均以持久化配置为准。
 		if saved, found, err := s.aiProviderStore.LoadAIProviderConfig(r.Context()); err != nil {
 			problem(w, http.StatusServiceUnavailable, "读取已保存的模型配置失败，请稍后重试")
 			return
@@ -178,10 +176,10 @@ func (s *Server) updateAIProviderConfig(w http.ResponseWriter, r *http.Request) 
 	if in.APIKey != nil {
 		apiKey = strings.TrimSpace(*in.APIKey)
 	} else if provider == current.Provider && sameProviderURL(baseURL, current.BaseURL) {
-		// The stored key is only ever sent to the address it was saved for.
+		// 已保存的密钥仅会发送到其原绑定地址。
 		apiKey = current.APIKey
 	}
-	// Some compatible API services do not require an API key.
+	// 部分兼容 API 服务不要求提供 API Key。
 	if provider == "deepseek" && apiKey == "" {
 		problem(w, http.StatusUnprocessableEntity, "DeepSeek 必须填写 API Key")
 		return
@@ -222,9 +220,8 @@ func (s *Server) updateAIProviderConfig(w http.ResponseWriter, r *http.Request) 
 			if s.log != nil {
 				s.log.ErrorContext(r.Context(), "persist AI provider config", "provider", provider, "model", modelName, "error", err)
 			}
-			// Reconciliation pushes the stored configuration, so an unsaved
-			// switch would be undone silently a few seconds later; undo it now
-			// and report the configuration that actually stays in effect.
+			// 后台对账会下发已持久化配置，未落库的切换几秒后就会被静默覆盖；
+			// 因此立即回滚并向调用方反馈实际生效的配置。
 			s.rollbackAIProvider(current)
 			s.fail(w, r, err, "模型配置保存失败，原配置继续生效")
 			return
@@ -235,9 +232,8 @@ func (s *Server) updateAIProviderConfig(w http.ResponseWriter, r *http.Request) 
 	write(w, http.StatusOK, s.aiProviderConfigView(r, candidate, info))
 }
 
-// rollbackAIProvider restores the previous provider on the direct runtime and
-// every runtime instance. A failed restore is logged; reconciliation then
-// pushes the stored (previous) configuration.
+// rollbackAIProvider 在直连运行时与所有工作流运行时实例上恢复原 Provider。
+// 恢复失败时记录日志，后续由后台对账继续下发已存储的原配置。
 func (s *Server) rollbackAIProvider(previous ports.AIPluginConfig) {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
@@ -304,9 +300,8 @@ func (s *Server) testAIProvider(w http.ResponseWriter, r *http.Request) {
 	if s.aiProviderRuntime != nil {
 		current = s.aiProviderRuntime.CurrentConfig()
 	}
-	// The key is intentionally redacted from GET responses. When an
-	// administrator tests the already active API provider with a blank key,
-	// reuse the server-side key instead of forcing it to be entered again.
+	// GET 响应会刻意脱敏密钥；管理员测试当前已启用的 API Provider 且留空密钥时，
+	// 复用服务端保存的密钥，避免要求重复输入。
 	reuseStoredKey := strings.TrimSpace(in.APIKey) == "" && provider == strings.ToLower(strings.TrimSpace(current.Provider))
 	if strings.TrimSpace(in.Question) == "" {
 		in.Question = "请用一句话说明你已经连接到消防物联网 AI 测试台。"
@@ -328,7 +323,7 @@ func (s *Server) testAIProvider(w http.ResponseWriter, r *http.Request) {
 		problem(w, http.StatusUnprocessableEntity, err.Error())
 		return
 	}
-	// The stored key is only ever sent to the address it was saved for.
+	// 已保存的密钥仅会发送到其原绑定地址。
 	if reuseStoredKey && sameProviderURL(baseURL, current.BaseURL) {
 		in.APIKey = current.APIKey
 	}
@@ -385,7 +380,7 @@ func safeProviderTestError(err error) (string, string) {
 	return "AI_PROVIDER_REQUEST_FAILED", "模型服务请求失败，请检查地址、接口密钥、模型和服务状态"
 }
 
-// sameProviderURL compares model service addresses ignoring a trailing slash.
+// sameProviderURL 忽略末尾斜杠比较两个模型服务地址是否相同。
 func sameProviderURL(a, b string) bool {
 	return strings.TrimRight(strings.TrimSpace(a), "/") == strings.TrimRight(strings.TrimSpace(b), "/")
 }

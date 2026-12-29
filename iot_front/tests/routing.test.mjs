@@ -28,7 +28,7 @@ test('simple navigation targets survive refresh; complex objects stay out of the
   assert.deepEqual(resolve(path), { page: 'raw', detail: { deviceId: 'device 1', rawMessageId: 'raw/1' } })
   assert.deepEqual(resolve('/alarms/a1?deviceId=d1&other=x'), { page: 'alarms', detail: { alarmId: 'a1', deviceId: 'd1' } })
   assert.equal(renderLocation('rules', { ruleDraft: { name: 'x' } }), '/rules')
-  // An address that already carries page state keeps only the alarm detail.
+  // 已携带页面状态的地址仅保留告警详情定位。
   assert.deepEqual(resolve('/alarms/a1?deviceId=d1&s.page=2'), { page: 'alarms', detail: { alarmId: 'a1' } })
 })
 

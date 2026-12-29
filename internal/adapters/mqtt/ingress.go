@@ -15,8 +15,8 @@ import (
 type ingressHandler func(context.Context, string, []byte) error
 type rejected struct{ error }
 
-// Reject explicitly marks a permanent validation/authorization failure. Unknown
-// errors (including storage/network failures) remain retryable by default.
+// Reject 显式标记永久性校验或鉴权失败。
+// 未知错误（包括存储或网络故障）默认仍视为可重试。
 func Reject(err error) error {
 	if err == nil {
 		return nil
@@ -93,18 +93,15 @@ func (c *Client) receive(m mqtt.Message) {
 	case len(m.Payload()) > 128<<10:
 		reason = "payload_too_large"
 	case len(m.Payload()) == 0 && applyStateTopicIdentity(m.Topic(), &model.DeviceState{}) == nil:
-		// An empty retained publication (capacity cleanup) clears the state
-		// snapshot; live subscribers receive it too. It carries no state, so
-		// it is neither ingested nor quarantined, whose identical repeats
-		// would otherwise fail every later receipt and readiness.
+		// 空的 retained 发布（容量清理）用于清除状态快照，在线订阅者同样会收到。
+		// 它不携带有效状态，因此既不摄入也不隔离，避免后续重复消息导致持续失败和就绪异常。
 		c.logger().Debug("MQTT device state clear ignored", "topic", m.Topic())
 		m.Ack()
 		return
 	case m.Retained():
 		if applyStateTopicIdentity(m.Topic(), &model.DeviceState{}) == nil {
-			// The platform publishes retained state for realtime subscribers.
-			// Resubscription replays these snapshots; never ingest them as new
-			// device reports or warn once per historical device at startup.
+			// 平台会为实时订阅者发布 retained 状态；重订阅时会重放这些快照，
+			// 不得将其当作新的设备上报摄入，也不应在启动时为每台历史设备打印告警日志。
 			c.logger().Debug("MQTT retained device state snapshot ignored", "topic", m.Topic())
 			m.Ack()
 			return
@@ -117,16 +114,14 @@ func (c *Client) receive(m mqtt.Message) {
 		return
 	}
 	if c.inbox != nil {
-		// Paho v1's ACK closure belongs to this delivery callback's connection.
-		// Keep the callback alive through fsync + ACK: after it returns the
-		// router may close its ACK channel during disconnect/reconnect.
-		// Business processing still runs on the durable queue's parallel lanes.
+		// Paho v1 的 ACK 闭包绑定于本次投递回调所属连接。
+		// 保持回调存活直至完成 fsync + ACK：回调返回后，路由层可能在断连/重连时关闭其 ACK 通道。
+		// 实际业务处理仍在持久化队列的并行分片上异步执行。
 		c.persist(m)
 		return
 	}
-	// Preserve the legacy embedded/test constructor semantics. Production uses
-	// the durable constructor above; no asynchronous ACK is sent to a closed
-	// Paho session from these background workers.
+	// 保留旧版内嵌/测试构造函数的语义。生产环境使用上方的持久化路径，
+	// 这些后台 Worker 不会向已关闭的 Paho 会话发送异步 ACK。
 	topic, payload, at := m.Topic(), append([]byte(nil), m.Payload()...), time.Now().UnixMilli()
 	c.enqueue(topic, func() {
 		if err := c.handle(topic, payload, at); err != nil {
@@ -135,7 +130,7 @@ func (c *Client) receive(m mqtt.Message) {
 	})
 }
 
-// persist acknowledges a delivery only after it is durably in the inbox.
+// persist 仅在消息持久化写入收件箱后才进行确认。
 func (c *Client) persist(m mqtt.Message) {
 	if err := c.inbox.put(m.Topic(), m.Payload()); err != nil {
 		if errors.Is(err, durablequeue.ErrQuarantined) {
@@ -152,8 +147,7 @@ func (c *Client) persist(m mqtt.Message) {
 
 type receptionKey struct{}
 
-// ReceivedAt is the first durable transport reception, independent of a later
-// retry's processing time. It is set only by the MQTT adapter.
+// ReceivedAt 返回首次持久化传输接收时间，与后续重试的处理时间无关，仅由 MQTT 适配器写入。
 func ReceivedAt(ctx context.Context) int64 { v, _ := ctx.Value(receptionKey{}).(int64); return v }
 func (c *Client) handle(topic string, payload []byte, receivedAt int64) error {
 	c.routeMu.RLock()
@@ -185,9 +179,9 @@ func (c *Client) retryConnection() {
 		if !c.pause(time.Second) {
 			return
 		}
-		// Expire the read to enter Paho's normal connection-loss path.
-		// Paho suppresses a local Close error; Disconnect()+Connect() can
-		// overlap cleanup. A read timeout triggers its reconnect state machine.
+		// 主动令读操作超时，以进入 Paho 的常规断连处理路径。
+		// Paho 会吞掉本地 Close 错误，而 Disconnect()+Connect() 可能与清理过程重叠；
+		// 读超时能够稳定触发其重连状态机。
 		c.connMu.Lock()
 		if c.conn != nil {
 			_ = c.conn.SetReadDeadline(time.Now())

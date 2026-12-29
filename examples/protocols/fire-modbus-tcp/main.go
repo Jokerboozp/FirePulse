@@ -16,12 +16,12 @@ import (
 
 // Modbus TCP MBAP + PDU 帧结构（功能码 0x03 / 0x04 读寄存器应答）：
 //
-//	[0..1] Transaction ID (uint16 BE)
-//	[2..3] Protocol ID = 0x0000
-//	[4..5] Length = remaining bytes from UnitID (uint16 BE)
-//	[6]    Unit ID (站号 -> modbus-unit-<id>)
-//	[7]    Function Code (0x03 保持寄存器 / 0x04 输入寄存器)
-//	[8]    Byte Count (10 bytes = 5 个 16 位寄存器)
+//	[0..1] 事务标识 Transaction ID (uint16 BE)
+//	[2..3] 协议标识 Protocol ID = 0x0000
+//	[4..5] 长度 Length = 从 UnitID 起的剩余字节数 (uint16 BE)
+//	[6]    单元标识 Unit ID (站号 -> modbus-unit-<id>)
+//	[7]    功能码 Function Code (0x03 保持寄存器 / 0x04 输入寄存器)
+//	[8]    字节计数 Byte Count (10 字节 = 5 个 16 位寄存器)
 //	[9..10]  Reg0: 管网水压 (uint16 BE, 0.1 kPa)
 //	[11..12] Reg1: 水箱液位 (uint16 BE, 0.01 m)
 //	[13..14] Reg2: 剩余电流 (uint16 BE, mA)

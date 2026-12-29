@@ -222,7 +222,7 @@ func (s *Server) productProtocolBindingImpact(w http.ResponseWriter, r *http.Req
 		return
 	}
 
-	// Affected devices & online/offline breakdown (respecting caller's device scope).
+	// 统计受影响设备及在线/离线分布（遵循调用方的设备范围约束）。
 	const pageSize = 500
 	filter := ports.DeviceFilter{
 		TenantID:         tenant,
@@ -265,7 +265,7 @@ func (s *Server) productProtocolBindingImpact(w http.ResponseWriter, r *http.Req
 		}
 	}
 
-	// Compare current product properties against target release properties.
+	// 对比当前产品物模型属性与目标协议版本属性。
 	currentProps := map[string]model.ThingField{}
 	if product.ThingModel != nil {
 		for _, f := range product.ThingModel.Properties {
@@ -305,7 +305,7 @@ func (s *Server) productProtocolBindingImpact(w http.ResponseWriter, r *http.Req
 	slices.Sort(removedProps)
 	slices.Sort(changedProps)
 
-	// Find alarm rules referencing removed properties.
+	// 查找引用了将被移除属性的告警规则。
 	removedSet := map[string]bool{}
 	for _, id := range removedProps {
 		removedSet[id] = true
@@ -418,7 +418,7 @@ func (s *Server) regressProtocolReleaseV2(w http.ResponseWriter, r *http.Request
 		problem(w, 422, "仅支持对预编译 Go 协议包或标准协议执行回归测试")
 		return
 	}
-	// Resolve current active release for comparison if different from target.
+	// 若目标版本与当前生效版本不同，加载当前版本作为对比基线。
 	var baseline *model.ProtocolRelease
 	if binding, bErr := s.engine.Repo.GetProductProtocolBinding(ctx, tenant, in.ProductID); bErr == nil && (binding.ProtocolID != protocolID || binding.Version != version) {
 		if rel, rErr := s.engine.Repo.GetProtocolRelease(ctx, tenant, binding.ProtocolID, binding.Version); rErr == nil && parser.ManagedParserType(rel.ParserType) {
@@ -438,7 +438,7 @@ func (s *Server) regressProtocolReleaseV2(w http.ResponseWriter, r *http.Request
 		RawMessageID string         `json:"rawMessageId"`
 		DeviceID     string         `json:"deviceId"`
 		ReceivedAt   int64          `json:"receivedAt"`
-		Status       string         `json:"status"` // passed | changed | failed
+		Status       string         `json:"status"` // 状态：passed（通过）| changed（结果变化）| failed（失败）
 		MessageType  string         `json:"messageType,omitempty"`
 		Properties   map[string]any `json:"properties,omitempty"`
 		AddedKeys    []string       `json:"addedKeys,omitempty"`
@@ -618,7 +618,7 @@ func (s *Server) switchProduct(r *http.Request, protocolID, version, productID s
 	}
 	shim := legacyProtocolShim(release)
 	product.ProtocolPackageID = shim.ID
-	// A dual-network protocol keeps the network the template was narrowed to.
+	// 双网络协议保留设备模板已收窄选定的具体网络类型。
 	if narrowed := strings.ToUpper(product.Transport); !((release.Transport == "MQTT_HTTP" && (narrowed == "MQTT" || narrowed == "HTTP")) || (strings.EqualFold(release.Transport, "TCP_UDP") && (narrowed == "TCP" || narrowed == "UDP"))) {
 		product.Transport = release.Transport
 	}

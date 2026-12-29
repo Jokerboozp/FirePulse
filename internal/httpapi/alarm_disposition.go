@@ -20,7 +20,7 @@ const (
 	alarmAIQualityPath  = "/api/v1/alarms/statistics/ai-analysis"
 	alarmExportPath     = "/api/v1/alarms/export"
 	alarmMonthlyPath    = "/api/v1/alarms/reports/monthly"
-	// alarmExportFlushRows is how often the export pushes rows to the client.
+	// alarmExportFlushRows 控制导出时每隔多少行向客户端刷写一次缓冲。
 	alarmExportFlushRows = 500
 )
 
@@ -78,8 +78,7 @@ func (s *Server) verifyAlarm(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// reportFilter selects the alarms that triggered within [start, end); the
-// repository applies the request's device scope.
+// reportFilter 筛选在 [start, end) 内触发的告警，设备范围由仓储按请求上下文自动过滤。
 func reportFilter(r *http.Request) ports.AlarmFilter {
 	q := r.URL.Query()
 	end := time.Now().UnixMilli()
@@ -93,9 +92,8 @@ func reportFilter(r *http.Request) ports.AlarmFilter {
 	return ports.AlarmFilter{TenantID: claims(r).TenantID, Status: q.Get("status"), Level: q.Get("level"), DeviceID: q.Get("deviceId"), Start: start, End: end}
 }
 
-// alarmStatistics reports verification results, the false alarm rate, the
-// devices with most false alarms, and how long acknowledgement and
-// verification took. The store aggregates every matching alarm.
+// alarmStatistics 统计核实结论、误报率、高频误报设备以及确认/核实耗时，
+// 由存储层对全部匹配告警聚合计算。
 func (s *Server) alarmStatistics(w http.ResponseWriter, r *http.Request) {
 	stats, err := s.engine.Repo.AlarmDispositionStats(r.Context(), reportFilter(r))
 	if err != nil {
@@ -106,8 +104,7 @@ func (s *Server) alarmStatistics(w http.ResponseWriter, r *http.Request) {
 	write(w, 200, stats)
 }
 
-// alarmAIQuality compares the AI risk level each verified alarm had with its
-// verification result, within the requester's device scope.
+// alarmAIQuality 在请求方设备范围内对比已核实告警的 AI 风险等级与人工核实结论。
 func (s *Server) alarmAIQuality(w http.ResponseWriter, r *http.Request) {
 	outcomes, err := s.engine.Repo.AIAnalysisOutcomes(r.Context(), reportFilter(r), strings.TrimSpace(r.URL.Query().Get("promptVersion")))
 	if err != nil {
@@ -118,10 +115,8 @@ func (s *Server) alarmAIQuality(w http.ResponseWriter, r *http.Request) {
 	write(w, 200, map[string]any{"stats": model.SummarizeAIAnalysis(outcomes), "outcomes": outcomes})
 }
 
-// exportAlarms streams the alarms of the period as UTF-8 CSV with a BOM, so
-// spreadsheet software opens the Chinese text correctly. A failure after the
-// first row aborts the response, so the client sees an error instead of a
-// silently shortened file.
+// exportAlarms 将时段内告警流式导出为带 BOM 的 UTF-8 CSV，确保表格软件正确识别中文。
+// 写出首行后若发生错误则主动中止响应，让客户端明确感知失败而非拿到被静默截断的文件。
 func (s *Server) exportAlarms(w http.ResponseWriter, r *http.Request) {
 	filter := reportFilter(r)
 	filter.Summary = true
@@ -174,8 +169,7 @@ func (s *Server) exportAlarms(w http.ResponseWriter, r *http.Request) {
 	s.audit(r, "alarm.export", "alarm", "", map[string]any{"rows": rows})
 }
 
-// alarmMonthlyReport renders the PDF report of ?month=YYYY-MM (default: the
-// previous month, Beijing time) within the request's device scope.
+// alarmMonthlyReport 在请求方设备范围内生成 ?month=YYYY-MM（默认北京时间上月）的 PDF 月报。
 func (s *Server) alarmMonthlyReport(w http.ResponseWriter, r *http.Request) {
 	now := time.Now().In(model.ReportZone)
 	month := time.Date(now.Year(), now.Month(), 1, 0, 0, 0, 0, model.ReportZone).AddDate(0, -1, 0)

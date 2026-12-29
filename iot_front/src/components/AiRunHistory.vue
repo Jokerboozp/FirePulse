@@ -28,7 +28,7 @@ const workflowOptions = computed(() => {
   for (const row of usage.value) ids.add(row.workflowId)
   return [...ids].map(id => ({ id, label: workflowName(id) }))
 })
-// Totals per workflow over the selected period, largest token use first.
+// 所选时间范围内按工作流汇总的统计数据，按 Token 总用量降序排列。
 const usageTotals = computed(() => {
   const byWorkflow = new Map()
   for (const row of usage.value) {

@@ -13,8 +13,7 @@ import (
 	"iot-platform/internal/model"
 )
 
-// defaultAlarmHistoryProperties are checked for products without a thing
-// model declaring numeric properties.
+// defaultAlarmHistoryProperties 用于尚未在物模型中声明数值属性的产品。
 var defaultAlarmHistoryProperties = []string{"temperature", "smoke", "water_pressure", "voltage", "current", "gas"}
 
 const (
@@ -23,14 +22,12 @@ const (
 	alarmHistoryRecentMs    = 10 * 60 * 1000
 	alarmHistoryHourMs      = 60 * 60 * 1000
 	alarmHistoryDayMs       = 24 * 60 * 60 * 1000
-	// alarmHistoryMaxProperties bounds the properties read for one alarm.
+	// alarmHistoryMaxProperties 限制单条告警最多读取的历史属性数量。
 	alarmHistoryMaxProperties = 12
 )
 
-// alarmHistoryProperties chooses the properties an alarm analysis reads: the
-// product's numeric thing-model properties, those named by the triggering
-// rule first, then those with alarm thresholds. Without a thing model the
-// default measurements are used.
+// alarmHistoryProperties 挑选告警研判需要读取的属性：优先取产品物模型中的数值属性，
+// 按“触发规则引用属性 → 带告警阈值属性 → 其他属性”排序；无物模型时回退到默认监测属性。
 func alarmHistoryProperties(product *model.Product, ruleFields []string) []model.ThingField {
 	if product == nil || product.ThingModel == nil {
 		out := make([]model.ThingField, 0, len(defaultAlarmHistoryProperties))
@@ -68,11 +65,9 @@ func alarmHistoryProperties(product *model.Product, ruleFields []string) []model
 	return out
 }
 
-// alarmPropertyHistory reads each property once for the last 24 hours and
-// condenses it: the latest value, recent points and per-window statistics,
-// with the thing model's unit, valid range and alarm thresholds. This keeps
-// the query count at one per property and the prompt within the model's
-// context instead of repeating overlapping raw windows.
+// alarmPropertyHistory 对每个属性仅查询一次最近 24 小时历史并浓缩为最新值、近期点位
+// 及分时段统计，同时附带物模型单位、有效量程与告警阈值。这样每个属性只发一次查询，
+// 且可将提示词控制在模型上下文预算内，避免重复拉取重叠时间窗口。
 func (e *Service) alarmPropertyHistory(ctx context.Context, alarm model.Alarm, product *model.Product, ruleFields []string) []map[string]any {
 	end := alarm.LastTriggeredAt
 	fields := alarmHistoryProperties(product, ruleFields)
@@ -110,7 +105,7 @@ func (e *Service) alarmPropertyHistory(ctx context.Context, alarm model.Alarm, p
 	return out
 }
 
-// thingFieldSemantics is the thing-model context of one property.
+// thingFieldSemantics 提取单个属性的物模型语义信息。
 func thingFieldSemantics(field model.ThingField) map[string]any {
 	out := map[string]any{}
 	if field.Name != "" {
@@ -169,8 +164,7 @@ func summarizePropertyHistory(property string, items []map[string]any, end int64
 	return summary
 }
 
-// historyStats summarises points newer than since: min/max/mean for numbers,
-// value counts otherwise (for example smoke true/false).
+// historyStats 汇总 since 之后的数据点：数值型计算最小/最大/均值，其余类型（如烟感布尔值）统计各值出现次数。
 func historyStats(points []historyPoint, since int64) map[string]any {
 	count := 0
 	numeric := 0

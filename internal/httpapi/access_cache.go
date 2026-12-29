@@ -8,18 +8,16 @@ import (
 	"iot-platform/internal/model"
 )
 
-// accessCache keeps each tenant's access state for request authorization.
-// Every lookup first reads the tenant's access and site revisions (two
-// primary-key queries) and reuses the cached state only while both are
-// unchanged, so a user, role, key or device placement change still takes
-// effect on the very next request.
+// accessCache 缓存各租户用于请求鉴权的访问控制状态。
+// 每次查询先读取租户的权限与站点版本号（两次主键查询），仅在两者均未变化时复用缓存，
+// 确保用户、角色、密钥或设备点位变更在紧接着的下一次请求立即生效。
 type accessCache struct {
 	mu      sync.Mutex
 	entries map[string]cachedAccess
 }
 
-// maxCachedAccess bounds the cache: tenant strings arrive in unauthenticated
-// API keys, so they must not grow process memory without limit.
+// maxCachedAccess 限制缓存条目上限：租户标识可能来自未认证的 API Key，
+// 防止进程内存被无限制撑大。
 const maxCachedAccess = 4096
 
 type cachedAccess struct {
@@ -43,10 +41,9 @@ func hasUnitGrants(state model.AccessState) bool {
 	return false
 }
 
-// authorizationAccess returns the tenant's current access state for
-// read-only use; callers must not modify it. Unit grants stay as unit IDs;
-// scopeFor resolves them with the site index cached with the state.
-// Handlers that change access load a private copy with LoadAccessState.
+// authorizationAccess 返回租户当前的只读访问控制状态；调用方不得修改。
+// 单位授权保留为单位 ID，由 scopeFor 结合随状态缓存的站点索引展开。
+// 修改权限的处理函数须通过 LoadAccessState 加载独立副本。
 func (s *Server) authorizationAccess(ctx context.Context, tenant string) (cachedAccess, error) {
 	store, err := s.accessStore()
 	if err != nil {
@@ -80,8 +77,7 @@ func (s *Server) authorizationAccess(ctx context.Context, tenant string) (cached
 		return cachedAccess{}, err
 	}
 	if revision == 0 && len(state.Users) == 0 && len(state.Roles) == 0 && len(state.APIKeys) == 0 {
-		// A tenant without stored access grants nobody anything; caching it
-		// would only let invented tenant names fill the cache.
+		// 没有存储权限记录的租户不向任何人授予权限；缓存它只会让伪造的租户名占满缓存。
 		return entry, nil
 	}
 	s.access.mu.Lock()
@@ -101,7 +97,7 @@ func (s *Server) authorizationAccess(ctx context.Context, tenant string) (cached
 	return entry, nil
 }
 
-// Keep the unit index with its authorization snapshot, even after cache eviction.
+// 将单位索引与鉴权快照一并保留，即使缓存淘汰后仍保持一致。
 func (s *Server) accessSnapshot(ctx context.Context, tenant string, state model.AccessState) (cachedAccess, error) {
 	hasUnits := hasUnitGrants(state)
 	entry := cachedAccess{state: state, hasUnits: hasUnits}

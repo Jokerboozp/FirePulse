@@ -21,16 +21,14 @@ import (
 	"iot-platform/internal/ports"
 )
 
-// InspectDeviceHealth builds a deterministic health snapshot first, then asks
-// the configured model for a narrative. The deterministic portion remains
-// useful when AI is unavailable and prevents the model from inventing device
-// counts or last-seen times.
+// InspectDeviceHealth 先生成确定性设备健康快照，再交由模型归纳结论与建议。
+// 确定性快照在 AI 不可用时依然完整可用，并防止模型编造设备数量或最后上报时间。
 func (e *Service) InspectDeviceHealth(ctx context.Context, tenantID string) (model.DeviceHealthReport, error) {
 	return e.InspectDeviceHealthFromCheckpoint(ctx, tenantID, model.InspectionScope{}, nil, nil)
 }
 
-// InspectDeviceHealthFromCheckpoint resumes the advice stage after a durable snapshot.
-// Authorization runs again for the identity performing the recovery.
+// InspectDeviceHealthFromCheckpoint 从持久化快照恢复 AI 建议生成阶段，
+// 并对执行恢复的身份重新进行权限校验。
 func (e *Service) InspectDeviceHealthFromCheckpoint(ctx context.Context, tenantID string, scope model.InspectionScope, snapshot *model.DeviceHealthReport, save func(model.DeviceHealthReport) error) (model.DeviceHealthReport, error) {
 	ctx, err := e.authorize(ctx, tenantID, WorkflowHealthInspection)
 	if err != nil {
@@ -160,8 +158,7 @@ func (e *Service) scanHealth(ctx context.Context, req plugin.InspectionRequest, 
 			if seen[d.ID] {
 				continue
 			}
-			// Intentionally disabled devices (or children under a disabled gateway)
-			// always report OFFLINE and must not be flagged as inspection defects.
+			// 主动停用的设备（或已停用网关下的子设备）始终处于 OFFLINE，不计入巡检缺陷。
 			if strings.EqualFold(d.Status, "DISABLED") || (d.GatewayID != "" && gatewayStatus[strings.TrimSpace(d.GatewayID)] == "DISABLED") {
 				seen[d.ID] = true
 				continue
@@ -299,7 +296,7 @@ func (e *Service) scanUnregisteredHealthDevices(ctx context.Context, tenantID st
 	}
 }
 
-// applyGatewayOfflineCascade detects gateway-to-child offline cascade and elevates gateway risk.
+// applyGatewayOfflineCascade 识别网关到子设备的级联离线并提升故障网关的风险等级。
 func applyGatewayOfflineCascade(items []model.DeviceHealthItem, deviceRole, deviceGateway map[string]string, nonOfflineHighCount map[string]int) map[string]bool {
 	downgraded := map[string]bool{}
 	itemByID := make(map[string]int, len(items))
@@ -361,7 +358,7 @@ func summarizeInspectionCounts(items []model.DeviceHealthItem, alarmCount int) m
 	return counts
 }
 
-// markRepeatedFindings compares with the previous succeeded tenant-wide report of identical scope.
+// markRepeatedFindings 与上一次同范围已成功的租户巡检报告比对，标记复发隐患。
 func (e *Service) markRepeatedFindings(ctx context.Context, tenantID string, scope model.InspectionScope, items []model.DeviceHealthItem, counts map[string]int) {
 	prev, err := e.engine.Repo.LatestHealthInspectionSummary(ctx, tenantID, "succeeded")
 	if err != nil || !reflect.DeepEqual(prev.Report.Scope, scope) {
@@ -442,10 +439,8 @@ func neutralHealthItem(deviceID, deviceName, productID string, state model.Devic
 	}
 }
 
-// normalizeFindingKey collapses standalone numeric values (integers/decimals)
-// into '#' so persistent defects with changing measurements (e.g. battery
-// 18.5% -> 15.2% or 3 -> 4 alarms) still match across consecutive runs without
-// conflating distinct properties like temp1 vs temp2.
+// normalizeFindingKey 将独立数值（整数/小数）归约为 '#'，使读数变化中的持续隐患
+// （如电量 18.5% → 15.2% 或告警 3 → 4 条）在相邻巡检间仍能匹配，同时不混淆 temp1 与 temp2 等不同测点。
 func normalizeFindingKey(finding string) string {
 	runes := []rune(strings.TrimSpace(finding))
 	var b strings.Builder
@@ -512,8 +507,7 @@ func healthItem(deviceID, deviceName, productID string, state model.DeviceState,
 	return model.DeviceHealthItem{DeviceID: deviceID, DeviceName: deviceName, ProductID: productID, BusinessStatus: status, DataStatus: state.DataStatus, LastSeenAt: state.LastSeenAt, ActiveAlarmCount: activeAlarmCount, Severity: severity, Findings: findings}
 }
 
-// withSignals adds a device's health signals to its findings; a healthy
-// device with signals needs attention.
+// withSignals 将设备健康异常信号合并到巡检发现中；原本正常的设备出现信号后转为需关注。
 func withSignals(item model.DeviceHealthItem, signals []model.DeviceSignal) model.DeviceHealthItem {
 	if len(signals) == 0 {
 		return item
@@ -532,16 +526,14 @@ func withSignals(item model.DeviceHealthItem, signals []model.DeviceSignal) mode
 	return item
 }
 
-// inspectionPageSize is how many devices or states one inspection query reads.
+// inspectionPageSize 控制单次巡检分页查询读取的设备或状态条数。
 const inspectionPageSize = 500
 
-// inspectionPromptLimit caps how many devices are written into the model
-// prompt: a large tenant would otherwise bloat input tokens and exhaust
-// reasoning-model output budgets before emitting final advice.
+// inspectionPromptLimit 限制写入模型提示词的代表性异常设备数，
+// 防止大租户输入 Token 膨胀并耗尽推理模型的输出预算。
 const inspectionPromptLimit = 20
 
-// inspectionRetrievalQuery asks for maintenance guidance on the products and
-// findings that need attention, not for the snapshot itself.
+// inspectionRetrievalQuery 基于需关注的产品和缺陷摘要构造知识检索词，而不直接发送快照正文。
 func inspectionRetrievalQuery(items []model.DeviceHealthItem) string {
 	var terms []string
 	for _, item := range items {
@@ -586,9 +578,8 @@ func inspectionPromptSnapshotWithLimit(now int64, counts map[string]int, items [
 			omitted++
 			continue
 		}
-		// Prompt copies omit verbose raw checker evidence maps; item.Findings
-		// already carries the human-readable defect summaries while full
-		// report.Items retains raw evidence for UI/PDF export.
+		// 提示词副本省略冗长的原始巡检证据映射：item.Findings 已包含人类可读的缺陷摘要，
+		// 完整 report.Items 仍保留原始证据供界面与 PDF 导出使用。
 		compact := item
 		compact.Evidence = nil
 		selected = append(selected, compact)
@@ -609,9 +600,8 @@ func inspectionPromptSnapshotWithLimit(now int64, counts map[string]int, items [
 	return snapshot
 }
 
-// buildInspectionPrompt fits the health snapshot within the AI input budget
-// (leaving room for retrieved knowledge evidence) by shrinking the detailed
-// device list while preserving full-fleet aggregate counts.
+// buildInspectionPrompt 通过逐步缩减详细设备列表（同时保留全量聚合统计）将健康快照压入
+// AI 输入预算，为后续追加知识证据预留空间。
 func buildInspectionPrompt(now int64, report model.DeviceHealthReport) (string, *ports.AIReview) {
 	const maxPromptBytes = 22 << 10
 	const maxPromptUnits = 15000

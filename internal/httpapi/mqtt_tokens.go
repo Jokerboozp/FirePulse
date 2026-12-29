@@ -13,11 +13,10 @@ import (
 
 func (s *Server) mqttToken(w http.ResponseWriter, r *http.Request) {
 	c := claims(r)
-	// Only the built-in administrator reaches this handler (allowsRoute
-	// refuses managed users), so the tenant-wide wildcard subscriptions
-	// never reach an account limited to some devices.
+	// 仅内置管理员可到达此 handler（allowsRoute 会拒绝托管用户），
+	// 因此租户级通配符订阅不会下发给仅限部分设备的账户。
 	scope := []string{fmt.Sprintf("/iot/parsed/%s/#", c.TenantID), fmt.Sprintf("/iot/alarm/%s/#", c.TenantID), fmt.Sprintf("/iot/device/state/%s/#", c.TenantID), fmt.Sprintf("/iot/ui-action/%s", c.TenantID)}
-	// Broker-only credentials: never usable as a console token.
+	// 仅限 Broker 使用的凭据：绝不可用作控制台令牌。
 	token, err := s.auth.IssueBrowserMQTT(c.Username, c.TenantID, scope, 15*time.Minute)
 	if err != nil {
 		s.fail(w, r, err, "创建消息令牌失败")
@@ -26,10 +25,9 @@ func (s *Server) mqttToken(w http.ResponseWriter, r *http.Request) {
 	write(w, 200, map[string]any{"username": auth.BrowserMQTTUsername(c.Username), "token": token, "expiresIn": 900, "subscriptions": scope, "websocketUrl": s.mqttWebSocketURL(r)})
 }
 
-// standardDeviceTokenTTL keeps standard device tokens short unless revoked
-// credentials can be banned and kicked at the broker at once; the broker
-// disconnects a session when its token expires, so short tokens force every
-// device to reconnect that often.
+// standardDeviceTokenTTL 在无法于 Broker 端即时封禁并踢出已吊销凭据时，
+// 将标准设备令牌保持较短有效期；令牌过期时 Broker 会断开会话，因此过短的
+// 有效期会迫使所有设备频繁重连。
 func (s *Server) standardDeviceTokenTTL() time.Duration {
 	if s.onboarding.RevokeUsername == nil {
 		return 5 * time.Minute

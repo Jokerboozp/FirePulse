@@ -221,7 +221,7 @@ func TestAIProviderTestDoesNotApplyAndReusesActiveKey(t *testing.T) {
 	runtime := &providerConfigTestRuntime{config: active}
 	engine := core.New(devicescope.Wrap(repo), archive, local.NewBus(), local.NewRealtime(), parser.NewRegistry(parser.JSONParser{}), slog.New(slog.NewTextHandler(io.Discard, nil)))
 	engine.AI = runtime
-	// A newly supplied endpoint must work without an address allowlist.
+	// 新提供的模型端点无需地址白名单即可直接测试。
 	api := New(config.Config{DevMode: true}, engine, metrics.New(), slog.New(slog.NewTextHandler(io.Discard, nil)))
 	api.AIPlugins = aiadapter.NewProviderRegistry()
 	api.SetAIProviderRuntime(runtime)
@@ -285,7 +285,7 @@ func TestAIAnalysisJobReportsProgressAndPersistsResult(t *testing.T) {
 	close(release)
 	deadline := time.Now().Add(2 * time.Second)
 	for time.Now().Before(deadline) {
-		// A second API instance on the same store stands in for a restart or replica.
+		// 在同一存储上新建第二个 API 实例，模拟服务重启或另一副本。
 		current, found, loadErr := New(config.Config{DevMode: true}, engine, metrics.New(), slog.New(slog.NewTextHandler(io.Discard, nil))).loadAIAnalysisJob(context.Background(), "tenant-a", "alarm-progress", model.AIAnalysisScopeNone)
 		if loadErr != nil || !found {
 			t.Fatalf("stored job not readable: found=%v err=%v", found, loadErr)
@@ -381,8 +381,7 @@ func TestAIAnalysisProgressCanBeLoadedWithoutJobID(t *testing.T) {
 	}
 }
 
-// A running job whose process stopped heartbeating is reported as interrupted,
-// and a new run can start for that alarm.
+// 执行进程停止心跳的运行中任务应报告为中断，且允许为该告警重新发起新一轮研判。
 func TestStaleAIAnalysisJobIsMarkedInterrupted(t *testing.T) {
 	repo := memory.NewRepository()
 	engine := &core.Engine{Repo: devicescope.Wrap(repo), Clock: ports.RealClock{}, Bus: local.NewBus(), Realtime: local.NewRealtime()}
@@ -493,8 +492,7 @@ func TestHealthInspectionPDFDownload(t *testing.T) {
 	}
 }
 
-// Repeated downloads of one report render it once; when every render slot is
-// taken the caller gets errPDFBusy instead of queueing without bound.
+// 同一份报告的重复下载只渲染一次；当所有渲染槽均被占用时，直接返回 errPDFBusy 而非无限排队。
 func TestInspectionPDFCacheRendersOnceAndBoundsConcurrency(t *testing.T) {
 	c := newInspectionPDFCache()
 	var renders atomic.Int32
@@ -578,8 +576,7 @@ func TestHealthInspectionJobCanBeLoadedWithoutJobID(t *testing.T) {
 	t.Fatal("health inspection job did not complete")
 }
 
-// Inspection progress and results live in the repository, so a restarted
-// process or another replica sees the same job and the running-job guard.
+// 巡检进度与结果保存在仓储中，因此重启后的进程或其他副本会看到同一任务及并发运行防重锁。
 func TestHealthInspectionJobIsSharedAcrossServerInstances(t *testing.T) {
 	repo := memory.NewRepository()
 	archive, err := local.NewArchive(t.TempDir())
@@ -635,7 +632,7 @@ func TestHealthInspectionStaleRunningJobIsMarkedInterrupted(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// A job left running by a process that stopped heartbeating.
+	// 模拟执行进程停止心跳后遗留的运行中任务。
 	old := time.Now().Add(-2 * healthInspectionStaleAfter).UnixMilli()
 	if _, err = repo.CreateHealthInspectionJob(context.Background(), model.HealthInspectionJob{ID: "inspection_job_orphan", TenantID: "tenant-a", Status: "running", Progress: 40, StartedAt: old, UpdatedAt: old}); err != nil {
 		t.Fatal(err)
@@ -666,7 +663,7 @@ func TestHealthInspectionStaleRunningJobIsMarkedInterrupted(t *testing.T) {
 	}
 	requestJSON(t, server.Client(), http.MethodPost, server.URL+"/api/v1/ai/health-inspection/run?resumeJobId=wrong", token, map[string]any{}, http.StatusConflict)
 
-	// Before checkpoints existed, an interrupted job was saved as a failure.
+	// 引入检查点机制前，中断的任务会被保存为失败状态。
 	legacy := model.HealthInspectionJob{ID: "old-failure", TenantID: "other", Status: "failed", Stage: "failed", Message: "智能巡检已中断", Progress: 100, FinishedAt: old}
 	if ok, e := repo.CreateHealthInspectionJob(context.Background(), legacy); e != nil || !ok {
 		t.Fatal(e)
@@ -706,7 +703,7 @@ func installEndpointWorkflows(engine *core.Engine) *localWorkflows {
 	return workflows
 }
 
-// testRunIdentity is an unmanaged caller allowed every MCP tool scope.
+// testRunIdentity 表示允许所有 MCP 工具范围的非托管调用方。
 func testRunIdentity(username string) ports.AIRunIdentity {
 	return ports.AIRunIdentity{TenantID: "tenant-a", Username: username, Scopes: auth.MCPToolScopes()}
 }
@@ -1016,7 +1013,7 @@ func TestWorkflowAPIAndTenantScopedConversation(t *testing.T) {
 		t.Fatalf("unsafe or duplicate terminal event: %s", failedBody)
 	}
 
-	requestJSON(t, server.Client(), http.MethodPost, server.URL+"/mcp/workflow", token, map[string]any{}, http.StatusUnauthorized) // session key cannot sign run credentials
+	requestJSON(t, server.Client(), http.MethodPost, server.URL+"/mcp/workflow", token, map[string]any{}, http.StatusUnauthorized) // 会话密钥不能签发运行凭据
 	getMCP, _ := http.NewRequest(http.MethodGet, server.URL+"/mcp/workflow", nil)
 	getMCP.Header.Set("Authorization", "Bearer "+token)
 	getMCPResp, err := server.Client().Do(getMCP)
@@ -1156,7 +1153,7 @@ func TestKnowledgeUploadAndTenantScopedList(t *testing.T) {
 		t.Fatalf("knowledge summary leaked across tenants: %#v", summary)
 	}
 
-	// Retrieval test searches only the caller's tenant and the named Agent.
+	// 试检索仅搜索当前调用方租户与指定智能体的文档。
 	testPath := func(workflowID string) string {
 		return server.URL + "/api/v1/ai/workflows/" + workflowID + "/knowledge-binding/test"
 	}
@@ -1272,8 +1269,7 @@ func TestInspectionReportPagesUseImmutableIDAndTenant(t *testing.T) {
 	})
 }
 
-// Another replica saved a new key; this replica's memory is stale. A save
-// that keeps the key must keep the stored one, not resurrect the old one.
+// 另一副本已保存新密钥，当前副本内存已陈旧；保留密钥的保存操作必须沿用已持久化的密钥，不能复活旧密钥。
 func TestAIProviderConfigKeepsTheStoredKeyOnAStaleReplica(t *testing.T) {
 	repo := memory.NewRepository()
 	archive, err := local.NewArchive(t.TempDir())
@@ -1304,7 +1300,7 @@ func TestAIProviderConfigKeepsTheStoredKeyOnAStaleReplica(t *testing.T) {
 	}
 }
 
-// Alarm analysis lists nearby alarms only for devices the requester may see.
+// 告警研判仅列出请求方有权查看设备的周边告警。
 func TestAlarmAnalysisNearbyAlarmsFollowDeviceScope(t *testing.T) {
 	ctx := context.Background()
 	base := memory.NewRepository()
@@ -1347,8 +1343,7 @@ func TestAlarmAnalysisNearbyAlarmsFollowDeviceScope(t *testing.T) {
 	}
 }
 
-// A blank key only falls back to the stored key for the address it was saved
-// for; pointing the test at another address must not leak the stored key.
+// 留空密钥仅在原保存地址上回退复用已存储密钥；测试指向其他地址时绝不能泄露已存储密钥。
 func TestAIProviderTestOnlyReusesStoredKeyForSameAddress(t *testing.T) {
 	var authorizations []string
 	recorder := func(w http.ResponseWriter, r *http.Request) {
@@ -1383,7 +1378,7 @@ func TestAIProviderTestOnlyReusesStoredKeyForSameAddress(t *testing.T) {
 		t.Fatal(err)
 	}
 	requestJSON(t, server.Client(), http.MethodPut, server.URL+"/api/v1/ai/providers/config", token, map[string]any{"provider": "deepseek", "baseUrl": savedServer.URL, "model": "test-model", "apiKey": "stored-key", "maxTokens": 2048}, http.StatusOK)
-	// Without the stored key the other address has nothing to authenticate with.
+	// 不复用已存储密钥时，另一地址缺少鉴权凭据而被拒绝。
 	requestJSON(t, server.Client(), http.MethodPost, server.URL+"/api/v1/ai/providers/test", token, map[string]any{"provider": "deepseek", "baseUrl": otherServer.URL, "model": "test-model"}, http.StatusUnprocessableEntity)
 	requestJSON(t, server.Client(), http.MethodPost, server.URL+"/api/v1/ai/providers/test", token, map[string]any{"provider": "deepseek", "baseUrl": savedServer.URL, "model": "test-model"}, http.StatusOK)
 	otherHost, savedHost := strings.TrimPrefix(otherServer.URL, "http://"), strings.TrimPrefix(savedServer.URL, "http://")
@@ -1403,9 +1398,8 @@ func (failingProviderStore) SaveAIProviderConfig(context.Context, ports.AIPlugin
 	return errors.New("database unavailable")
 }
 
-// Reconciliation pushes the stored configuration; when saving fails the
-// switch is undone at once on the model client and workflow runtime, matching the
-// response instead of being reverted silently later.
+// 后台对账会下发已存储配置；保存失败时须立即在模型客户端与工作流运行时上撤销切换，
+// 与接口响应保持一致，而非等待后续被静默回滚。
 func TestAIProviderConfigSaveFailureRestoresPreviousEverywhere(t *testing.T) {
 	repo := memory.NewRepository()
 	archive, err := local.NewArchive(t.TempDir())
@@ -1442,10 +1436,9 @@ func TestAIProviderConfigSaveFailureRestoresPreviousEverywhere(t *testing.T) {
 	}
 }
 
-// Heartbeat comments keep a quiet stream open; they share the writer with
-// events and stop before the handler returns.
+// 心跳注释用于在静默期维持 SSE 流不断开；与事件共享写入器，并在处理函数返回前停止。
 func TestSSEWriterInterleavesHeartbeatsAndStopsOnClose(t *testing.T) {
-	// Virtual time: the ticks and the quiet period after close are exact.
+	// 使用虚拟时钟精确验证心跳触发与关闭后的静默期。
 	synctest.Test(t, func(t *testing.T) {
 		recorder := httptest.NewRecorder()
 		stream := newSSEWriter(recorder, recorder)
@@ -1466,8 +1459,7 @@ func TestSSEWriterInterleavesHeartbeatsAndStopsOnClose(t *testing.T) {
 	})
 }
 
-// Chat runs tell the model the same knowledge outcome as business runs: an
-// empty match under allow-model must be stated as missing evidence.
+// 对话运行向模型传递与业务运行一致的知识库检索结果：allow-model 策略下未命中时须明确告知缺失知识证据。
 func TestChatRunStatesMissingKnowledgeEvidence(t *testing.T) {
 	repo := memory.NewRepository()
 	archive, err := local.NewArchive(t.TempDir())
@@ -1497,8 +1489,7 @@ func TestChatRunStatesMissingKnowledgeEvidence(t *testing.T) {
 	}
 }
 
-// Chat turns are saved to the signed-in user's conversation; other users and
-// tenants never see them, and the owner can delete them.
+// 对话轮次保存在当前登录用户的对话下；其他用户与租户不可见，且仅归属人可删除。
 func TestChatConversationsBelongToTheUser(t *testing.T) {
 	repo := memory.NewRepository()
 	archive, err := local.NewArchive(t.TempDir())
@@ -1548,9 +1539,8 @@ func TestChatConversationsBelongToTheUser(t *testing.T) {
 	requestJSON(t, server.Client(), http.MethodGet, server.URL+"/api/v1/ai/conversations/conversation_1", alice, nil, http.StatusNotFound)
 }
 
-// AI failures keep user-actionable reasons and map busy, missing and
-// oversized cases to statuses the page can act on; other failures get a
-// generic message with a reference.
+// AI 失败响应保留用户可自行处理的原因，并将繁忙、缺失和超长场景映射为页面可处理的状态码；
+// 其余故障返回带追踪编号的通用提示。
 func TestAIFailuresMapToActionableStatuses(t *testing.T) {
 	s := &Server{log: slog.New(slog.NewTextHandler(io.Discard, nil))}
 	r := httptest.NewRequest("POST", "/api/v1/ai/chat", nil)

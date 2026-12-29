@@ -23,9 +23,8 @@ type Product struct {
 	Status            string             `json:"status"`
 	Description       string             `json:"description,omitempty"`
 	Metadata          map[string]any     `json:"metadata,omitempty"`
-	// ReportIntervalSec is how often devices of this template report and
-	// OfflineToleranceSec how much later they may be before being marked
-	// offline; zero uses DefaultReportIntervalSec / DefaultOfflineToleranceSec.
+	// ReportIntervalSec 为该模板下设备的上报周期，OfflineToleranceSec 为判定离线前的离线容差；
+	// 为 0 时使用 DefaultReportIntervalSec / DefaultOfflineToleranceSec。
 	ReportIntervalSec   int64                  `json:"reportIntervalSec,omitempty"`
 	OfflineToleranceSec int64                  `json:"offlineToleranceSec,omitempty"`
 	OfflineAlarmEnabled bool                   `json:"offlineAlarmEnabled,omitempty"`
@@ -35,24 +34,23 @@ type Product struct {
 	UpdatedAt           int64                  `json:"updatedAt"`
 }
 
-// ProductListenerConfig configures a product-scoped TCP/UDP listener directly
-// on the product without creating a separate DeviceAccessProfile.
+// ProductListenerConfig 直接在产品上配置产品级 TCP/UDP 监听，无需单独创建 DeviceAccessProfile。
 type ProductListenerConfig struct {
 	Enabled        bool   `json:"enabled"`
-	Network        string `json:"network,omitempty"` // "tcp" or "udp"
+	Network        string `json:"network,omitempty"` // "tcp" 或 "udp"
 	Host           string `json:"host,omitempty"`
 	Port           int    `json:"port,omitempty"`
 	IdleTimeoutSec int    `json:"idleTimeoutSec,omitempty"`
 	FrameMaxBytes  int    `json:"frameMaxBytes,omitempty"`
 }
 
-// Default reporting timing of devices whose template and registration set none.
+// 模板与设备登记均未配置时的默认上报周期与离线容差。
 const (
 	DefaultReportIntervalSec   = 300
 	DefaultOfflineToleranceSec = 60
 )
 
-// ValidateDeviceTiming checks configured reporting timing; zero means unset.
+// ValidateDeviceTiming 校验上报周期与离线容差配置；0 表示未设置。
 func ValidateDeviceTiming(interval, tolerance int64) error {
 	if interval != 0 && (interval < 10 || interval > 7*24*3600) {
 		return fmt.Errorf("上报周期须在 10 秒到 7 天之间")
@@ -63,11 +61,8 @@ func ValidateDeviceTiming(interval, tolerance int64) error {
 	return nil
 }
 
-// ProtocolPackage is a declarative protocol-package release. ParserType points
-// at a reviewed parser registered in the Go process (standard_json_parser or
-// go_protocol_parser). go_protocol_parser stores a checksum-verified, compiled
-// worker artifact in Config and invokes it through the external JSON-lines
-// contract.
+// ProtocolPackage 是声明式协议包发布记录。ParserType 指向 Go 进程内已注册的解析器（standard_json_parser 或
+// go_protocol_parser）。go_protocol_parser 在 Config 中保存经校验和验证的预编译 Worker 产物，并通过外部 JSON-lines 契约调用。
 type ProtocolPackage struct {
 	ID            string         `json:"id"`
 	TenantID      string         `json:"tenantId"`
@@ -84,8 +79,7 @@ type ProtocolPackage struct {
 	UpdatedAt     int64          `json:"updatedAt"`
 }
 
-// ProtocolDefinition is the stable identity of a protocol family. Executable
-// and mapping content lives in immutable ProtocolRelease records.
+// ProtocolDefinition 是协议族的稳定标识；可执行产物与映射内容保存在不可变的 ProtocolRelease 记录中。
 type ProtocolDefinition struct {
 	ID          string `json:"id"`
 	TenantID    string `json:"tenantId"`
@@ -123,8 +117,8 @@ type ProductProtocolBinding struct {
 }
 
 type DeviceAccessProfile struct {
-	ConnectionMode string                `json:"connectionMode,omitempty"` // listen (default) or dial
-	WireFormat     string                `json:"wireFormat,omitempty"`     // modbus_tcp (default) or rtu_over_tcp
+	ConnectionMode string                `json:"connectionMode,omitempty"` // listen（默认）或 dial
+	WireFormat     string                `json:"wireFormat,omitempty"`     // modbus_tcp（默认）或 rtu_over_tcp
 	Queries        []ProtocolQuery       `json:"queries,omitempty"`
 	ChildProducts  []ChildProductBinding `json:"childProducts,omitempty"`
 
@@ -134,7 +128,7 @@ type DeviceAccessProfile struct {
 	BaudRate      int    `json:"baudRate,omitempty"`
 	Parity        string `json:"parity,omitempty"`
 	StopBits      int    `json:"stopBits,omitempty"`
-	// EdgeNodeID is retained only to reject legacy remote assignments.
+	// EdgeNodeID 仅保留用于拒绝历史遗留的远端节点分配请求。
 	EdgeNodeID        string `json:"edgeNodeId,omitempty"`
 	Mode              string `json:"mode,omitempty"`
 	Network           string `json:"network,omitempty"`
@@ -148,7 +142,7 @@ type DeviceAccessProfile struct {
 	PointTableVersion string `json:"pointTableVersion"`
 	CollectorID       string `json:"collectorId,omitempty"`
 	Host              string `json:"host"`
-	PublicHost        string `json:"publicHost,omitempty"` // Address configured on field devices for listener profiles.
+	PublicHost        string `json:"publicHost,omitempty"` // 监听模式配置下提供给现场设备连接的地址。
 	Port              int    `json:"port"`
 	UnitID            int    `json:"unitId"`
 	TimeoutMs         int    `json:"timeoutMs"`
@@ -164,12 +158,10 @@ type DeviceAccessProfile struct {
 	UpdatedAt         int64  `json:"updatedAt"`
 }
 
-// AccessProfileSaveOptions applies management-API guards atomically with a
-// connection edit; internal snapshot restoration uses its own transaction.
+// AccessProfileSaveOptions 在编辑连接配置时原子施加管理 API 守卫；内部快照恢复使用独立事务。
 type AccessProfileSaveOptions struct{ GuardTemplate bool }
 
-// AccessProfileDisable is an operational stop, not an untested configuration
-// rollout. Only the enabled flag and runtime/configuration timestamps may differ.
+// AccessProfileDisable 判断本次变更是否为纯运维停用而非未验证配置变更：仅允许 Enabled 标志及运行/配置时间戳不同。
 func AccessProfileDisable(current, next DeviceAccessProfile) bool {
 	if !current.Enabled || next.Enabled {
 		return false
@@ -178,7 +170,7 @@ func AccessProfileDisable(current, next DeviceAccessProfile) bool {
 	return current.Configuration() == next.Configuration()
 }
 
-// Configuration clears only runtime observations; UpdatedAt remains the configuration revision.
+// Configuration 仅清除运行期观测字段，保留 UpdatedAt 作为配置版本号。
 func (p DeviceAccessProfile) Configuration() string {
 	p.RuntimeStatus, p.LastError = "", ""
 	p.LastSuccessAt, p.LastErrorAt = 0, 0
@@ -189,8 +181,7 @@ func (p DeviceAccessProfile) Configuration() string {
 	return string(b)
 }
 
-// ConfigurationFingerprint identifies the exact connection snapshot used by
-// the gateway. Runtime observations never change this archival identifier.
+// ConfigurationFingerprint 标识网关使用的精确连接配置快照，运行期观测数据不会改变该归档指纹。
 func (p DeviceAccessProfile) ConfigurationFingerprint() string {
 	sum := sha256.Sum256([]byte(p.Configuration()))
 	return hex.EncodeToString(sum[:])
@@ -227,7 +218,7 @@ type DeviceHealthReport struct {
 	Scope         InspectionScope    `json:"scope"`
 	Checks        []PluginResult     `json:"checks,omitempty"`
 	ReportID      string             `json:"reportId,omitempty"`
-	TriggerSource string             `json:"triggerSource,omitempty"` // "scheduled" | "manual"
+	TriggerSource string             `json:"triggerSource,omitempty"` // "scheduled"（定时）| "manual"（手动）
 	TotalItems    int                `json:"totalItems"`
 	TenantID      string             `json:"tenantId,omitempty"`
 	GeneratedAt   int64              `json:"generatedAt"`
@@ -238,9 +229,7 @@ type DeviceHealthReport struct {
 	Warnings      []string           `json:"warnings,omitempty"`
 }
 
-// HealthInspectionJob is the durable progress and result of one inspection run.
-// It is stored so progress and the latest report survive restarts and are
-// visible from every API replica.
+// HealthInspectionJob 是单次巡检任务的持久化进度与结果记录，用于保证重启后进度和最新报告不丢失，且在所有 API 副本间可见。
 type HealthInspectionJob struct {
 	Scope   InspectionScope `json:"scope"`
 	Attempt int             `json:"attempt,omitempty"`
@@ -260,9 +249,8 @@ type HealthInspectionJob struct {
 	Error                string             `json:"error,omitempty"`
 }
 
-// AlarmAnalysisJob is the durable progress and result of one manual alarm
-// analysis. One job per alarm and knowledge scope may run at a time; storing it
-// keeps progress readable after a restart and from every API replica.
+// AlarmAnalysisJob 是单次手动告警研判的持久化进度与结果记录。
+// 同一告警在同一知识库作用域下同一时刻仅运行一个任务；持久化后重启不丢进度且所有 API 副本均可读取。
 type AlarmAnalysisJob struct {
 	DeviceAudience       string     `json:"deviceAudience,omitempty"`
 	ID                   string     `json:"jobId"`
@@ -282,8 +270,7 @@ type AlarmAnalysisJob struct {
 	Error                string     `json:"error,omitempty"`
 }
 
-// ManagedDevice is the inventory/control-plane record. Runtime connectivity is
-// kept separately in DeviceState and joined by the API.
+// ManagedDevice 是设备台账/控制面记录；运行期在线状态单独存于 DeviceState，由 API 层关联返回。
 type ManagedDevice struct {
 	ID                 string            `json:"id"`
 	TenantID           string            `json:"tenantId"`
@@ -302,17 +289,16 @@ type ManagedDevice struct {
 	CreatedAt          int64             `json:"createdAt"`
 	UpdatedAt          int64             `json:"updatedAt"`
 
-	// Platform-maintained connection fields; user labels stay in Tags.
+	// 平台维护的连接字段；用户自定义标签保留在 Tags 中。
 	Connector             string `json:"connector,omitempty"`
 	ConnectorProfileID    string `json:"connectorProfileId,omitempty"`
 	ChildAddress          string `json:"childAddress,omitempty"`
 	ChildType             string `json:"childType,omitempty"`
 	OnboardingRequestHash string `json:"onboardingRequestHash,omitempty"`
-	// ReportIntervalSec and OfflineToleranceSec, when set, override the
-	// template's reporting timing for this device.
+	// ReportIntervalSec 和 OfflineToleranceSec 非零时覆盖产品模板的默认上报与离线时序。
 	ReportIntervalSec   int64 `json:"reportIntervalSec,omitempty"`
 	OfflineToleranceSec int64 `json:"offlineToleranceSec,omitempty"`
-	// MaintenanceUntil silences new rule and offline alarms until this Unix-ms timestamp.
+	// MaintenanceUntil 在该 Unix 毫秒时间戳之前静默新的规则告警与离线告警。
 	MaintenanceUntil  int64  `json:"maintenanceUntil,omitempty"`
 	MaintenanceReason string `json:"maintenanceReason,omitempty"`
 }

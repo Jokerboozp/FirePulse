@@ -116,7 +116,7 @@ func TestListenerPinsPartialFrameAndStopsPendingCommand(t *testing.T) {
 		}
 	}
 	_, _ = conn.Write([]byte{0xaa})
-	// Observe the actual partial state before changing a binding.
+	// 在修改协议绑定前，先确认会话确实已进入半帧状态。
 	deadline := time.Now().Add(2 * time.Second)
 	partial := false
 	for time.Now().Before(deadline) {
@@ -186,8 +186,8 @@ func TestListenerDoesNotAcknowledgeFailedArchive(t *testing.T) {
 	}
 }
 
-// Backpressure drops the frame without a reply but keeps the session, so the
-// device's retransmission on the same connection succeeds once ingest resumes.
+// 背压时丢弃该帧且不回复，但保持会话连接不断开，
+// 以便摄入恢复后设备在同一连接上的重传能够成功。
 func TestListenerKeepsSessionThroughTransientIngestFailure(t *testing.T) {
 	var paused atomic.Bool
 	paused.Store(true)
@@ -281,7 +281,7 @@ func TestListenerStatusRetainsAcceptedFrameAfterDisconnect(t *testing.T) {
 	}
 }
 
-// Peers beyond the session limit are closed and counted instead of vanishing.
+// 超出会话上限的对端会被关闭并计入统计，而不是静默消失。
 func TestListenerCountsPeersRefusedAtSessionLimit(t *testing.T) {
 	r, _, first, p := listenerFixture(t, func(context.Context, model.RawMessage) error { return nil }, func(r *Listeners) { r.SetMaxSessions(1) })
 	deadline := time.Now().Add(2 * time.Second)
@@ -337,7 +337,7 @@ func TestListenerSkipConsumesWithoutIngestOrConnect(t *testing.T) {
 		return protocolworker.Response{NeedMore: true}, nil
 	}
 	_ = conn.SetDeadline(time.Now().Add(2 * time.Second))
-	// Send skipped bad frame first: must reply 0x06 without ingesting or connecting.
+	// 先发送需跳过的坏帧：必须回复 0x06，且不得触发摄入或上线通知。
 	_, _ = conn.Write([]byte{0xde, 0xad})
 	var b [1]byte
 	if _, err := io.ReadFull(conn, b[:]); err != nil || b[0] != 0x06 {
@@ -346,7 +346,7 @@ func TestListenerSkipConsumesWithoutIngestOrConnect(t *testing.T) {
 	if ingested.Load() != 0 || connected.Load() != 0 {
 		t.Fatalf("skipped frame must not ingest or mark connected: ingested=%d connected=%d", ingested.Load(), connected.Load())
 	}
-	// Next valid frame on the same connection must still work cleanly.
+	// 同一连接上的下一条合法帧仍须正常处理。
 	_, _ = conn.Write([]byte{0xaa, 0xbb})
 	if _, err := io.ReadFull(conn, b[:]); err != nil || b[0] != 0x11 {
 		t.Fatalf("expected ACK 0x11 after skip, got %x err=%v", b, err)
@@ -480,7 +480,7 @@ func TestTCPChildrenRegistrationAndSeparateProtocol(t *testing.T) {
 	p.ChildProducts = []model.ChildProductBinding{{Type: "smoke", ProductID: "sensor"}}
 	repo.SaveDeviceAccessProfile(ctx, p)
 	r.reconcile(ctx)
-	// Swap worker stub only before the first byte; the real socket and repositories run normally.
+	// 仅在首个字节到来前替换 Worker 桩实现；真实套接字与仓储照常运行。
 	r.call = func(_ context.Context, _ string, _ model.ProtocolRelease, q protocolworker.Request) (protocolworker.Response, error) {
 		if q.Data == "00" {
 			return protocolworker.Response{Consumed: 1, DeviceID: "device", Reply: "01"}, nil
@@ -569,7 +569,7 @@ func TestListenerCommandPanicDoesNotDeadlockAndCloseDoesNotBlockOnWorker(t *test
 		return origCall(ctx, root, rel, q)
 	}
 
-	// Verify session close does not block waiting on s.mu while encode is slow.
+	// 验证当 encode 执行缓慢时，关闭会话不会被 s.mu 阻塞。
 	cmdDone := make(chan error, 1)
 	go func() {
 		_, err := r.Command(context.Background(), p.TenantID, p.ID, "device", map[string]any{"type": "test"})
@@ -604,7 +604,7 @@ func TestListenerCommandPanicDoesNotDeadlockAndCloseDoesNotBlockOnWorker(t *test
 	close(blockEncode)
 	<-cmdDone
 
-	// Now verify a panic in encodeCommand does not self-deadlock on s.mu.
+	// 再验证 encodeCommand 发生 panic 时不会在 s.mu 上自死锁。
 	r2, _, conn2, p2 := listenerFixture(t, func(context.Context, model.RawMessage) error { return nil })
 	_ = conn2.SetDeadline(time.Now().Add(2 * time.Second))
 	_, _ = conn2.Write([]byte{0xaa, 0xbb})
@@ -629,7 +629,7 @@ func TestListenerCommandPanicDoesNotDeadlockAndCloseDoesNotBlockOnWorker(t *test
 	if !panicked {
 		t.Fatal("expected panic to propagate")
 	}
-	// Session must remain lockable (not self-deadlocked) and reject or handle subsequent calls.
+	// 会话必须仍可加锁（未发生自死锁），并能拒绝或处理后续调用。
 	r2.stop()
 }
 
@@ -767,7 +767,7 @@ func TestListenerSkipBindsDeviceUpdatesStateAndWakesCommand(t *testing.T) {
 			t.Fatalf("read=%x want=%x err=%v", b[0], want, err)
 		}
 	}
-	// 1. Skip login frame binds deviceID and sets state without ingesting.
+	// 1. 跳过的登录帧绑定 deviceID 并更新状态，但不触发报文摄入。
 	if _, err := conn.Write([]byte{0x01, 0x02}); err != nil {
 		t.Fatal(err)
 	}
@@ -775,7 +775,7 @@ func TestListenerSkipBindsDeviceUpdatesStateAndWakesCommand(t *testing.T) {
 	if sessions := r.Sessions(p.TenantID, p.ID); len(sessions) != 1 || sessions[0]["deviceId"] != "dev-skip" {
 		t.Fatalf("skip frame did not bind deviceId: %+v", sessions)
 	}
-	// 2. Command waits on correlationId and is woken by a Skip ack that also clears state.
+	// 2. 命令等待 correlationId，并由同时清空状态的跳过应答帧唤醒。
 	cmdCh := make(chan map[string]any, 1)
 	errCh := make(chan error, 1)
 	go func() {
@@ -804,7 +804,7 @@ func TestListenerSkipBindsDeviceUpdatesStateAndWakesCommand(t *testing.T) {
 	if got := lastState.Load(); got != `{"step":1}` {
 		t.Fatalf("state before clear = %v", got)
 	}
-	// 3. Subsequent frame observes cleared state.
+	// 3. 后续帧应观察到已清空的状态。
 	if _, err := conn.Write([]byte{0x05, 0x06}); err != nil {
 		t.Fatal(err)
 	}

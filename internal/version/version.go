@@ -1,6 +1,5 @@
-// Package version reports which build is running. Release images set Version
-// and Revision with -ldflags -X; source runs report "dev" and, inside a Git
-// checkout, the commit Go recorded at build time.
+// Package version 报告当前运行的构建版本信息。发布镜像通过 -ldflags -X
+// 注入 Version 与 Revision；源码运行时报告 "dev"，并在 Git 仓库内读取 Go 构建时记录的提交号。
 package version
 
 import "runtime/debug"
@@ -10,7 +9,7 @@ var (
 	Revision = ""
 )
 
-// Commit returns the injected revision or the one Go embedded from Git.
+// Commit 返回构建注入的修订号，或 Go 从 Git 嵌入的提交哈希。
 func Commit() string {
 	if Revision != "" {
 		return Revision

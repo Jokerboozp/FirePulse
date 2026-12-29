@@ -32,7 +32,7 @@ func effectivePermissions(state model.AccessState, user model.PlatformUser) map[
 			}
 		}
 	}
-	// Device data must not become visible through a related menu alone.
+	// 设备数据不得仅通过关联菜单变得可见。
 	if !p["menu:devices"] || user.DeviceScope == "none" || user.DeviceScope == "" {
 		delete(p, "menu:alarms")
 		delete(p, "menu:raw")
@@ -42,7 +42,7 @@ func effectivePermissions(state model.AccessState, user model.PlatformUser) map[
 		delete(p, "GET /api/v1/ai/runs/history")
 		delete(p, "GET /api/v1/ai/runs/usage")
 		delete(p, "POST /api/v1/ai/runs/:id/stop")
-		// These services produce tenant-wide artifacts or launch tenant-wide jobs.
+		// 这些服务会产出租户级产物或触发租户级任务。
 		for _, menu := range []string{"inspection", "profiles", "integration", "rules", "access", "notifications"} {
 			delete(p, "menu:"+menu)
 		}
@@ -68,9 +68,8 @@ func effectivePermissions(state model.AccessState, user model.PlatformUser) map[
 
 type permissionsKey struct{}
 
-// requestAllows reports whether a managed user may also use another route as
-// part of the current request, such as creating a template while adding a
-// device. Built-in role tokens were checked by the route's own role.
+// requestAllows 判断托管用户在当前请求中是否可同时使用另一路由（例如新增设备时创建模板）。
+// 内置角色令牌已由路由自身的角色校验放行。
 func requestAllows(r *http.Request, method, path string) bool {
 	p, ok := r.Context().Value(permissionsKey{}).(map[string]bool)
 	return !ok || allowsRoute(p, method, path)
@@ -93,7 +92,7 @@ func allowsRoute(p map[string]bool, method, path string) bool {
 	if path == "/api/v1/auth/me" || path == "/api/v1/capabilities" {
 		return true
 	}
-	// Broker token is restricted separately. Managed users cannot access generic MCP.
+	// Broker 令牌单独受限；托管用户不可访问通用 MCP。
 	if path == "/api/v1/events" {
 		return p["menu:devices"] || p["menu:alarms"] || p["menu:dashboard"] || p["menu:raw"] || p["menu:floorplan"]
 	}
@@ -128,7 +127,7 @@ func allowsRoute(p map[string]bool, method, path string) bool {
 	if p["menu:"+menu] {
 		return true
 	}
-	// Read-only lookups needed by related pages, without granting mutation rights.
+	// 关联页面所需的只读查询，不授予写操作权限。
 	for _, dep := range readLookupMenus[path] {
 		if p["menu:"+dep] {
 			return true
@@ -149,8 +148,7 @@ func (s *Server) accessStore() (ports.AccessStore, error) {
 	return v, nil
 }
 
-// managedIdentity resolves a managed account's current permissions and device
-// scope; it needs only the request context, so background work can call it.
+// managedIdentity 解析托管账号当前的权限与设备范围；仅依赖请求上下文，可供后台任务调用。
 func (s *Server) managedIdentity(ctx context.Context, c auth.Claims) (model.PlatformUser, map[string]bool, cachedAccess, error) {
 	access, err := s.authorizationAccess(ctx, c.TenantID)
 	state := access.state
@@ -234,7 +232,7 @@ func (s *Server) accessList(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	// Stored roles may still name routes that were removed or merged.
+	// 已保存的角色中可能仍包含已移除或合并的路由。
 	known := s.knownPermissions()
 	for i := range state.Roles {
 		state.Roles[i].Permissions = keepKnown(state.Roles[i].Permissions, known)
@@ -312,7 +310,7 @@ func (s *Server) accessSaveUser(w http.ResponseWriter, r *http.Request) {
 		Email       string `json:"email"`
 		Phone       string `json:"phone"`
 		Password    string `json:"password"`
-		// MustChangePassword applies to a new account's initial password.
+		// MustChangePassword 仅用于新账号的初始密码。
 		MustChangePassword bool     `json:"mustChangePassword"`
 		Enabled            bool     `json:"enabled"`
 		RoleIDs            []string `json:"roleIds"`
@@ -429,7 +427,7 @@ func (s *Server) accessDeleteUser(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	state.Users = slices.Delete(state.Users, i, i+1)
-	// A user recreated with the same name must not inherit old API keys.
+	// 同名重建的用户不得继承旧 API Key。
 	state.APIKeys = slices.DeleteFunc(state.APIKeys, func(k model.APIKey) bool { return k.Username == id })
 	if s.commitAccess(w, r, state) {
 		s.audit(r, "access.user.delete", "user", id, nil)
@@ -563,7 +561,7 @@ func (s *Server) loginManaged(w http.ResponseWriter, r *http.Request, username, 
 	for _, u := range state.Users {
 		if u.Username == username && u.Enabled && bcrypt.CompareHashAndPassword([]byte(u.PasswordHash), []byte(password)) == nil {
 			if u.MustChangePassword {
-				// No session yet: the token only allows changing the password.
+				// 尚未建立会话：该令牌仅允许修改密码。
 				token, err := s.auth.IssuePasswordChange(username, tenant, u.SessionVersion, passwordChangeTTL)
 				if err != nil {
 					s.fail(w, r, err, "创建会话失败")
@@ -579,10 +577,8 @@ func (s *Server) loginManaged(w http.ResponseWriter, r *http.Request, username, 
 	problem(w, 401, "invalid credentials")
 }
 
-// grantsWithinCaller keeps a managed user who administers accounts from
-// granting more than they hold themselves, directly or through a role;
-// otherwise a second account would lift them to every tenant permission.
-// The built-in administrator holds every permission.
+// grantsWithinCaller 防止拥有账号管理权限的托管用户（直接或通过角色）授予超出自身范围的权限，
+// 避免其借创建第二个账号将自己提升至全租户权限。内置管理员持有全部权限。
 func grantsWithinCaller(r *http.Request, state model.AccessState, permissions, roleIDs []string) bool {
 	held, managed := r.Context().Value(permissionsKey{}).(map[string]bool)
 	if !managed || held["*"] {

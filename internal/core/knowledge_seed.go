@@ -1,7 +1,6 @@
 package core
 
-// KnowledgeSeedDoc defines a built-in fire-safety troubleshooting SOP document
-// that can be imported into a tenant's knowledge base with one click.
+// KnowledgeSeedDoc 定义一份内置消防故障排查 SOP 文档，支持一键导入租户知识库。
 type KnowledgeSeedDoc struct {
 	Filename string
 	Category string
@@ -9,9 +8,8 @@ type KnowledgeSeedDoc struct {
 	Content  string
 }
 
-// BuiltinFireSafetyKnowledgeSeeds provides starter fire-safety SOP documents so
-// fresh installations have usable RAG context for cloud AI alarm attribution
-// and smart inspection immediately.
+// BuiltinFireSafetyKnowledgeSeeds 提供开箱即用的消防排查 SOP 种子文档，
+// 使全新部署即可为云端 AI 告警归因与智能巡检提供有效的 RAG 知识上下文。
 func BuiltinFireSafetyKnowledgeSeeds() []KnowledgeSeedDoc {
 	return []KnowledgeSeedDoc{
 		{

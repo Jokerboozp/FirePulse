@@ -3,12 +3,14 @@ package postgres
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
-	"github.com/jackc/pgx/v5"
+	"strings"
+
+	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
+
 	"iot-platform/internal/model"
 	"iot-platform/internal/ports"
-	"strings"
 )
 
 func (r *Repository) CreateRule(ctx context.Context, v model.AlarmRule) error {
@@ -16,11 +18,16 @@ func (r *Repository) CreateRule(ctx context.Context, v model.AlarmRule) error {
 	if err != nil {
 		return err
 	}
-	tag, err := r.pool.Exec(ctx, `INSERT INTO alarm_rule(tenant_id,id,product_id,enabled,body) VALUES($1,$2,$3,$4,$5) ON CONFLICT(tenant_id,id) DO NOTHING`, v.TenantID, v.ID, v.ProductID, v.Enabled, b)
-	if err == nil && tag.RowsAffected() == 0 {
+	res := r.db.WithContext(ctx).Clauses(clause.OnConflict{
+		Columns:   []clause.Column{{Name: "tenant_id"}, {Name: "id"}},
+		DoNothing: true,
+	}).Create(&alarmRuleRow{
+		TenantID: v.TenantID, ID: v.ID, ProductID: v.ProductID, Enabled: v.Enabled, Body: b,
+	})
+	if res.Error == nil && res.RowsAffected == 0 {
 		return model.Conflict("规则 ID 已存在")
 	}
-	return err
+	return res.Error
 }
 
 func (r *Repository) SaveRule(ctx context.Context, v model.AlarmRule) error {
@@ -28,12 +35,13 @@ func (r *Repository) SaveRule(ctx context.Context, v model.AlarmRule) error {
 	if err != nil {
 		return err
 	}
-	_, err = r.pool.Exec(ctx, `INSERT INTO alarm_rule(tenant_id,id,product_id,enabled,body) VALUES($1,$2,$3,$4,$5) ON CONFLICT(tenant_id,id) DO UPDATE SET product_id=excluded.product_id,enabled=excluded.enabled,body=excluded.body,updated_at=now()`, v.TenantID, v.ID, v.ProductID, v.Enabled, b)
-	return err
+	return r.db.WithContext(ctx).Exec(`INSERT INTO alarm_rule(tenant_id,id,product_id,enabled,body) VALUES($1,$2,$3,$4,$5) ON CONFLICT(tenant_id,id) DO UPDATE SET product_id=excluded.product_id,enabled=excluded.enabled,body=excluded.body,updated_at=now()`, v.TenantID, v.ID, v.ProductID, v.Enabled, b).Error
 }
+
 func (r *Repository) ListRules(ctx context.Context, tenant string) ([]model.AlarmRule, error) {
-	return queryJSON[model.AlarmRule](ctx, r.pool, 0, `SELECT body FROM alarm_rule WHERE ($1='' OR tenant_id=$1) ORDER BY updated_at DESC,id DESC`, tenant)
+	return queryJSON[model.AlarmRule](ctx, r.db, 0, `SELECT body FROM alarm_rule WHERE ($1='' OR tenant_id=$1) ORDER BY updated_at DESC,id DESC`, tenant)
 }
+
 func (r *Repository) ListRulesPage(ctx context.Context, tenant string, filter ports.RuleFilter, limit, offset int) ([]model.AlarmRule, int, error) {
 	limit, offset = normalizePage(limit, offset)
 	const where = ` FROM alarm_rule WHERE ($1='' OR tenant_id=$1)
@@ -41,165 +49,174 @@ func (r *Repository) ListRulesPage(ctx context.Context, tenant string, filter po
  AND ($3::text='' OR strpos(lower(id),lower($3))>0 OR strpos(lower(body->>'name'),lower($3))>0
  OR strpos(lower(body->>'description'),lower($3))>0 OR strpos(lower(body->>'alarmType'),lower($3))>0
  OR upper(body->>'alarmType')=ANY($4::text[]))`
-	args := []any{tenant, filter.Enabled, filter.Keyword, model.MatchingAlarmTypes(filter.Keyword)}
+	args := []any{tenant, filter.Enabled, filter.Keyword, pgTextArray(model.MatchingAlarmTypes(filter.Keyword))}
 	var total int
-	if err := r.pool.QueryRow(ctx, "SELECT count(*)"+where, args...).Scan(&total); err != nil {
+	if err := r.db.WithContext(ctx).Raw("SELECT count(*)"+where, args...).Row().Scan(&total); err != nil {
 		return nil, 0, err
 	}
-	items, err := queryJSON[model.AlarmRule](ctx, r.pool, limit, "SELECT body"+where+" ORDER BY updated_at DESC,id DESC LIMIT $5 OFFSET $6", append(args, limit, offset)...)
+	items, err := queryJSON[model.AlarmRule](ctx, r.db, limit, "SELECT body"+where+" ORDER BY updated_at DESC,id DESC LIMIT $5 OFFSET $6", append(args, limit, offset)...)
 	return items, total, err
 }
 
-// DeleteRule removes the rule with its duration timers in one transaction.
+// DeleteRule 在单个事务内同时删除告警规则及其持续时间计时器。
 func (r *Repository) DeleteRule(ctx context.Context, tenant, id string) error {
-	return pgx.BeginFunc(ctx, r.pool, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, `DELETE FROM alarm_rule_pending WHERE tenant_id=$1 AND rule_id=$2`, tenant, id); err != nil {
+	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := tx.Where("tenant_id = ? AND rule_id = ?", tenant, id).Delete(&alarmRulePendingRow{}).Error; err != nil {
 			return err
 		}
-		tag, err := tx.Exec(ctx, `DELETE FROM alarm_rule WHERE tenant_id=$1 AND id=$2`, tenant, id)
-		if err == nil && tag.RowsAffected() == 0 {
+		res := tx.Where("tenant_id = ? AND id = ?", tenant, id).Delete(&alarmRuleRow{})
+		if res.Error == nil && res.RowsAffected == 0 {
 			return model.ErrNotFound
 		}
-		return err
+		return res.Error
 	})
-}
-func (r *Repository) SaveRulePending(ctx context.Context, tenant, ruleID, deviceID string, since int64) error {
-	_, err := r.pool.Exec(ctx, `INSERT INTO alarm_rule_pending(tenant_id,rule_id,device_id,since_at) VALUES($1,$2,$3,$4) ON CONFLICT(tenant_id,rule_id,device_id) DO UPDATE SET since_at=LEAST(alarm_rule_pending.since_at, EXCLUDED.since_at), updated_at=now()`, tenant, ruleID, deviceID, since)
-	return err
-}
-func (r *Repository) GetRulePending(ctx context.Context, tenant, ruleID, deviceID string) (int64, bool, error) {
-	var since int64
-	err := r.pool.QueryRow(ctx, `SELECT since_at FROM alarm_rule_pending WHERE tenant_id=$1 AND rule_id=$2 AND device_id=$3`, tenant, ruleID, deviceID).Scan(&since)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return 0, false, nil
-	}
-	return since, err == nil, err
-}
-func (r *Repository) DeleteRulePending(ctx context.Context, tenant, ruleID, deviceID string) error {
-	_, err := r.pool.Exec(ctx, `DELETE FROM alarm_rule_pending WHERE tenant_id=$1 AND rule_id=$2 AND device_id=$3`, tenant, ruleID, deviceID)
-	return err
-}
-func (r *Repository) DeleteRulePendings(ctx context.Context, tenant, ruleID string) error {
-	_, err := r.pool.Exec(ctx, `DELETE FROM alarm_rule_pending WHERE tenant_id=$1 AND rule_id=$2`, tenant, ruleID)
-	return err
-}
-func (r *Repository) UpsertAlarm(ctx context.Context, v model.Alarm) (model.Alarm, bool, error) {
-	tx, err := r.pool.Begin(ctx)
-	if err != nil {
-		return v, false, err
-	}
-	defer tx.Rollback(ctx)
-	var body []byte
-	err = tx.QueryRow(ctx, `SELECT body FROM alarm_record WHERE tenant_id=$1 AND device_id=$2 AND rule_id=$3 AND status IN ('ACTIVE','ACKED') FOR UPDATE`, v.TenantID, v.DeviceID, v.RuleID).Scan(&body)
-	if err == nil {
-		var old model.Alarm
-		if err = json.Unmarshal(body, &old); err != nil {
-			return v, false, err
-		}
-		if v.TriggerID != "" && old.TriggerID == v.TriggerID {
-			if err = tx.Commit(ctx); err != nil {
-				return v, false, err
-			}
-			return old, false, nil
-		}
-		old.LastTriggeredAt = v.LastTriggeredAt
-		if v.TriggerID != "" {
-			old.TriggerID = v.TriggerID
-		}
-		old.TriggerCount++
-		if v.Confidence > old.Confidence {
-			old.Confidence = v.Confidence
-		}
-		body, _ = json.Marshal(old)
-		_, err = tx.Exec(ctx, `UPDATE alarm_record SET last_triggered_at=$3,body=$4,version=version+1 WHERE tenant_id=$1 AND id=$2`, old.TenantID, old.ID, old.LastTriggeredAt, body)
-		if err == nil {
-			err = insertOutbox(ctx, tx, model.AlarmReportEvent(old, v))
-		}
-		if err != nil {
-			return v, false, err
-		}
-		if err = tx.Commit(ctx); err != nil {
-			return v, false, err
-		}
-		return old, false, nil
-	}
-	if !errors.Is(err, pgx.ErrNoRows) {
-		return v, false, err
-	}
-	body, _ = json.Marshal(v)
-	_, err = tx.Exec(ctx, `INSERT INTO alarm_record(tenant_id,id,rule_id,device_id,status,level,source,last_triggered_at,body) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)`, v.TenantID, v.ID, v.RuleID, v.DeviceID, v.Status, v.AlarmLevel, v.Source, v.LastTriggeredAt, body)
-	if err == nil {
-		err = insertOutbox(ctx, tx, model.AlarmReportEvent(v, v))
-	}
-	if err != nil {
-		return v, false, err
-	}
-	if err = tx.Commit(ctx); err != nil {
-		return v, false, err
-	}
-	return v, true, nil
-}
-func insertOutbox(ctx context.Context, tx pgx.Tx, v model.OutboxEvent) error {
-	_, err := tx.Exec(ctx, `INSERT INTO event_outbox(topic,event_key,payload) VALUES($1,$2,$3)`, v.Topic, v.Key, v.Payload)
-	return err
 }
 
-// DrainOutbox locks one batch (concurrent relays skip it) and deletes the
-// published rows in the same transaction.
+func (r *Repository) SaveRulePending(ctx context.Context, tenant, ruleID, deviceID string, since int64) error {
+	return r.db.WithContext(ctx).Exec(`INSERT INTO alarm_rule_pending(tenant_id,rule_id,device_id,since_at) VALUES($1,$2,$3,$4) ON CONFLICT(tenant_id,rule_id,device_id) DO UPDATE SET since_at=LEAST(alarm_rule_pending.since_at, EXCLUDED.since_at), updated_at=now()`, tenant, ruleID, deviceID, since).Error
+}
+
+func (r *Repository) GetRulePending(ctx context.Context, tenant, ruleID, deviceID string) (int64, bool, error) {
+	var row alarmRulePendingRow
+	err := r.db.WithContext(ctx).Select("since_at").
+		Where("tenant_id = ? AND rule_id = ? AND device_id = ?", tenant, ruleID, deviceID).
+		First(&row).Error
+	if isNoRows(err) {
+		return 0, false, nil
+	}
+	return row.SinceAt, err == nil, err
+}
+
+func (r *Repository) DeleteRulePending(ctx context.Context, tenant, ruleID, deviceID string) error {
+	return r.db.WithContext(ctx).
+		Where("tenant_id = ? AND rule_id = ? AND device_id = ?", tenant, ruleID, deviceID).
+		Delete(&alarmRulePendingRow{}).Error
+}
+
+func (r *Repository) DeleteRulePendings(ctx context.Context, tenant, ruleID string) error {
+	return r.db.WithContext(ctx).
+		Where("tenant_id = ? AND rule_id = ?", tenant, ruleID).
+		Delete(&alarmRulePendingRow{}).Error
+}
+
+func (r *Repository) UpsertAlarm(ctx context.Context, v model.Alarm) (model.Alarm, bool, error) {
+	var (
+		out     model.Alarm
+		created bool
+	)
+	err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var row alarmRecordRow
+		err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
+			Select("body").
+			Where("tenant_id = ? AND device_id = ? AND rule_id = ? AND status IN ?", v.TenantID, v.DeviceID, v.RuleID, []string{"ACTIVE", "ACKED"}).
+			First(&row).Error
+		if err == nil {
+			var old model.Alarm
+			if err = json.Unmarshal(row.Body, &old); err != nil {
+				return err
+			}
+			if v.TriggerID != "" && old.TriggerID == v.TriggerID {
+				out = old
+				return nil
+			}
+			old.LastTriggeredAt = v.LastTriggeredAt
+			if v.TriggerID != "" {
+				old.TriggerID = v.TriggerID
+			}
+			old.TriggerCount++
+			if v.Confidence > old.Confidence {
+				old.Confidence = v.Confidence
+			}
+			body, _ := json.Marshal(old)
+			if err = tx.Exec(`UPDATE alarm_record SET last_triggered_at=$3,body=$4,version=version+1 WHERE tenant_id=$1 AND id=$2`, old.TenantID, old.ID, old.LastTriggeredAt, body).Error; err != nil {
+				return err
+			}
+			if err = insertOutbox(ctx, tx, model.AlarmReportEvent(old, v)); err != nil {
+				return err
+			}
+			out = old
+			return nil
+		}
+		if !isNoRows(err) {
+			return err
+		}
+		body, _ := json.Marshal(v)
+		if err = tx.Exec(`INSERT INTO alarm_record(tenant_id,id,rule_id,device_id,status,level,source,last_triggered_at,body) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
+			v.TenantID, v.ID, v.RuleID, v.DeviceID, v.Status, v.AlarmLevel, v.Source, v.LastTriggeredAt, body).Error; err != nil {
+			return err
+		}
+		if err = insertOutbox(ctx, tx, model.AlarmReportEvent(v, v)); err != nil {
+			return err
+		}
+		out, created = v, true
+		return nil
+	})
+	if err != nil {
+		return v, false, err
+	}
+	return out, created, nil
+}
+
+func insertOutbox(ctx context.Context, tx *gorm.DB, v model.OutboxEvent) error {
+	return tx.WithContext(ctx).Create(&eventOutboxRow{
+		Topic: v.Topic, EventKey: v.Key, Payload: v.Payload,
+	}).Error
+}
+
+// DrainOutbox 锁定一批记录（并发中继自动跳过），并在同一事务内删除已发布的行。
 func (r *Repository) DrainOutbox(ctx context.Context, limit int, publish func(model.OutboxEvent) error) (int, error) {
-	tx, err := r.pool.Begin(ctx)
-	if err != nil {
-		return 0, err
-	}
-	defer tx.Rollback(ctx)
-	rows, err := tx.Query(ctx, `SELECT seq,topic,event_key,payload FROM event_outbox ORDER BY seq LIMIT $1 FOR UPDATE SKIP LOCKED`, limit)
-	if err != nil {
-		return 0, err
-	}
-	events, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (model.OutboxEvent, error) {
-		var v model.OutboxEvent
-		return v, row.Scan(&v.Seq, &v.Topic, &v.Key, &v.Payload)
+	var (
+		sentCount  int
+		publishErr error
+	)
+	err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var rows []eventOutboxRow
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE", Options: "SKIP LOCKED"}).
+			Order("seq").Limit(limit).Find(&rows).Error; err != nil {
+			return err
+		}
+		var sent []int64
+		for _, row := range rows {
+			ev := model.OutboxEvent{Seq: row.Seq, Topic: row.Topic, Key: row.EventKey, Payload: row.Payload}
+			if publishErr = publish(ev); publishErr != nil {
+				break
+			}
+			sent = append(sent, row.Seq)
+		}
+		if len(sent) > 0 {
+			if err := tx.Where("seq = ANY(?::bigint[])", pgInt64Array(sent)).Delete(&eventOutboxRow{}).Error; err != nil {
+				return err
+			}
+			sentCount = len(sent)
+		}
+		return nil
 	})
 	if err != nil {
 		return 0, err
 	}
-	var sent []int64
-	var publishErr error
-	for _, v := range events {
-		if publishErr = publish(v); publishErr != nil {
-			break
-		}
-		sent = append(sent, v.Seq)
-	}
-	if len(sent) > 0 {
-		if _, err = tx.Exec(ctx, `DELETE FROM event_outbox WHERE seq=ANY($1)`, sent); err == nil {
-			err = tx.Commit(ctx)
-		}
-		if err != nil {
-			return 0, err
-		}
-	}
-	return len(sent), publishErr
+	return sentCount, publishErr
 }
+
 func (r *Repository) GetAlarm(ctx context.Context, tenant, id string) (model.Alarm, error) {
+	var row alarmRecordRow
+	err := r.db.WithContext(ctx).Select("body", "version").
+		Where("tenant_id = ? AND id = ?", tenant, id).
+		First(&row).Error
+	if isNoRows(err) {
+		return model.Alarm{}, model.ErrNotFound
+	}
+	if err != nil {
+		return model.Alarm{}, err
+	}
 	var v model.Alarm
-	var b []byte
-	var version int64
-	err := r.pool.QueryRow(ctx, `SELECT body,version FROM alarm_record WHERE tenant_id=$1 AND id=$2`, tenant, id).Scan(&b, &version)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return v, model.ErrNotFound
-	}
-	if err == nil {
-		err = json.Unmarshal(b, &v)
-		v.Version = version
-	}
+	err = json.Unmarshal(row.Body, &v)
+	v.Version = row.Version
 	return v, err
 }
 
-// alarmFilterSQL puts only the filters that are set into the query. A fixed
-// "($n=” OR column=$n)" form lets PostgreSQL switch the prepared statement to
-// a generic plan that scans every alarm; with a device-scope list of 1,000
-// IDs that took 142 ms per page instead of 3.5 ms through the index.
+// alarmFilterSQL 仅将实际设置的筛选条件拼入查询。
+// 若采用固定的 "($n=” OR column=$n)" 写法，PostgreSQL 可能将预编译语句切换为全表扫描的通用执行计划；
+// 在 1,000 个设备 ID 的权限范围内，这会使单页耗时从走索引的 3.5ms 恶化至 142ms。
 func alarmFilterSQL(f ports.AlarmFilter) (string, []any) {
 	var conditions []string
 	var args []any
@@ -238,13 +255,13 @@ func alarmFilterSQL(f ports.AlarmFilter) (string, []any) {
 		add("last_triggered_at <= $%d", f.End)
 	}
 	if f.DeviceIDs != nil {
-		add("device_id=ANY($%d)", f.DeviceIDs)
+		add("device_id=ANY($%d::text[])", pgTextArray(f.DeviceIDs))
 	}
 	if f.AlarmType != "" {
 		add("body->>'alarmType'=$%d", f.AlarmType)
 	}
 	if len(f.AlarmTypes) > 0 {
-		add("body->>'alarmType'=ANY($%d)", f.AlarmTypes)
+		add("body->>'alarmType'=ANY($%d::text[])", pgTextArray(f.AlarmTypes))
 	}
 	if f.RootCauseCategory != "" {
 		add("body->'disposition'->>'rootCauseCategory'=$%d", f.RootCauseCategory)
@@ -266,66 +283,67 @@ func (r *Repository) ListAlarms(ctx context.Context, f ports.AlarmFilter) ([]mod
 	if f.Summary {
 		projection = "body - 'details'"
 	}
-	return queryJSON[model.Alarm](ctx, r.pool, limit, fmt.Sprintf(`SELECT %s FROM alarm_record%s ORDER BY last_triggered_at DESC,id DESC LIMIT $%d OFFSET $%d`, projection, where, len(args)-1, len(args)), args...)
+	return queryJSON[model.Alarm](ctx, r.db, limit, fmt.Sprintf(`SELECT %s FROM alarm_record%s ORDER BY last_triggered_at DESC,id DESC LIMIT $%d OFFSET $%d`, projection, where, len(args)-1, len(args)), args...)
 }
+
 func (r *Repository) CountAlarms(ctx context.Context, f ports.AlarmFilter) (int, error) {
 	var total int
 	where, args := alarmFilterSQL(f)
-	err := r.pool.QueryRow(ctx, `SELECT count(*) FROM alarm_record`+where, args...).Scan(&total)
+	err := r.db.WithContext(ctx).Raw(`SELECT count(*) FROM alarm_record`+where, args...).Row().Scan(&total)
 	return total, err
 }
+
 func (r *Repository) UpdateAlarm(ctx context.Context, v model.Alarm) error {
 	b, _ := json.Marshal(v)
-	tag, err := r.pool.Exec(ctx, `UPDATE alarm_record SET status=$3,level=$4,last_triggered_at=$5,body=$6,version=version+1 WHERE tenant_id=$1 AND id=$2`, v.TenantID, v.ID, v.Status, v.AlarmLevel, v.LastTriggeredAt, b)
-	if err == nil && tag.RowsAffected() == 0 {
+	res := r.db.WithContext(ctx).Exec(`UPDATE alarm_record SET status=$3,level=$4,last_triggered_at=$5,body=$6,version=version+1 WHERE tenant_id=$1 AND id=$2`, v.TenantID, v.ID, v.Status, v.AlarmLevel, v.LastTriggeredAt, b)
+	if res.Error == nil && res.RowsAffected == 0 {
 		return model.ErrNotFound
 	}
-	return err
+	return res.Error
 }
 
-// UpdateAlarmIf writes only the stored version v.Version.
+// UpdateAlarmIf 仅在库中版本匹配 v.Version 时执行写入。
 func (r *Repository) UpdateAlarmIf(ctx context.Context, v model.Alarm) (bool, error) {
 	return r.UpdateAlarmIfWithOutbox(ctx, v)
 }
 
-func updateAlarmVersioned(ctx context.Context, q pgxQuerier, v model.Alarm, body []byte) (bool, error) {
-	tag, err := q.Exec(ctx, `UPDATE alarm_record SET status=$3,level=$4,last_triggered_at=$5,body=$6,version=version+1 WHERE tenant_id=$1 AND id=$2 AND version=$7`, v.TenantID, v.ID, v.Status, v.AlarmLevel, v.LastTriggeredAt, body, v.Version)
-	if err != nil || tag.RowsAffected() == 1 {
-		return err == nil, err
+func updateAlarmVersioned(ctx context.Context, db *gorm.DB, v model.Alarm, body []byte) (bool, error) {
+	res := db.WithContext(ctx).Exec(`UPDATE alarm_record SET status=$3,level=$4,last_triggered_at=$5,body=$6,version=version+1 WHERE tenant_id=$1 AND id=$2 AND version=$7`, v.TenantID, v.ID, v.Status, v.AlarmLevel, v.LastTriggeredAt, body, v.Version)
+	if res.Error != nil || res.RowsAffected == 1 {
+		return res.Error == nil, res.Error
 	}
 	var exists bool
-	if err = q.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM alarm_record WHERE tenant_id=$1 AND id=$2)`, v.TenantID, v.ID).Scan(&exists); err == nil && !exists {
+	err := db.WithContext(ctx).Raw(`SELECT EXISTS(SELECT 1 FROM alarm_record WHERE tenant_id=$1 AND id=$2)`, v.TenantID, v.ID).Row().Scan(&exists)
+	if err == nil && !exists {
 		err = model.ErrNotFound
 	}
 	return false, err
 }
 
-// UpdateAlarmIfWithOutbox writes only the stored version v.Version and commits
-// any outbox events in the same transaction.
+// UpdateAlarmIfWithOutbox 仅在库中版本匹配 v.Version 时执行写入，并在同一事务内提交关联的发件箱事件。
 func (r *Repository) UpdateAlarmIfWithOutbox(ctx context.Context, v model.Alarm, events ...model.OutboxEvent) (bool, error) {
 	b, err := json.Marshal(v)
 	if err != nil {
 		return false, err
 	}
 	if len(events) == 0 {
-		return updateAlarmVersioned(ctx, r.pool, v, b)
+		return updateAlarmVersioned(ctx, r.db, v, b)
 	}
-	tx, err := r.pool.Begin(ctx)
-	if err != nil {
-		return false, err
-	}
-	defer tx.Rollback(ctx)
-	updated, err := updateAlarmVersioned(ctx, tx, v, b)
-	if err != nil || !updated {
-		return false, err
-	}
-	for _, ev := range events {
-		if err = insertOutbox(ctx, tx, ev); err != nil {
-			return false, err
+	var updated bool
+	err = r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var u bool
+		var txErr error
+		u, txErr = updateAlarmVersioned(ctx, tx, v, b)
+		if txErr != nil || !u {
+			return txErr
 		}
-	}
-	if err = tx.Commit(ctx); err != nil {
-		return false, err
-	}
-	return true, nil
+		for _, ev := range events {
+			if txErr = insertOutbox(ctx, tx, ev); txErr != nil {
+				return txErr
+			}
+		}
+		updated = true
+		return nil
+	})
+	return updated, err
 }

@@ -1,8 +1,7 @@
 import { readFileSync } from 'node:fs'
 import { stripTypeScriptTypes } from 'node:module'
 
-// Shared request helpers a component imports are defined in its context unless
-// the test supplies its own double.
+// 组件导入的公共请求辅助方法默认注入其上下文，除非测试用例提供了自定义替身。
 const shared = [
   '../../src/latest.js',
   '../../src/composables/useListLoader.js',
@@ -48,7 +47,7 @@ const helpers = {
   useBlobUrl: [shared[0], shared[1], shared[12]].join('\n')
 }
 
-// vm contexts have no AbortController or Vue scope/async helpers unless a test provides its own.
+// vm 上下文默认没有 AbortController 及 Vue 作用域/异步辅助方法，除非测试用例自行提供。
 const abortController = `var AbortController = typeof AbortController !== 'undefined' ? AbortController : class {
   signal = { aborted: false, addEventListener() {}, removeEventListener() {} }
   abort() { this.signal.aborted = true }
@@ -73,8 +72,8 @@ function preamble(source) {
   )
 }
 
-// Execute the component's real setup code with each test's own I/O and lifecycle
-// doubles. Vue reactivity is supplied by the caller; no copy of business logic.
+// 使用各测试用例自己的 I/O 与生命周期替身执行组件真实的 setup 代码；
+// Vue 响应式能力由调用方提供，不复制业务逻辑。
 export function setupScript(url) {
   const match = readFileSync(url, 'utf8').match(/<script\s+setup(?:\s+lang=["'](ts)["'])?\s*>([\s\S]*?)<\/script>/)
   if (!match) throw new Error(`Missing <script setup>: ${url}`)

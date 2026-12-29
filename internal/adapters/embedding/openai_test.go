@@ -19,7 +19,7 @@ import (
 )
 
 func TestMain(m *testing.M) {
-	// Production delays are seconds; tests keep the policy, not the waits.
+	// 生产退避为秒级；测试保留重试策略但缩短等待时长。
 	retryBaseDelay, retryMaxDelay, queryRetryDelay = time.Millisecond, 4*time.Millisecond, time.Millisecond
 	os.Exit(m.Run())
 }
@@ -40,7 +40,7 @@ func TestOpenAIEmbedBatchesAndPrefixesQueries(t *testing.T) {
 		}
 		batches = append(batches, body.Input)
 		data := []map[string]any{}
-		// Reverse order proves the adapter honours the index field.
+		// 倒序返回以验证适配器按 index 字段还原输入顺序。
 		for i := len(body.Input) - 1; i >= 0; i-- {
 			data = append(data, map[string]any{"index": i, "embedding": []float32{float32(len([]rune(body.Input[i]))), 1}})
 		}
@@ -140,8 +140,7 @@ func TestOpenAITransientRetryAndCredentialErrorRedaction(t *testing.T) {
 	}
 }
 
-// Indexing rides out rate limits (honouring Retry-After) and unreachable
-// services; a query gives up after one retry so search can fall back.
+// 文档索引会容忍限流（遵循 Retry-After）与短暂不可达；在线查询重试一次即放弃，便于上层降级。
 func TestOpenAIRetryPolicyByPurpose(t *testing.T) {
 	calls, waits := 0, []time.Duration{}
 	var last time.Time
@@ -175,8 +174,7 @@ func TestOpenAIRetryPolicyByPurpose(t *testing.T) {
 	}
 }
 
-// The bundled service may use plain HTTP and no key; any other plain-HTTP or
-// internal endpoint is still refused.
+// 仅随平台部署的本地服务允许免密钥明文 HTTP，其余明文 HTTP 或内网端点一律拒绝。
 func TestClientForConfigAcceptsOnlyTheBundledServiceWithoutHTTPS(t *testing.T) {
 	defer endpoint.SetLocalHosts(endpoint.LocalHosts())
 	endpoint.SetLocalHosts("embedding,reranker,192.168.10.0/24")

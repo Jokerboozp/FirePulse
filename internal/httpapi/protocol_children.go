@@ -7,8 +7,8 @@ import (
 	"strings"
 )
 
-// Register a child only through a configured parent mapping. The repository
-// derives the stable child ID from tenant, parent and address and handles retries.
+// 仅通过已配置的主设备映射登记子设备；仓储根据租户、主设备与子地址
+// 派生稳定子设备 ID，并处理重试幂等。
 func (s *Server) registerConfiguredChild(w http.ResponseWriter, r *http.Request) {
 	if devicescope.Limited(r.Context()) {
 		problem(w, 403, "登记子设备需要全部设备范围")
@@ -76,7 +76,7 @@ func (s *Server) deviceChildren(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err, "")
 		return
 	}
-	// One query per kind for the whole page instead of three per child.
+	// 整页按类型各查一次，避免每个子设备触发三次查询。
 	productIDs, deviceIDs := make([]string, 0, len(items)), make([]string, 0, len(items))
 	seen := map[string]bool{}
 	for _, d := range items {

@@ -135,7 +135,7 @@ func TestStandardOnboardingHTTPChain(t *testing.T) {
 	if connection.Code != 200 || !strings.Contains(connection.Body.String(), `"stage":"PARSED"`) || diagnosisStage(connection) != "AWAITING_VERIFICATION" || !strings.Contains(connection.Body.String(), idx.MessageID) {
 		t.Fatal("parsed receipt missing", connection.Code)
 	}
-	// State still traverses raw archival and parsing before updating connectivity.
+	// 状态上报同样先经过原始归档与解析，再更新连接状态。
 	statePayload := []byte(`{"id":"state-1","timestamp":1788850000001,"data":{"connectionStatus":"CONNECTED"}}`)
 	w = call("POST", strings.TrimSuffix(path, "property")+"state", statePayload, created.Credential, false)
 	if w.Code != 202 {

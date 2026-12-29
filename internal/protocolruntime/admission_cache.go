@@ -8,9 +8,8 @@ import (
 	"iot-platform/internal/model"
 )
 
-// admissionTTL bounds how long a disabled or changed profile, product, binding,
-// release or device stays cached on the hot path; ProtocolsChanged invalidates
-// immediately for local changes.
+// admissionTTL 限制已禁用或已变更的接入配置、产品、绑定、协议版本或设备在热路径上的最长缓存时间；
+// 本地变更可通过 ProtocolsChanged 立即失效缓存。
 const admissionTTL = 2 * time.Second
 
 type ttlEntry[T any] struct {
@@ -86,8 +85,7 @@ func (c *admissionCache) invalidate(tenantID string) {
 	c.devices.invalidate(prefix)
 }
 
-// ProtocolsChanged invalidates cached protocol bindings, releases, profiles,
-// products and devices for tenantID (or all tenants when tenantID is empty).
+// ProtocolsChanged 使指定 tenantID（为空时表示全部租户）的协议绑定、版本、接入配置、产品与设备缓存立即失效。
 func (r *Listeners) ProtocolsChanged(tenantID string) {
 	r.checks.invalidate(tenantID)
 }

@@ -10,14 +10,13 @@ import (
 	"iot-platform/internal/ports"
 )
 
-// alarmReportBatch is how many alarms one EachAlarm query reads.
+// alarmReportBatch 指定 EachAlarm 单次分页查询读取的告警条数。
 const alarmReportBatch = 1000
 
-// AlarmDispositionStats aggregates in the database; the result matches
-// model.SummarizeAlarms.
+// AlarmDispositionStats 在数据库内完成处置统计聚合，结果与 model.SummarizeAlarms 保持一致。
 func (r *Repository) AlarmDispositionStats(ctx context.Context, f ports.AlarmFilter) (model.AlarmDispositionStats, error) {
 	where, args := alarmFilterSQL(f)
-	args = append(args, model.FireAlarmTypes(), model.DispositionFalseAlarm, model.TopFalseAlarmDevices)
+	args = append(args, pgTextArray(model.FireAlarmTypes()), model.DispositionFalseAlarm, model.TopFalseAlarmDevices)
 	types, falseAlarm, top := len(args)-2, len(args)-1, len(args)
 	query := fmt.Sprintf(`WITH a AS (
   SELECT device_id, last_triggered_at, id, body->>'deviceName' AS device_name,
@@ -25,7 +24,7 @@ func (r *Repository) AlarmDispositionStats(ctx context.Context, f ports.AlarmFil
     body->'disposition'->>'result' AS result,
     CASE WHEN (body->>'ackedAt')::bigint > 0 AND (body->>'ackedAt')::bigint >= (body->>'firstTriggeredAt')::bigint
       THEN (body->>'ackedAt')::bigint - (body->>'firstTriggeredAt')::bigint END AS ack_ms,
-    CASE WHEN body ? 'disposition' AND (body->'disposition'->>'verifiedAt')::bigint >= (body->>'firstTriggeredAt')::bigint
+    CASE WHEN jsonb_exists(body, 'disposition') AND (body->'disposition'->>'verifiedAt')::bigint >= (body->>'firstTriggeredAt')::bigint
       THEN (body->'disposition'->>'verifiedAt')::bigint - (body->>'firstTriggeredAt')::bigint END AS verify_ms
   FROM alarm_record%[1]s
 ), devices AS (
@@ -42,7 +41,7 @@ SELECT count(*), count(result), count(*) FILTER (WHERE requires), count(*) FILTE
 FROM a`, where, types, falseAlarm, top)
 	var out model.AlarmDispositionStats
 	var byResult, devices []byte
-	err := r.pool.QueryRow(ctx, query, args...).Scan(&out.Total, &out.Verified, &out.RequiringVerification, &out.Unverified,
+	err := r.db.WithContext(ctx).Raw(query, args...).Row().Scan(&out.Total, &out.Verified, &out.RequiringVerification, &out.Unverified,
 		&out.Acknowledge.Count, &out.Acknowledge.AvgMs, &out.Acknowledge.P90Ms, &out.Verify.Count, &out.Verify.AvgMs, &out.Verify.P90Ms, &byResult, &devices)
 	if err != nil {
 		return out, err
@@ -57,8 +56,8 @@ FROM a`, where, types, falseAlarm, top)
 	return out, nil
 }
 
-// EachAlarm pages by (last_triggered_at, id) so each batch is a short query
-// and rows written meanwhile neither repeat nor shift later pages.
+// EachAlarm 按 (last_triggered_at, id) 游标分页，确保每批查询简短高效，
+// 且分页期间的新增写入既不会导致数据重复，也不会令后续页偏移。
 func (r *Repository) EachAlarm(ctx context.Context, f ports.AlarmFilter, fn func(model.Alarm) error) error {
 	projection := "body"
 	if f.Summary {
@@ -78,7 +77,7 @@ func (r *Repository) EachAlarm(ctx context.Context, f ports.AlarmFilter, fn func
 			}
 		}
 		args = append(args, alarmReportBatch)
-		rows, err := r.pool.Query(ctx, fmt.Sprintf(`SELECT last_triggered_at, id, %s FROM alarm_record%s ORDER BY last_triggered_at DESC, id DESC LIMIT $%d`, projection, where, len(args)), args...)
+		rows, err := r.db.WithContext(ctx).Raw(fmt.Sprintf(`SELECT last_triggered_at, id, %s FROM alarm_record%s ORDER BY last_triggered_at DESC, id DESC LIMIT $%d`, projection, where, len(args)), args...).Rows()
 		if err != nil {
 			return err
 		}
@@ -111,8 +110,7 @@ func (r *Repository) EachAlarm(ctx context.Context, f ports.AlarmFilter, fn func
 	}
 }
 
-// AlarmBreakdown aggregates in the database; the result matches
-// model.BreakdownAlarms. Days are counted in model.ReportZone.
+// AlarmBreakdown 在数据库内完成维度聚合，结果与 model.BreakdownAlarms 一致，按 model.ReportZone 划分日期。
 func (r *Repository) AlarmBreakdown(ctx context.Context, f ports.AlarmFilter) (model.AlarmBreakdown, error) {
 	where, args := alarmFilterSQL(f)
 	_, offset := time.Now().In(model.ReportZone).Zone()
@@ -133,7 +131,7 @@ SELECT
       FROM a GROUP BY device_id ORDER BY n DESC, device_id LIMIT $%[3]d) x), '[]')`, where, shift, top)
 	var out model.AlarmBreakdown
 	var levels, types, statuses, days, devices []byte
-	if err := r.pool.QueryRow(ctx, query, args...).Scan(&levels, &types, &statuses, &days, &devices); err != nil {
+	if err := r.db.WithContext(ctx).Raw(query, args...).Row().Scan(&levels, &types, &statuses, &days, &devices); err != nil {
 		return out, err
 	}
 	for target, raw := range map[any][]byte{&out.ByLevel: levels, &out.ByType: types, &out.ByStatus: statuses, &out.ByDay: days, &out.TopDevices: devices} {
@@ -144,18 +142,18 @@ SELECT
 	return out, nil
 }
 
-// OpenPointAlarms returns one row per device/component in a single snapshot.
+// OpenPointAlarms 在单次快照中按设备/部件各返回一行统计结果。
 func (r *Repository) OpenPointAlarms(ctx context.Context, tenant string, ids []string) ([]ports.PointAlarms, error) {
 	if len(ids) == 0 {
 		return nil, nil
 	}
-	rows, err := r.pool.Query(ctx, `SELECT n,body-'details'-'cameras' FROM (
+	rows, err := r.db.WithContext(ctx).Raw(`SELECT n,body-'details'-'cameras' FROM (
  SELECT DISTINCT ON (device_id,coalesce(body->>'componentId',''))
  count(*) over(partition by device_id,coalesce(body->>'componentId','')) AS n,body
- FROM alarm_record WHERE tenant_id=$1 AND device_id=ANY($2) AND status IN ('ACTIVE','ACKED')
+ FROM alarm_record WHERE tenant_id=$1 AND device_id=ANY($2::text[]) AND status IN ('ACTIVE','ACKED')
  ORDER BY device_id,coalesce(body->>'componentId',''),
  CASE upper(level) WHEN 'CRITICAL' THEN 4 WHEN 'HIGH' THEN 3 WHEN 'MEDIUM' THEN 2 WHEN 'LOW' THEN 1 ELSE 0 END DESC,
- last_triggered_at DESC,id DESC) AS groups_by_point`, tenant, ids)
+ last_triggered_at DESC,id DESC) AS groups_by_point`, tenant, pgTextArray(ids)).Rows()
 	if err != nil {
 		return nil, err
 	}
@@ -163,7 +161,11 @@ func (r *Repository) OpenPointAlarms(ctx context.Context, tenant string, ids []s
 	var out []ports.PointAlarms
 	for rows.Next() {
 		var g ports.PointAlarms
-		if err := rows.Scan(&g.Count, &g.Top); err != nil {
+		var raw []byte
+		if err := rows.Scan(&g.Count, &raw); err != nil {
+			return nil, err
+		}
+		if err := json.Unmarshal(raw, &g.Top); err != nil {
 			return nil, err
 		}
 		out = append(out, g)
@@ -171,10 +173,10 @@ func (r *Repository) OpenPointAlarms(ctx context.Context, tenant string, ids []s
 	return out, rows.Err()
 }
 
-// GetAlarmsByIDs batch-fetches alarm summaries by ID within a tenant.
+// GetAlarmsByIDs 在指定租户内按 ID 批量查询告警摘要。
 func (r *Repository) GetAlarmsByIDs(ctx context.Context, tenant string, ids []string) (map[string]model.Alarm, error) {
 	if len(ids) == 0 {
 		return map[string]model.Alarm{}, nil
 	}
-	return queryJSONMap[model.Alarm](ctx, r.pool, len(ids), `SELECT id, body - 'details' - 'cameras' FROM alarm_record WHERE tenant_id=$1 AND id = ANY($2::text[])`, tenant, ids)
+	return queryJSONMap[model.Alarm](ctx, r.db, len(ids), `SELECT id, body - 'details' - 'cameras' FROM alarm_record WHERE tenant_id=$1 AND id = ANY($2::text[])`, tenant, pgTextArray(ids))
 }

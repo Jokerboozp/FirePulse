@@ -6,28 +6,24 @@ import (
 	"embed"
 	"encoding/hex"
 	"fmt"
+	"io"
 	"io/fs"
 	"path"
+	"reflect"
 	"regexp"
 	"sort"
 	"strconv"
 	"strings"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgxpool"
+	"gorm.io/gorm"
 )
 
-// schema.sql is the idempotent baseline (version 0). Every later change is a
-// numbered migration that runs exactly once, in order, after the baseline:
+// Migrate 结合了 GORM AutoMigrate（models.go 中声明式的 Go 结构体标签表结构演进）
+// 与 PostgreSQL 专属基线 DDL 及编号迁移（扩展、部分/并发索引、按月分区、外键校验与数据回填）。
 //
-//   - migrations/NNNN_name.sql runs in one transaction; a file whose first
-//     line is "-- migrate:no-transaction" runs statement by statement outside
-//     a transaction (for CREATE INDEX CONCURRENTLY on large tables).
-//   - Go migrations registered with registerMigration move or reshape data.
-//
-// Applied versions are recorded in schema_migration with a checksum, so an
-// edited migration is refused instead of silently diverging between hosts.
+// 已执行的编号迁移会连同校验和一起记录在 schema_migration 中，
+// 因此被篡改的历史迁移会被拒绝执行，避免各节点之间静默漂移。
 
 //go:embed migrations
 var migrationFiles embed.FS
@@ -42,23 +38,21 @@ type migration struct {
 	checksum string
 	sql      string
 	noTx     bool
-	run      func(context.Context, pgx.Tx) error
-	// runConn is a Go migration that must run outside a transaction, such
-	// as building indexes concurrently on every partition. It must be
-	// idempotent: an interrupted run is repeated from the start.
-	runConn func(context.Context, *pgx.Conn) error
+	run      func(context.Context, *gorm.DB) error
+	// runConn 表示必须在固定会话连接上于事务外执行的 Go 迁移（如在各分区上并发建索引），
+	// 实现必须具备幂等性。
+	runConn func(context.Context, *gorm.DB) error
 }
 
 var goMigrations []migration
 
-// registerMigration adds a data migration implemented in Go. It runs in its
-// own transaction after the SQL migrations with smaller versions.
-func registerMigration(version int, name string, run func(context.Context, pgx.Tx) error) {
+// registerMigration 注册以 Go 实现的数据迁移，它会在独立事务中按版本号顺序晚于更小版本的 SQL 迁移执行。
+func registerMigration(version int, name string, run func(context.Context, *gorm.DB) error) {
 	goMigrations = append(goMigrations, migration{version: version, name: name, checksum: "go:" + name, run: run})
 }
 
-// registerConnMigration adds a Go migration that runs outside a transaction.
-func registerConnMigration(version int, name string, run func(context.Context, *pgx.Conn) error) {
+// registerConnMigration 注册在事务外执行的 Go 迁移。
+func registerConnMigration(version int, name string, run func(context.Context, *gorm.DB) error) {
 	goMigrations = append(goMigrations, migration{version: version, name: name, checksum: "go:" + name, runConn: run})
 }
 
@@ -84,9 +78,8 @@ func loadMigrations() ([]migration, error) {
 		}
 		sum := sha256.Sum256(data)
 		text := string(data)
-		// Keep the published 0036 checksum. Its constraint scan must target
-		// the same relation as ALTER TABLE, even when another schema has one.
-		// A later migration cannot repair an upgrade that fails inside 0036.
+		// 保持已发布 0036 迁移文件的原始校验和不变；同时确保其约束扫描与 ALTER TABLE 指向同一张表，
+		// 即使其他 schema 中存在同名表也不受影响。
 		if name == "0036_knowledge_nullable_embedding.sql" {
 			const selector = "t.relname = 'ai_knowledge_chunk'"
 			if strings.Count(text, selector) != 1 {
@@ -105,125 +98,147 @@ func loadMigrations() ([]migration, error) {
 	return out, nil
 }
 
-// Migrate applies the baseline schema and every pending migration. A
-// session-level advisory lock serializes concurrent starters (API replicas,
-// workers, cluster-init); the others wait and then find nothing to do.
+// Migrate 执行基线表结构、所有待应用迁移以及 GORM AutoMigrate 收敛；
+// 通过会话级咨询锁串行化并发启动节点（API 副本、worker、初始化任务）。
 func (r *Repository) Migrate(ctx context.Context) error {
-	return migrate(ctx, r.pool)
+	return migrate(ctx, r.db)
 }
 
-func migrate(ctx context.Context, pool *pgxpool.Pool) error {
+func migrate(ctx context.Context, db *gorm.DB) error {
 	migrations, err := loadMigrations()
 	if err != nil {
 		return err
 	}
-	return migrateWith(ctx, pool, migrations)
+	return migrateWith(ctx, db, migrations)
 }
 
-func migrateWith(ctx context.Context, pool *pgxpool.Pool, migrations []migration) error {
-	conn, err := pool.Acquire(ctx)
-	if err != nil {
-		return err
-	}
-	defer conn.Release()
-	// Waiters poll instead of blocking in pg_advisory_lock: a blocked
-	// statement holds a snapshot, which CREATE INDEX CONCURRENTLY in the
-	// running migrator would wait for, deadlocking both.
-	for {
-		var locked bool
-		if err = conn.QueryRow(ctx, `SELECT pg_try_advisory_lock($1)`, int64(migrationLock)).Scan(&locked); err != nil {
-			return err
+func migrateWith(ctx context.Context, db *gorm.DB, migrations []migration) error {
+	return db.WithContext(ctx).Connection(func(conn *gorm.DB) error {
+		// 等待方通过轮询而非阻塞式 pg_advisory_lock 获取锁：
+		// 阻塞语句会持有快照，导致正在执行的迁移中的 CREATE INDEX CONCURRENTLY 等待该快照，引发双方死锁。
+		for {
+			var locked bool
+			if err := conn.WithContext(ctx).Raw(`SELECT pg_try_advisory_lock($1)`, int64(migrationLock)).Row().Scan(&locked); err != nil {
+				return err
+			}
+			if locked {
+				break
+			}
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-time.After(200 * time.Millisecond):
+			}
 		}
-		if locked {
-			break
-		}
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-time.After(200 * time.Millisecond):
-		}
-	}
-	defer func() { _, _ = conn.Exec(context.Background(), `SELECT pg_advisory_unlock($1)`, int64(migrationLock)) }()
-	if err = pgx.BeginFunc(ctx, conn, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, schema); err != nil {
-			return err
-		}
-		_, err := tx.Exec(ctx, `CREATE TABLE IF NOT EXISTS schema_migration (
-  version integer PRIMARY KEY, name text NOT NULL, checksum text NOT NULL,
+		defer func() {
+			unlockCtx, unlockCancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer unlockCancel()
+			_ = conn.WithContext(unlockCtx).Exec(`SELECT pg_advisory_unlock($1)`, int64(migrationLock)).Error
+		}()
+
+		if err := conn.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+			if err := tx.Exec(schema).Error; err != nil {
+				return err
+			}
+			return tx.Exec(`CREATE TABLE IF NOT EXISTS schema_migration (
+  version integer PRIMARY KEY,
+  name text NOT NULL,
+  checksum text NOT NULL,
   applied_at timestamptz NOT NULL DEFAULT now()
-)`)
-		return err
-	}); err != nil {
-		return fmt.Errorf("baseline schema: %w", err)
-	}
-	pending, err := pendingMigrations(ctx, conn.Conn(), migrations)
-	if err != nil {
-		return err
-	}
-	for _, m := range pending {
-		if err = applyMigration(ctx, conn.Conn(), m); err != nil {
-			return fmt.Errorf("migration %04d_%s: %w", m.version, m.name, err)
+)`).Error
+		}); err != nil {
+			return fmt.Errorf("baseline schema: %w", err)
 		}
-	}
-	if err = ensurePgBigmIndex(ctx, conn.Conn()); err != nil {
-		return fmt.Errorf("ensure pg_bigm index: %w", err)
-	}
-	return nil
+		pending, err := pendingMigrations(ctx, conn, migrations)
+		if err != nil {
+			return err
+		}
+		for _, m := range pending {
+			if err = applyMigration(ctx, conn, m); err != nil {
+				return fmt.Errorf("migration %04d_%s: %w", m.version, m.name, err)
+			}
+		}
+		// 在首次初始化或任意 GORM 模型结构体标签发生变更时，收敛所有非分区 GORM 托管表及列。
+		fp := gormModelsFingerprint()
+		var appliedFP string
+		fpErr := conn.WithContext(ctx).Raw(`SELECT checksum FROM schema_migration WHERE version = 0`).Row().Scan(&appliedFP)
+		if fpErr != nil && !isNoRows(fpErr) {
+			return fmt.Errorf("check gorm automigrate state: %w", fpErr)
+		}
+		if isNoRows(fpErr) || appliedFP != fp {
+			if err = conn.WithContext(ctx).AutoMigrate(autoMigrateModels()...); err != nil {
+				return fmt.Errorf("gorm automigrate: %w", err)
+			}
+			if err = conn.WithContext(ctx).Exec(`INSERT INTO schema_migration(version,name,checksum,applied_at) VALUES(0,'gorm_automigrate',$1,now()) ON CONFLICT(version) DO UPDATE SET checksum=EXCLUDED.checksum,applied_at=now()`, fp).Error; err != nil {
+				return fmt.Errorf("record gorm automigrate: %w", err)
+			}
+		}
+		if err = ensurePgBigmIndex(ctx, conn); err != nil {
+			return fmt.Errorf("ensure pg_bigm index: %w", err)
+		}
+		return nil
+	})
 }
 
-// ensurePgBigmIndex converges the optional pg_bigm extension and GIN index on
-// startup so databases where pg_bigm is installed after migration 0031 still
-// build idx_ai_knowledge_chunk_content_bigm without modifying numbered SQL.
-func ensurePgBigmIndex(ctx context.Context, conn *pgx.Conn) error {
+func gormModelsFingerprint() string {
+	h := sha256.New()
+	for _, m := range autoMigrateModels() {
+		t := reflect.TypeOf(m)
+		if t.Kind() == reflect.Ptr {
+			t = t.Elem()
+		}
+		if tn, ok := m.(interface{ TableName() string }); ok {
+			_, _ = io.WriteString(h, tn.TableName())
+		}
+		_, _ = io.WriteString(h, ":"+t.Name()+"\n")
+		for i := 0; i < t.NumField(); i++ {
+			f := t.Field(i)
+			_, _ = io.WriteString(h, f.Name+"|"+f.Type.String()+"|"+f.Tag.Get("gorm")+"\n")
+		}
+	}
+	return "gorm:" + hex.EncodeToString(h.Sum(nil))
+}
+
+// ensurePgBigmIndex 在启动时收敛可选的 pg_bigm 扩展及 GIN 索引，
+// 使在迁移 0031 之后才安装 pg_bigm 的数据库无需修改编号 SQL 也能自动补建 idx_ai_knowledge_chunk_content_bigm。
+func ensurePgBigmIndex(ctx context.Context, conn *gorm.DB) error {
 	var extSchema string
 	var available, indexValid, tableExists bool
-	if err := conn.QueryRow(ctx, `SELECT
+	if err := conn.WithContext(ctx).Raw(`SELECT
   COALESCE((SELECT n.nspname FROM pg_extension e JOIN pg_namespace n ON n.oid = e.extnamespace WHERE e.extname = 'pg_bigm'), ''),
   EXISTS (SELECT 1 FROM pg_available_extensions WHERE name = 'pg_bigm'),
   EXISTS (SELECT 1 FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid
     WHERE c.relname = 'idx_ai_knowledge_chunk_content_bigm'
       AND c.relnamespace = current_schema()::regnamespace
       AND i.indisvalid),
-  to_regclass('ai_knowledge_chunk') IS NOT NULL`).Scan(&extSchema, &available, &indexValid, &tableExists); err != nil {
+  to_regclass('ai_knowledge_chunk') IS NOT NULL`).Row().Scan(&extSchema, &available, &indexValid, &tableExists); err != nil {
 		return err
 	}
 	if !tableExists || (extSchema == "" && !available) || (extSchema != "" && indexValid) {
 		return nil
 	}
 	if extSchema == "" {
-		if _, err := conn.Exec(ctx, `CREATE EXTENSION IF NOT EXISTS pg_bigm WITH SCHEMA public`); err != nil {
+		if err := conn.WithContext(ctx).Exec(`CREATE EXTENSION IF NOT EXISTS pg_bigm WITH SCHEMA public`).Error; err != nil {
 			return err
 		}
 		extSchema = "public"
 	}
-	stmt := fmt.Sprintf(`CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_ai_knowledge_chunk_content_bigm ON ai_knowledge_chunk USING gin (content %s.gin_bigm_ops)`, pgx.Identifier{extSchema}.Sanitize())
+	stmt := fmt.Sprintf(`CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_ai_knowledge_chunk_content_bigm ON ai_knowledge_chunk USING gin (content %s.gin_bigm_ops)`, quoteIdent(extSchema))
 	if err := dropInvalidIndex(ctx, conn, stmt); err != nil {
 		return err
 	}
-	_, err := conn.Exec(ctx, stmt)
-	return err
+	return conn.WithContext(ctx).Exec(stmt).Error
 }
 
-// pendingMigrations returns the migrations not yet recorded, refusing an
-// applied migration whose file changed since.
-func pendingMigrations(ctx context.Context, conn *pgx.Conn, migrations []migration) ([]migration, error) {
-	applied := map[int]string{}
-	rows, err := conn.Query(ctx, `SELECT version,checksum FROM schema_migration`)
-	if err != nil {
+// pendingMigrations 返回尚未记录的待执行迁移；若已应用的迁移文件内容发生变化则报错拒绝。
+func pendingMigrations(ctx context.Context, conn *gorm.DB, migrations []migration) ([]migration, error) {
+	var appliedRows []schemaMigrationRow
+	if err := conn.WithContext(ctx).Select("version", "checksum").Find(&appliedRows).Error; err != nil {
 		return nil, err
 	}
-	for rows.Next() {
-		var version int
-		var checksum string
-		if err = rows.Scan(&version, &checksum); err != nil {
-			rows.Close()
-			return nil, err
-		}
-		applied[version] = checksum
-	}
-	rows.Close()
-	if err = rows.Err(); err != nil {
-		return nil, err
+	applied := make(map[int]string, len(appliedRows))
+	for _, row := range appliedRows {
+		applied[row.Version] = row.Checksum
 	}
 	var pending []migration
 	for _, m := range migrations {
@@ -236,25 +251,24 @@ func pendingMigrations(ctx context.Context, conn *pgx.Conn, migrations []migrati
 	return pending, nil
 }
 
-// Pending lists the migrations an upgrade would apply to the database at dsn,
-// without changing it. A database without schema_migration lists them all.
+// Pending 列出升级时将对 dsn 目标库应用的迁移清单且不修改数据库；若不存在 schema_migration 表则列出全部迁移。
 func Pending(ctx context.Context, dsn string) ([]string, error) {
 	migrations, err := loadMigrations()
 	if err != nil {
 		return nil, err
 	}
-	conn, err := pgx.Connect(ctx, dsn)
+	db, err := openGormDB(dsn, PoolOptions{MaxConns: 2})
 	if err != nil {
 		return nil, err
 	}
-	defer conn.Close(context.Background())
+	defer closeGormDB(db)
 	var exists bool
-	if err = conn.QueryRow(ctx, `SELECT to_regclass('schema_migration') IS NOT NULL`).Scan(&exists); err != nil {
+	if err = db.WithContext(ctx).Raw(`SELECT to_regclass('schema_migration') IS NOT NULL`).Row().Scan(&exists); err != nil {
 		return nil, err
 	}
 	pending := migrations
 	if exists {
-		if pending, err = pendingMigrations(ctx, conn, migrations); err != nil {
+		if pending, err = pendingMigrations(ctx, db, migrations); err != nil {
 			return nil, err
 		}
 	}
@@ -265,72 +279,67 @@ func Pending(ctx context.Context, dsn string) ([]string, error) {
 	return names, nil
 }
 
-// MigrateDSN applies the baseline and every pending migration to the
-// database at dsn and returns, for upgrades that migrate before starting.
+// MigrateDSN 对 dsn 目标库执行基线建表、全部待应用迁移与 GORM AutoMigrate 后返回，供启动前升级流程使用。
 func MigrateDSN(ctx context.Context, dsn string) error {
-	pool, err := pgxpool.New(ctx, dsn)
+	db, err := openGormDB(dsn, PoolOptions{MaxConns: 4})
 	if err != nil {
 		return err
 	}
-	defer pool.Close()
-	return migrate(ctx, pool)
+	defer closeGormDB(db)
+	return migrate(ctx, db)
 }
 
-func applyMigration(ctx context.Context, conn *pgx.Conn, m migration) error {
+func applyMigration(ctx context.Context, conn *gorm.DB, m migration) error {
+	record := schemaMigrationRow{Version: m.version, Name: m.name, Checksum: m.checksum}
 	if m.runConn != nil {
 		if err := m.runConn(ctx, conn); err != nil {
 			return err
 		}
-		_, err := conn.Exec(ctx, `INSERT INTO schema_migration(version,name,checksum) VALUES($1,$2,$3)`, m.version, m.name, m.checksum)
-		return err
+		return conn.WithContext(ctx).Create(&record).Error
 	}
 	if m.noTx {
-		// Statements are separated by lines containing only ";" so that
-		// bodies may contain semicolons; each runs on its own.
+		// 语句以仅含 ";" 的独立行分隔，使函数体等语句内部可包含分号，每条语句单独执行。
 		for _, statement := range splitStatements(m.sql) {
 			if err := dropInvalidIndex(ctx, conn, statement); err != nil {
 				return err
 			}
-			if _, err := conn.Exec(ctx, statement); err != nil {
+			if err := conn.WithContext(ctx).Exec(statement).Error; err != nil {
 				return err
 			}
 		}
-		_, err := conn.Exec(ctx, `INSERT INTO schema_migration(version,name,checksum) VALUES($1,$2,$3)`, m.version, m.name, m.checksum)
-		return err
+		return conn.WithContext(ctx).Create(&record).Error
 	}
-	return pgx.BeginFunc(ctx, conn, func(tx pgx.Tx) error {
+	return conn.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		if m.run != nil {
 			if err := m.run(ctx, tx); err != nil {
 				return err
 			}
-		} else if _, err := tx.Exec(ctx, m.sql); err != nil {
+		} else if err := tx.Exec(m.sql).Error; err != nil {
 			return err
 		}
-		_, err := tx.Exec(ctx, `INSERT INTO schema_migration(version,name,checksum) VALUES($1,$2,$3)`, m.version, m.name, m.checksum)
-		return err
+		return tx.Create(&record).Error
 	})
 }
 
 var concurrentIndex = regexp.MustCompile(`(?i)^CREATE\s+(?:UNIQUE\s+)?INDEX\s+CONCURRENTLY\s+IF\s+NOT\s+EXISTS\s+([a-z_][a-z0-9_]*)\s`)
 
-// dropInvalidIndex removes an index left invalid by an interrupted CREATE
-// INDEX CONCURRENTLY, which IF NOT EXISTS would otherwise keep forever.
-func dropInvalidIndex(ctx context.Context, conn *pgx.Conn, statement string) error {
+// dropInvalidIndex 清理因 CREATE INDEX CONCURRENTLY 中断遗留的无效索引，
+// 否则 IF NOT EXISTS 会使该无效索引永久残留。
+func dropInvalidIndex(ctx context.Context, conn *gorm.DB, statement string) error {
 	match := concurrentIndex.FindStringSubmatch(statement)
 	if match == nil {
 		return nil
 	}
 	var invalid bool
-	err := conn.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM pg_index i JOIN pg_class c ON c.oid=i.indexrelid
-  WHERE c.relname=$1 AND c.relnamespace=current_schema()::regnamespace AND NOT i.indisvalid)`, match[1]).Scan(&invalid)
+	err := conn.WithContext(ctx).Raw(`SELECT EXISTS (SELECT 1 FROM pg_index i JOIN pg_class c ON c.oid=i.indexrelid
+  WHERE c.relname=$1 AND c.relnamespace=current_schema()::regnamespace AND NOT i.indisvalid)`, match[1]).Row().Scan(&invalid)
 	if err != nil || !invalid {
 		return err
 	}
-	_, err = conn.Exec(ctx, `DROP INDEX CONCURRENTLY IF EXISTS `+pgx.Identifier{match[1]}.Sanitize())
-	return err
+	return conn.WithContext(ctx).Exec(`DROP INDEX CONCURRENTLY IF EXISTS ` + quoteIdent(match[1])).Error
 }
 
-func splitStatements(sql string) []string {
+func splitStatements(sqlText string) []string {
 	out := []string{}
 	var current strings.Builder
 	flush := func() {
@@ -339,7 +348,7 @@ func splitStatements(sql string) []string {
 		}
 		current.Reset()
 	}
-	for _, line := range strings.Split(sql, "\n") {
+	for _, line := range strings.Split(sqlText, "\n") {
 		trimmed := strings.TrimSpace(line)
 		if trimmed == ";" {
 			flush()

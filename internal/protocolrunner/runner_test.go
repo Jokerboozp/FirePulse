@@ -14,7 +14,7 @@ import (
 
 func startRunner(t *testing.T) *Client {
 	t.Helper()
-	// Unix socket paths are limited to about 100 bytes.
+	// Unix Socket 路径长度上限约为 100 字节。
 	dir, err := os.MkdirTemp("/tmp", "runner-")
 	if err != nil {
 		t.Fatal(err)

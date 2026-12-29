@@ -67,7 +67,7 @@ func TestAlarmVerificationStatisticsAndExport(t *testing.T) {
 	if closed["status"] != "CLOSED" || closed["disposition"].(map[string]any)["handler"] != "root" {
 		t.Fatalf("closed %v", closed)
 	}
-	// A low device fault needs no verification to close.
+	// 低等级设备故障无需核实即可直接关闭。
 	req("POST", "/api/v1/alarms/fault-1/actions", root, map[string]any{"action": "closed"}, 200)
 
 	stats := req("GET", alarmStatisticsPath, root, nil, 200)
@@ -90,7 +90,7 @@ func TestAlarmVerificationStatisticsAndExport(t *testing.T) {
 	if resp.StatusCode != 200 || !strings.HasPrefix(text, "\ufeff告警编号") || !strings.Contains(text, "误报") || !strings.Contains(text, "厨房油烟") || strings.Count(text, "\n") != 4 {
 		t.Fatalf("export %d %q", resp.StatusCode, text)
 	}
-	// Users limited to other devices can neither verify nor see these alarms.
+	// 仅授权其他设备的用户既不能核实也不能看到这些告警。
 	user := map[string]any{"username": "other", "password": "other-password-1", "enabled": true, "permissions": []string{"menu:devices", "menu:alarms", "POST /api/v1/alarms/:id/disposition", "GET " + alarmExportPath}, "deviceScope": "selected", "deviceIds": []string{"d2"}}
 	req("POST", "/api/v1/access/users", root, user, 200)
 	other := req("POST", "/api/v1/auth/login", "", map[string]any{"username": "other", "password": "other-password-1", "tenantId": "t"}, 200)["accessToken"].(string)
@@ -102,7 +102,7 @@ func TestAlarmVerificationStatisticsAndExport(t *testing.T) {
 		t.Fatalf("scoped export %d %q", code, text)
 	}
 
-	// The monthly PDF report needs its own permission.
+	// 月度 PDF 报告需要独立权限。
 	month := time.Now().In(model.ReportZone).Format("2006-01")
 	monthly := func(token, query string) (int, []byte) {
 		t.Helper()
@@ -143,7 +143,7 @@ func exportCSV(t *testing.T, srv *httptest.Server, token string) (int, string) {
 	return resp.StatusCode, string(body)
 }
 
-// failingScan fails after some alarms were already written.
+// failingScan 在已写出部分告警后模拟扫描失败。
 type failingScan struct{ *memory.Repository }
 
 func (r failingScan) EachAlarm(ctx context.Context, f ports.AlarmFilter, fn func(model.Alarm) error) error {
@@ -157,8 +157,7 @@ func (r failingScan) EachAlarm(ctx context.Context, f ports.AlarmFilter, fn func
 	})
 }
 
-// The export has no row limit, and a failure midway breaks the download
-// instead of producing a shortened file.
+// 导出不限制总行数，且中途失败会中止下载，避免产出被截断的文件。
 func TestAlarmExportStreamsAndAbortsOnFailure(t *testing.T) {
 	repo := memory.NewRepository()
 	ctx := context.Background()
@@ -220,7 +219,7 @@ func TestBatchAlarmActions(t *testing.T) {
 	defer srv.Close()
 	root := requestJSON(t, srv.Client(), "POST", srv.URL+"/api/v1/auth/login", "", map[string]any{"username": "root", "password": cfg.AdminPassword, "tenantId": "t"}, 200)["accessToken"].(string)
 
-	// 1. Batch ACK works for all selected alarms.
+	// 1. 批量确认对所有选中告警均生效。
 	acked := requestJSON(t, srv.Client(), "POST", srv.URL+"/api/v1/alarms/batch-actions", root, map[string]any{
 		"alarmIds": []string{"a-fire", "a-low"},
 		"action":   "ACKED",
@@ -233,7 +232,7 @@ func TestBatchAlarmActions(t *testing.T) {
 	if a, _ := repo.GetAlarm(ctx, "t", "a-fire"); len(rejected["failed"].([]any)) != 1 || a.Disposition != nil {
 		t.Fatal("failed action changed disposition")
 	}
-	// 2. Closing a CRITICAL fire alarm without disposition fails that item while allowing low alarm to close.
+	// 2. 未填写核实结论时，关闭 CRITICAL 火警会失败，同时低等级告警允许关闭。
 	partial := requestJSON(t, srv.Client(), "POST", srv.URL+"/api/v1/alarms/batch-actions", root, map[string]any{
 		"alarmIds": []string{"a-fire", "a-low"},
 		"action":   "CLOSED",
@@ -242,7 +241,7 @@ func TestBatchAlarmActions(t *testing.T) {
 		t.Fatalf("expected 1 succeeded and 1 failed, got %+v", partial)
 	}
 
-	// 3. Batch verify + close succeeds for fire alarm and persists rootCauseCategory.
+	// 3. 对火警执行批量核实并关闭成功，且持久化 rootCauseCategory。
 	closed := requestJSON(t, srv.Client(), "POST", srv.URL+"/api/v1/alarms/batch-actions", root, map[string]any{
 		"alarmIds": []string{"a-fire"},
 		"action":   "CLOSED",
@@ -294,12 +293,12 @@ func TestAlarmActionMapsNotFoundAndStorageErrors(t *testing.T) {
 	defer srv.Close()
 	root := requestJSON(t, srv.Client(), "POST", srv.URL+"/api/v1/auth/login", "", map[string]any{"username": "root", "password": cfg.AdminPassword, "tenantId": "t"}, 200)["accessToken"].(string)
 
-	// Missing alarm returns 404, not 422.
+	// 不存在的告警返回 404，而非 422。
 	requestJSON(t, srv.Client(), "POST", srv.URL+"/api/v1/alarms/missing/actions", root, map[string]any{"action": "ACKED"}, 404)
-	// Valid transition succeeds, repeated transition returns 422.
+	// 合法状态流转成功，重复流转返回 422。
 	requestJSON(t, srv.Client(), "POST", srv.URL+"/api/v1/alarms/a-1/actions", root, map[string]any{"action": "ACKED"}, 200)
 	requestJSON(t, srv.Client(), "POST", srv.URL+"/api/v1/alarms/a-1/actions", root, map[string]any{"action": "ACKED"}, 422)
-	// Storage error returns 500 with traceId and does not leak raw DB error details.
+	// 存储错误返回带 traceId 的 500，且不泄露底层数据库原始错误细节。
 	repo.updateErr = errors.New("dial tcp 10.0.0.5:5432: secret-db-host refused")
 	body := requestJSON(t, srv.Client(), "POST", srv.URL+"/api/v1/alarms/a-1/actions", root, map[string]any{"action": "CLOSED"}, 500)
 	if detail, _ := body["detail"].(string); strings.Contains(detail, "secret-db-host") || body["traceId"] == "" {

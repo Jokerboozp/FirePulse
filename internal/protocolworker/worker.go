@@ -1,4 +1,4 @@
-// Package protocolworker defines the process protocol used by uploaded Go packages.
+// Package protocolworker 定义上传的 Go 协议包所使用的进程通信协议。
 package protocolworker
 
 import (

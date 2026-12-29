@@ -10,10 +10,9 @@ import (
 	"iot-platform/internal/config"
 )
 
-// migrateCommand runs "iot-platform migrate [--check]": apply the database
-// migrations and exit, or with --check only list what an upgrade would apply.
-// Starting the platform still migrates on its own; this lets an upgrade
-// migrate (and see how much) before replacing the running processes.
+// migrateCommand 执行 "iot-platform migrate [--check]"：应用数据库迁移后退出，
+// 或携带 --check 仅列出升级待执行的迁移。平台正常启动时仍会自动迁移，
+// 该命令便于在替换运行进程前预先迁移（并查看待迁移数量）。
 func migrateCommand(args []string) int {
 	check := len(args) == 1 && args[0] == "--check"
 	if len(args) > 1 || len(args) == 1 && !check {

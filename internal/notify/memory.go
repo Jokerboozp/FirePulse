@@ -8,8 +8,7 @@ import (
 	"time"
 )
 
-// MemoryStore keeps notifications in process for development without
-// PostgreSQL and for tests.
+// MemoryStore 在无 PostgreSQL 的开发模式与单元测试中将通知数据保存在内存中。
 type MemoryStore struct {
 	mu       sync.Mutex
 	channels map[string]Channel

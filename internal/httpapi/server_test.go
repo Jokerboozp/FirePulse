@@ -14,6 +14,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/gin-gonic/gin"
+
 	"iot-platform/internal/adapters/local"
 	"iot-platform/internal/adapters/memory"
 	"iot-platform/internal/auth"
@@ -108,8 +110,8 @@ func TestBuiltinAdminCanUseConfiguredTenant(t *testing.T) {
 	}
 }
 
-// The login page sends no tenant: it falls back to the first configured
-// admin tenant, not a fixed ID that may be missing from IOT_ADMIN_TENANTS.
+// 登录页未传 tenantId 时回退到 IOT_ADMIN_TENANTS 中配置的首个租户，
+// 而非可能不在配置列表中的固定 ID。
 func TestLoginWithoutTenantUsesFirstConfiguredTenant(t *testing.T) {
 	cfg := config.Config{AdminUser: "admin", AdminPassword: "admin123", AdminTenants: []string{" ", "tenant-main", "tenant-other"}, JWTSecret: "test-secret-at-least-32-characters"}
 	s := &Server{cfg: cfg, auth: auth.New(cfg.JWTSecret), engine: &core.Engine{}}
@@ -136,8 +138,7 @@ func TestLoginWithoutTenantUsesFirstConfiguredTenant(t *testing.T) {
 	}
 }
 
-// Repeated wrong passwords lock the account for a while; a success before the
-// limit clears the count, and the lock ends on its own.
+// 连续输错密码会暂时锁定账户；达到上限前登录成功会清零计数，锁定到期自动解除。
 func TestLoginLimiterLocksAccountAfterRepeatedFailures(t *testing.T) {
 	now := time.Unix(1000, 0)
 	l := newLoginLimiter(nil)
@@ -165,17 +166,16 @@ func TestLoginLimiterLocksAccountAfterRepeatedFailures(t *testing.T) {
 	}
 }
 
-// Routine successful requests (page polling, Prometheus scrapes) must not be
-// written at the default info level; failures still are.
+// 常规成功请求（页面轮询、Prometheus 抓取）不得以默认 info 级别输出；失败请求仍需记录。
 func TestAccessLogKeepsRoutineRequestsOutOfInfoLogs(t *testing.T) {
 	var out bytes.Buffer
-	// Production loggers add the request ID from the context (logctx).
+	// 生产日志器会从上下文（logctx）附加请求 ID。
 	s := &Server{log: slog.New(logctx.NewHandler(slog.NewJSONHandler(&out, &slog.HandlerOptions{Level: slog.LevelInfo}))), metrics: metrics.New()}
-	router := newRouter()
+	router := gin.New()
 	router.Use(requestID(), s.accessLog())
-	router.GET("/metrics", func(c *routerContext) { c.String(http.StatusOK, "ok") })
-	router.GET("/missing", func(c *routerContext) { c.Status(http.StatusNotFound) })
-	router.GET("/broken", func(c *routerContext) { c.Status(http.StatusBadGateway) })
+	router.GET("/metrics", func(c *gin.Context) { c.String(http.StatusOK, "ok") })
+	router.GET("/missing", func(c *gin.Context) { c.Status(http.StatusNotFound) })
+	router.GET("/broken", func(c *gin.Context) { c.Status(http.StatusBadGateway) })
 
 	for _, path := range []string{"/metrics", "/metrics", "/missing", "/broken"} {
 		r := httptest.NewRequest(http.MethodGet, path, nil)
@@ -186,7 +186,7 @@ func TestAccessLogKeepsRoutineRequestsOutOfInfoLogs(t *testing.T) {
 			t.Fatal("request ID not echoed", w.Header())
 		}
 	}
-	// An invalid caller ID is replaced instead of reaching logs.
+	// 调用方传入非法请求 ID 时应替换掉，避免写入日志。
 	r := httptest.NewRequest(http.MethodGet, "/metrics", nil)
 	r.Header.Set("X-Request-ID", "bad id\n")
 	w := httptest.NewRecorder()
@@ -383,8 +383,7 @@ func TestMetricsEndpointRequiresTokenWhenConfigured(t *testing.T) {
 	}
 }
 
-// Built-in administrator tokens carry a version derived from the configured
-// password, so a password change invalidates tokens issued before it.
+// 内置管理员令牌携带由配置密码派生的会话版本，因此修改密码会使此前签发的令牌失效。
 func TestBuiltinAdminTokenRevokedByPasswordChange(t *testing.T) {
 	cfg := config.Config{AdminUser: "root", AdminPassword: "first-password", JWTSecret: "admin-version-secret-at-least-32-characters"}
 	api := New(cfg, &core.Engine{Repo: devicescope.Wrap(memory.NewRepository())}, metrics.New(), slog.New(slog.NewTextHandler(io.Discard, nil)))
@@ -407,8 +406,8 @@ func TestBuiltinAdminTokenRevokedByPasswordChange(t *testing.T) {
 	}
 }
 
-// Unexpected failures answer a reference instead of the error text, which can
-// carry dependency hosts or credentials; the log keeps the detail.
+// 未预期失败仅返回追踪编号而不暴露原始错误文本（可能含依赖主机或凭据），
+// 完整细节保留在日志中。
 func TestInternalErrorHidesDetailAndLogsReference(t *testing.T) {
 	var logs bytes.Buffer
 	api := New(config.Config{JWTSecret: "internal-error-secret-at-least-32-characters"}, &core.Engine{Repo: devicescope.Wrap(memory.NewRepository())}, metrics.New(), slog.New(slog.NewTextHandler(&logs, nil)))
@@ -451,8 +450,8 @@ type slowBus struct{ ports.EventBus }
 
 func (slowBus) Health(ctx context.Context) error { <-ctx.Done(); return ctx.Err() }
 
-// Readiness fails for required dependencies, and one slow check does not turn
-// the others into failures because every check has its own timeout.
+// 任一必需依赖不可用都会导致就绪检查失败；每项检查独立超时且并发执行，
+// 单个慢依赖不会导致其他依赖被误判为失败。
 func TestReadinessChecksRequiredDependenciesConcurrently(t *testing.T) {
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
 	archive, err := local.NewArchive(t.TempDir())

@@ -12,8 +12,8 @@ import (
 	"golang.org/x/net/proxy"
 )
 
-// Retain a handle to the transport so backpressure can cause an ordinary
-// connection loss, preserving the MQTT client's built-in reconnect lifecycle.
+// 保留底层传输连接句柄，以便在背压时触发常规连接断开，
+// 从而沿用 MQTT 客户端内置的重连生命周期。
 func (c *Client) openConnection(server *url.URL, options mqtt.ClientOptions) (net.Conn, error) {
 	timeout := options.ConnectTimeout
 	if timeout <= 0 {

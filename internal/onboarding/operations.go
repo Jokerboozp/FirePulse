@@ -11,7 +11,7 @@ import (
 	"time"
 )
 
-// ValidateThingModel keeps the extension small and independent of codecs.
+// ValidateThingModel 校验物模型结构，保持扩展轻量且独立于编解码实现。
 func ValidateThingModel(m *model.ThingModel) error {
 	if m == nil {
 		return nil
@@ -119,8 +119,7 @@ func (s *Service) revoke(ctx context.Context, v model.CredentialRevocation) mode
 	return v
 }
 
-// RetryRevocationsOnce retries pending broker revocations once; the jobs
-// role runs it as a cluster singleton.
+// RetryRevocationsOnce 执行一次待吊销凭据的 Broker 重试；由定时任务以集群单例运行。
 func (s *Service) RetryRevocationsOnce(ctx context.Context) error {
 	if s.RevokeUsername == nil {
 		return nil

@@ -7,8 +7,8 @@ import (
 	"iot-platform/internal/ports"
 )
 
-// EffectiveDeviceTiming resolves a device's reporting interval and offline
-// tolerance: the device's own setting, then its template's, then the default.
+// EffectiveDeviceTiming 解析设备的上报间隔与离线容忍时长：
+// 优先使用设备自身配置，其次使用产品模板配置，最后回退到默认值。
 func EffectiveDeviceTiming(product *model.Product, device *model.ManagedDevice) (int64, int64) {
 	interval, tolerance := int64(model.DefaultReportIntervalSec), int64(model.DefaultOfflineToleranceSec)
 	if product != nil {
@@ -30,9 +30,9 @@ func EffectiveDeviceTiming(product *model.Product, device *model.ManagedDevice) 
 	return interval, tolerance
 }
 
-// deviceTiming reads the timing for a device whose state is being created.
-// Later messages keep the state's timing; configuration changes are applied
-// by ApplyDeviceTiming, so the message path does not read the registry.
+// deviceTiming 在初始化设备状态时读取其上报时序配置。
+// 后续报文直接沿用状态中保存的配置；配置变更由 ApplyDeviceTiming 同步，
+// 从而避免消息热路径重复查询设备注册表。
 func (e *Engine) deviceTiming(ctx context.Context, tenant, productID, deviceID string) (int64, int64) {
 	var product *model.Product
 	if p, err := e.cachedProduct(ctx, tenant, productID); err == nil {
@@ -45,13 +45,12 @@ func (e *Engine) deviceTiming(ctx context.Context, tenant, productID, deviceID s
 	return EffectiveDeviceTiming(product, device)
 }
 
-// deviceTimingPage is how many devices ApplyDeviceTiming reads at a time.
+// deviceTimingPage 为 ApplyDeviceTiming 每次分页读取的设备数量。
 const deviceTimingPage = 500
 
-// ApplyDeviceTiming writes the current reporting timing into the existing
-// states of one device, or of every device of a template when deviceID is
-// empty. The offline check time follows the new timing. It returns how many
-// states changed.
+// ApplyDeviceTiming 将当前上报时序配置写入单个设备的既有状态，
+// 或在 deviceID 为空时写入该产品模板下全部设备的既有状态。
+// 离线检查时间随之更新，并返回实际发生变更的状态数量。
 func (e *Engine) ApplyDeviceTiming(ctx context.Context, tenant, productID, deviceID string) (int, error) {
 	e.ProtocolsChanged(tenant)
 	var product *model.Product

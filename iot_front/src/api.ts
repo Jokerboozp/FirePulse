@@ -5,18 +5,18 @@ import { consumeSSE } from './sse.ts'
 import { loadAllPages } from './listPagination.js'
 import type { AIWorkflowEvent, ProblemBody } from './types/api.ts'
 
-/** Login response fields kept in the session (POST /api/v1/auth/login). */
+/** 保存在会话中的登录响应字段（POST /api/v1/auth/login）。 */
 export interface LoginResult {
   accessToken: string
   tenantId?: string
   role?: string
-  /** Names of a platform user's roles, for display. */
+  /** 平台用户的角色名称列表，用于界面展示。 */
   roleNames?: string[]
   permissions?: string[]
   accessVersion?: string | number
 }
 
-/** fetch options plus a timeout in milliseconds (0 disables it). */
+/** fetch 请求选项与毫秒级超时时间（设为 0 表示禁用超时）。 */
 export type ApiOptions = RequestInit & { timeout?: number }
 
 export const session = {
@@ -49,7 +49,7 @@ export const session = {
   }
 }
 
-/** Error body fields beyond the problem document that some endpoints add. */
+/** 部分接口在标准错误文档之外附加的错误体字段。 */
 export interface ApiErrorDetails extends ProblemBody {
   message?: string
   errorCode?: string
@@ -144,8 +144,8 @@ async function send(path: string, init: RequestInit): Promise<Response> {
   }
 }
 
-// The JSON body is returned as any: page code reads response fields directly,
-// and typed shapes live in types/api.ts for the modules that use them.
+// JSON 响应体按 any 返回：页面代码可直接读取响应字段，
+// 有类型需求的模块在 types/api.ts 中维护对应结构定义。
 export async function api<T = any>(path: string, options: ApiOptions = {}): Promise<T> {
   const { timeout, ...rest } = options
   const read = String(rest.method || 'GET').toUpperCase() === 'GET'
@@ -154,9 +154,8 @@ export async function api<T = any>(path: string, options: ApiOptions = {}): Prom
     headers: headersFor(rest),
     signal: withTimeout(rest.signal, timeout ?? (read ? DEFAULT_READ_TIMEOUT_MS : 0))
   }
-  // API responses are tenant-scoped and frequently change while an operator
-  // is managing devices, rules, or workflow plugins. Do not let the browser
-  // reuse an older GET response after a mutation followed by a refresh.
+  // API 响应按租户隔离，且在运维人员管理设备、规则或工作流插件时会频繁变化；
+  // 禁止浏览器在变更后刷新时复用旧的 GET 缓存响应。
   if (request.cache == null && read) request.cache = 'no-store'
   const response = await send(path, request)
   if (!response.ok) throw await responseError(path, response)
@@ -183,14 +182,14 @@ export async function apiResponse(path: string, options: RequestInit = {}, accep
   return response
 }
 
-// Protected attachments use the same session/error handling as JSON requests.
-// Callers own object URL lifetime and only request attachments after user action.
+// 受保护附件沿用与 JSON 请求相同的会话与错误处理逻辑。
+// ObjectURL 的生命周期由调用方管理，且仅在用户触发操作后拉取附件。
 export async function apiBlob(path: string, options: RequestInit = {}): Promise<Blob> {
   const response = await apiResponse(path, options)
   return response.blob()
 }
 
-// Conditional GET for polled views: an unchanged response is 304 without a body.
+// 供轮询视图使用的条件 GET：内容未变更时返回无响应体的 304。
 export async function apiIfChanged<T = any>(path: string, etag = ''): Promise<{ changed: boolean; etag: string; data?: T }> {
   const response = await send(path, {
     cache: 'no-store',

@@ -1,8 +1,6 @@
-// Package devicescope limits what a request may read and change to the
-// devices its user is granted. The scope travels in the request context; the
-// Repository wrapper applies it to every device, state, alarm and raw-message
-// query, and passes calls through unchanged when no scope is present, so
-// background ingest and maintenance keep reading the whole tenant.
+// Package devicescope 将请求可读取与修改的资源限制在用户获授权的设备范围内。
+// 范围通过请求上下文传递；Repository 包装器将其应用于所有设备、状态、告警及原始报文查询，
+// 当上下文中不存在范围时直接透传，保证后台接入与运维任务仍可访问全租户数据。
 package devicescope
 
 import (
@@ -17,15 +15,14 @@ import (
 	"iot-platform/internal/sites"
 )
 
-// UnitIndex resolves unit grants: the unit each placed device belongs to and
-// the devices of each unit. One index per tenant and site revision is shared
-// by every request, so unit grants cost no per-user copies.
+// UnitIndex 用于解析单位级授权：记录每个已布点设备所属的单位及各单位下的设备列表。
+// 同一租户与站点版本共享一份索引，避免按用户重复拷贝单位授权数据。
 type UnitIndex struct {
 	unitOf  map[string]string
 	devices map[string][]string
 }
 
-// NewUnitIndex indexes the device placements of a tenant's sites.
+// NewUnitIndex 为租户站点中的设备布点构建单位索引。
 func NewUnitIndex(state model.SiteState) *UnitIndex {
 	index := &UnitIndex{unitOf: sites.DeviceUnits(state), devices: map[string][]string{}}
 	for device, unit := range index.unitOf {
@@ -37,15 +34,13 @@ func NewUnitIndex(state model.SiteState) *UnitIndex {
 	return index
 }
 
-// With returns ctx carrying scope v.
+// With 返回携带设备范围 v 的上下文。
 func With(ctx context.Context, v Scope) context.Context { return context.WithValue(ctx, scopeKey{}, v) }
 
 type scopeKey struct{}
 
-// Scope is the devices a request may use: all of them, the devices
-// granted one by one, and the devices placed in granted units. Unit grants
-// are resolved through the tenant's shared site index instead of being
-// copied into every user's device list.
+// Scope 表示请求可访问的设备范围：全部设备、逐个授权的设备，以及位于获授权单位下的设备。
+// 单位授权通过租户共享的站点索引动态解析，无需复制到每个用户的设备列表中。
 type Scope struct {
 	Tenant string
 	All    bool
@@ -54,7 +49,7 @@ type Scope struct {
 	Sites  *UnitIndex
 }
 
-// Has reports whether the scope covers device id.
+// Has 返回该范围是否覆盖设备 id。
 func (v Scope) Has(id string) bool {
 	if v.All || v.IDs[id] {
 		return true
@@ -66,8 +61,8 @@ func (v Scope) Has(id string) bool {
 	return placed && v.Units[unit]
 }
 
-// AllowedFloors returns the set of floor IDs visible to this scope: any floor
-// under an authorized unit, plus any floor containing an authorized device.
+// AllowedFloors 返回该范围可见的楼层 ID 集合：包含获授权单位下的所有楼层，
+// 以及包含任意获授权设备的楼层。
 func (v Scope) AllowedFloors(state model.SiteState) map[string]bool {
 	bldgUnit := make(map[string]string, len(state.Buildings))
 	for _, b := range state.Buildings {
@@ -87,8 +82,8 @@ func (v Scope) AllowedFloors(state model.SiteState) map[string]bool {
 	return floors
 }
 
-// DeviceIDs lists the granted devices, including those placed in granted
-// units, sorted; it is empty for a scope covering all devices.
+// DeviceIDs 返回已排序且去重的获授权设备 ID 列表（含获授权单位下的布点设备）；
+// 覆盖全部设备的范围返回空切片。
 func (v Scope) DeviceIDs() []string {
 	ids := make([]string, 0, len(v.IDs))
 	for id, allowed := range v.IDs {
@@ -107,27 +102,26 @@ func (v Scope) DeviceIDs() []string {
 	return slices.Compact(ids)
 }
 
-// FromContext returns the scope of the request, if any.
+// FromContext 返回请求上下文中携带的设备范围（若存在）。
 func FromContext(ctx context.Context) (Scope, bool) {
 	v, ok := ctx.Value(scopeKey{}).(Scope)
 	return v, ok
 }
 
-// Allowed reports whether ctx may use device id of tenant; without a scope
-// every device is allowed.
+// Allowed 返回 ctx 是否有权访问租户 tenant 下的设备 id；无范围约束时允许所有设备。
 func Allowed(ctx context.Context, tenant, id string) bool {
 	v, ok := FromContext(ctx)
 	return !ok || (tenant == v.Tenant && v.Has(id))
 }
 
-// Limited reports whether ctx carries a scope that does not cover all devices.
+// Limited 返回 ctx 是否携带未覆盖全部设备的受限范围。
 func Limited(ctx context.Context) bool { v, ok := FromContext(ctx); return ok && !v.All }
 
-// ErrDenied hides devices outside the scope as if they did not exist.
+// ErrDenied 将范围外设备对外表现为不存在，避免信息泄露。
 var ErrDenied = errors.New("设备不存在或无访问权限")
 
-// Audience identifies the effective device grant used to collect cross-device
-// evidence. Empty denotes a tenant-wide result, including historical records.
+// Audience 标识收集跨设备证据时所使用的有效设备授权集合。
+// 空字符串表示全租户级结果（含历史记录）。
 func Audience(ctx context.Context) string {
 	scope, ok := FromContext(ctx)
 	if !ok || scope.All {

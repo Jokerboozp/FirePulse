@@ -9,11 +9,11 @@ import (
 	"iot-platform/internal/model"
 )
 
-// QualityTag is the standard message tag listing thing-model mismatches, such
-// as "range:temperature,unknown:foo". Rules may read it like any other tag.
+// QualityTag 是标准消息中记录物模型不匹配项的标签，
+// 例如 "range:temperature,unknown:foo"，规则可像普通标签一样读取。
 const QualityTag = "quality"
 
-// Thing-model mismatch reasons recorded in QualityTag and parse_quality_total.
+// 记录到 QualityTag 与 parse_quality_total 指标中的物模型不匹配原因。
 const (
 	QualityUnknown = "unknown"
 	QualityType    = "type"
@@ -22,8 +22,7 @@ const (
 
 const maxQualityTag = 256
 
-// thingModelIssues compares reported properties with the product's declared
-// properties. Products without declared properties are not checked.
+// thingModelIssues 将上报属性与产品声明的属性逐一比对；未声明属性的产品不检查。
 func thingModelIssues(tm *model.ThingModel, msg *model.StandardMessage) []string {
 	if tm == nil || len(tm.Properties) == 0 || len(msg.Properties) == 0 {
 		return nil
@@ -50,8 +49,7 @@ func thingModelIssues(tm *model.ThingModel, msg *model.StandardMessage) []string
 	return issues
 }
 
-// markThingQuality records thing-model mismatches on the message and in the
-// metrics; the message is still forwarded.
+// markThingQuality 将物模型不匹配情况写入消息标签并计入指标，消息本身仍继续转发。
 func (e *Engine) markThingQuality(product model.Product, msg *model.StandardMessage) {
 	issues := thingModelIssues(product.ThingModel, msg)
 	if len(issues) == 0 {

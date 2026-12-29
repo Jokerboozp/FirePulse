@@ -18,22 +18,20 @@ import (
 	"time"
 )
 
-// Reuse the fsynced queue/lock/quarantine implementation shared by durable receivers.
-// These RawMessage values are private transport envelopes, never parsed or
-// inserted into business storage directly.
+// 复用持久化接收端共享的 fsync 队列、目录锁与隔离实现。
+// 这里的 RawMessage 仅为内部传输信封，不会直接解析或写入业务存储。
 type durableInbox struct {
 	lock   *os.File
 	queues []*durablequeue.Queue
-	// drainMu covers Next -> business handler -> Ack/Reject and runtime discard.
+	// drainMu 保护 Next -> 业务处理器 -> Ack/Reject 以及运行期丢弃流程。
 	drainMu   [inboxShards]sync.Mutex
 	wg        sync.WaitGroup
 	mu        sync.Mutex
 	lastError error
 	pending   map[int]error
-	// maxPendingAge bounds how long one entry may keep failing at the head
-	// of its shard. After that it is quarantined (RetryRejected can replay
-	// it) so later messages on the shard, including fire alarms, keep flowing.
-	// Backpressure is expected and never quarantines.
+	// maxPendingAge 限制单条记录在分片队头持续失败的最长时间。
+	// 超时后该记录会被隔离（可通过 RetryRejected 重放），以免阻塞同分片后续消息（含火警）。
+	// 背压属于预期状态，不会触发隔离。
 	maxPendingAge time.Duration
 	headFailures  map[int]headFailure
 }
@@ -45,8 +43,7 @@ type headFailure struct {
 
 const defaultInboxMaxPendingAge = 10 * time.Minute
 
-// Inbox sizing: shards are drained in parallel, so their number bounds how
-// many MQTT messages are ingested at once; the limits are split evenly.
+// 收件箱容量参数：各分片并行消费，因此分片数决定了并发摄入的 MQTT 消息上限，总量在分片间均分。
 const (
 	inboxShards   = 32
 	inboxMaxItems = 50000
@@ -70,8 +67,8 @@ func NewDurableWithCredentials(broker, root string, credentials mqtt.Credentials
 	return c, err
 }
 
-// ErrInboxInUse means another process already owns this inbox directory; two
-// processes sharing one inbox would also share one MQTT client identity.
+// ErrInboxInUse 表示该收件箱目录已被其他进程占用；
+// 若两个进程共享同一收件箱，也会共享同一个 MQTT 客户端标识。
 var ErrInboxInUse = errors.New("MQTT inbox directory is used by another process; give each instance its own IOT_INSTANCE_ID or data directory")
 
 func openInbox(root string, maxBytes int64, maxItems int) (*durableInbox, error) {
@@ -127,7 +124,7 @@ func inboxIdentity(root string) (string, error) {
 	return id, flushInboxIdentity(root)
 }
 func flushInboxIdentity(root string) error {
-	// Match the queue's platform-specific directory flush policy.
+	// 与队列按平台区分的目录刷盘策略保持一致。
 	if runtime.GOOS == "windows" {
 		return nil
 	}
@@ -223,8 +220,7 @@ func (d *durableInbox) start(c *Client) {
 				d.mu.Unlock()
 				d.drainMu[index].Unlock()
 				if err != nil {
-					// Backpressure is expected and brief; keep the record without
-					// logging each retry of every shard.
+					// 背压通常是短暂且可预期的，保留记录且避免为每个分片的每次重试都刷日志。
 					if !errors.Is(err, model.ErrBackpressure) {
 						c.logger().Warn("MQTT receive remains pending", "messageId", raw.MessageID, "error", err)
 					}
@@ -237,8 +233,7 @@ func (d *durableInbox) start(c *Client) {
 	}
 }
 
-// stuck records a retryable failure of the shard head and reports whether it
-// has kept failing for longer than maxPendingAge.
+// stuck 记录分片队头的可重试失败，并判断其持续失败时长是否已超过 maxPendingAge。
 func (d *durableInbox) stuck(index int, messageID string, err error) bool {
 	if errors.Is(err, model.ErrBackpressure) || d.maxPendingAge <= 0 {
 		return false
@@ -265,7 +260,7 @@ func (d *durableInbox) close() {
 	}
 }
 
-// InboxCounts exposes durable backlog and isolated failures to existing metrics.
+// InboxCounts 向现有指标暴露持久化积压量及已隔离的失败数量。
 func (c *Client) InboxCounts() (pending, rejected, corrupt int) {
 	if c.inbox == nil {
 		return

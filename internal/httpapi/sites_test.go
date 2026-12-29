@@ -103,8 +103,7 @@ func TestSitesUnitGrantsPlansAndAlarmLocation(t *testing.T) {
 	req("POST", "/api/v1/sites/points", root, map[string]any{"floorId": floor["id"], "deviceId": "panel", "name": "消防主机", "x": 0.5, "y": 0.5}, 201)
 	req("POST", "/api/v1/sites/points", root, map[string]any{"unitId": unit["id"], "deviceId": "missing"}, 403)
 
-	// A user granted the unit sees its placed devices, and a device placed
-	// later joins the grant without editing the user.
+	// 被授予单位权限的用户可见该单位下已布点设备，后续新布点设备无需编辑用户即可自动纳入。
 	user := map[string]any{"username": "unit-user", "password": "unit-user-password", "enabled": true, "permissions": []string{"menu:devices", "menu:alarms", "menu:sites"}, "deviceScope": "selected", "deviceIds": []string{}, "unitIds": []string{unit["id"].(string)}}
 	req("POST", "/api/v1/access/users", root, user, 200)
 	token := req("POST", "/api/v1/auth/login", "", map[string]any{"username": "unit-user", "password": "unit-user-password", "tenantId": "t"}, 200)["accessToken"].(string)
@@ -145,7 +144,7 @@ func TestSitesUnitGrantsPlansAndAlarmLocation(t *testing.T) {
 	if ids := alarmIDs(token); !slices.Equal(ids, []string{"a-panel", "a-pump"}) {
 		t.Fatalf("unit user alarm list: %v", ids)
 	}
-	// Eviction after identity lookup must not detach the matching unit index.
+	// 身份解析后缓存淘汰不得使匹配的单位索引失效。
 	identity, err := api.auth.Parse(token)
 	if err != nil {
 		t.Fatal(err)
@@ -161,7 +160,7 @@ func TestSitesUnitGrantsPlansAndAlarmLocation(t *testing.T) {
 	if !scope.Has("panel") || scope.Has("other") || !slices.Equal(scope.DeviceIDs(), []string{"panel", "pump"}) {
 		t.Fatalf("scope changed after eviction: %v", scope.DeviceIDs())
 	}
-	// A unit granted through a role reaches users that inherit role scopes.
+	// 通过角色授予的单位权限会同步生效于继承角色范围的用户。
 	req("POST", "/api/v1/access/roles", root, map[string]any{"id": "unit-role", "name": "单位值守", "permissions": []string{"menu:devices", "menu:alarms"}, "deviceScope": "selected", "unitIds": []string{unit["id"].(string)}}, 200)
 	req("POST", "/api/v1/access/users", root, map[string]any{"username": "role-user", "password": "role-user-password", "enabled": true, "roleIds": []string{"unit-role"}, "deviceScope": "inherit"}, 200)
 	roleToken := req("POST", "/api/v1/auth/login", "", map[string]any{"username": "role-user", "password": "role-user-password", "tenantId": "t"}, 200)["accessToken"].(string)
@@ -190,11 +189,11 @@ func TestSitesUnitGrantsPlansAndAlarmLocation(t *testing.T) {
 			t.Fatal("other component fire shown on B")
 		}
 	}
-	// The user cannot place a device outside their scope.
+	// 用户不能将超出自身设备范围的设备布点。
 	req("POST", "/api/v1/sites/points", token, map[string]any{"unitId": unit["id"], "deviceId": "other"}, 403)
 	req("DELETE", "/api/v1/sites/points/"+pump["id"].(string)+"?version=1", root, nil, 200)
 	req("GET", "/api/v1/alarms/a-pump", token, nil, 404)
-	// Unit grants require the selected scope and existing units.
+	// 单位授权要求使用指定范围且所选单位必须存在。
 	user["unitIds"] = []string{"missing"}
 	req("PUT", "/api/v1/access/users/unit-user", root, user, 422)
 	req("DELETE", "/api/v1/sites/units/"+unit["id"].(string)+"?version=1", root, nil, 409)

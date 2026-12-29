@@ -1,7 +1,5 @@
-// Package aiprompt holds the prompts of the platform's business AI workflows
-// and their versions. A version changes whenever its prompt or the context
-// sent with it changes, so run records and analysis statistics can compare
-// versions.
+// Package aiprompt 维护平台业务 AI 工作流的提示词及其版本号。
+// 每当提示词或其随附上下文发生变化时应更新版本号，便于运行记录与分析统计进行版本对比。
 package aiprompt
 
 const (

@@ -19,11 +19,10 @@ type Registry struct {
 	histograms map[string]*histogram
 }
 
-// histogramBuckets are the default upper bounds, in seconds; they suit AI
-// runs, which take seconds to minutes.
+// histogramBuckets 是默认直方图分桶上界（秒），适用于耗时秒级至分钟级的 AI 运行。
 var histogramBuckets = []float64{1, 2, 5, 10, 20, 30, 60, 120, 300, 600}
 
-// RequestBuckets suit HTTP requests, which mostly take milliseconds.
+// RequestBuckets 适用于毫秒级响应的 HTTP 请求耗时统计。
 var RequestBuckets = []float64{0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10}
 
 type histogram struct {
@@ -33,8 +32,8 @@ type histogram struct {
 	count  uint64
 }
 
-// Series returns a metric name with labels, such as
-// ai_run_total{workflow="x",status="y"}; Inc and Add accept it.
+// Series 构造带标签的指标序列名（例如 ai_run_total{workflow="x",status="y"}），
+// 可直接传入 Inc 和 Add。
 func Series(name string, labels ...string) string {
 	if len(labels) < 2 {
 		return name
@@ -47,14 +46,12 @@ func Series(name string, labels ...string) string {
 	return name + "{" + strings.Join(parts, ",") + "}"
 }
 
-// Observe records value (seconds) in the histogram series name, which may
-// carry labels from Series.
+// Observe 将耗时观测值（秒）记录到直方图序列 name 中，name 可带 Series 生成的标签。
 func (r *Registry) Observe(name string, value float64) {
 	r.ObserveIn(name, histogramBuckets, value)
 }
 
-// ObserveIn is Observe with the bucket bounds of a new series; one metric
-// name should always use the same bounds.
+// ObserveIn 按指定分桶边界记录直方图观测值；同一指标名应始终使用一致的分桶边界。
 func (r *Registry) ObserveIn(name string, bounds []float64, value float64) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -75,7 +72,7 @@ func (r *Registry) ObserveIn(name string, bounds []float64, value float64) {
 	h.count++
 }
 
-// splitSeries separates a series into its metric name and label list.
+// splitSeries 将指标序列拆分为基础指标名和标签列表。
 func splitSeries(series string) (string, string) {
 	if i := strings.IndexByte(series, '{'); i > 0 && strings.HasSuffix(series, "}") {
 		return series[:i], series[i+1 : len(series)-1]
@@ -94,7 +91,7 @@ func sortSeries(names []string) {
 	})
 }
 
-// writeSamples prints series grouped by metric name, one TYPE line per name.
+// writeSamples 按指标名分组输出样本，每个指标名仅输出一行 TYPE 声明。
 func writeSamples[T any](b *strings.Builder, kind string, values map[string]T, format func(T) string) {
 	names := make([]string, 0, len(values))
 	for name := range values {
@@ -118,9 +115,8 @@ type rate struct {
 	value       float64
 }
 
-// New returns a registry with every counter that alert rules watch already
-// exported as 0: increase() over a series that appears with its first event
-// misses that event, so a first failure would not alert.
+// New 返回指标注册表，并将告警规则关注的计数器预初始化为 0：
+// 若序列在首次事件发生时才出现，increase() 会漏掉首次增量从而导致首条失败不触发告警。
 func New() *Registry {
 	counters := map[string]uint64{}
 	for _, name := range []string{"raw_archive_success_total", "raw_archive_failed_total", "raw_publish_failed_total", "parse_failed_total", "parse_success_total", "alarm_trigger_total", "ai_analysis_success_total", "ai_analysis_failed_total", "ai_analysis_timeout_total", "mqtt_archive_receipt_total", "dlq_published_total", "retention_failed_total", "retention_deleted_total", "notification_sent_total", "notification_failed_total", "event_publish_failed_total", "audit_write_failed_total", "partition_maintenance_failed_total", "parsed_mqtt_publish_failed_total", "consumer_retry_total", "retention_partitions_dropped_total"} {
@@ -139,8 +135,8 @@ func (r *Registry) Inc(name string) {
 	r.mu.Unlock()
 }
 
-// SetProcessInfo exposes process_info{role,instance,version} 1 so
-// per-instance scrapes can be attributed without per-device labels.
+// SetProcessInfo 暴露 process_info{role,instance,version} 1，
+// 便于在不引入设备级标签的前提下按实例归属抓取指标。
 func (r *Registry) SetProcessInfo(role, instance, version string) {
 	q := strings.NewReplacer(`\`, `\\`, `"`, `\"`, "\n", "")
 	r.mu.Lock()
@@ -166,7 +162,7 @@ func (r *Registry) Prometheus() string {
 		}
 		fmt.Fprintf(&b, "# TYPE %s gauge\n%s %g\n", name, name, value.value)
 	}
-	// Process gauges let capacity runs chart each instance's resources.
+	// 进程运行时指标便于观测单实例资源占用。
 	var mem runtime.MemStats
 	runtime.ReadMemStats(&mem)
 	fmt.Fprintf(&b, "# TYPE go_goroutines gauge\ngo_goroutines %d\n", runtime.NumGoroutine())

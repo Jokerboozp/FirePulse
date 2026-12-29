@@ -23,7 +23,7 @@ type transientTestError struct{}
 func (transientTestError) Error() string   { return "embedding service returned HTTP 429" }
 func (transientTestError) Transient() bool { return true }
 
-// flakyIndex fails indexing with err until failures run out.
+// flakyIndex 在预设失败次数耗尽前持续返回指定错误 err。
 type flakyIndex struct {
 	*knowledge.Local
 	mu       sync.Mutex
@@ -42,8 +42,7 @@ func (f *flakyIndex) IndexKnowledge(ctx context.Context, in ports.KnowledgeIndex
 	return f.Local.IndexKnowledge(ctx, in)
 }
 
-// oneDocJobs mirrors the PostgreSQL claim: a waiting document is claimed only
-// once its retry time has passed.
+// oneDocJobs 模拟 PostgreSQL 认领行为：等待重试的文档仅在到达重试时间后才会被认领。
 type oneDocJobs struct {
 	mu  sync.Mutex
 	doc model.KnowledgeDoc
@@ -114,7 +113,7 @@ func TestKnowledgeIndexingRetriesTransientFailuresBeforeFailing(t *testing.T) {
 					if jobs.doc.Status != "UPLOADED" || jobs.doc.Metadata["indexStage"] != "retry_wait" {
 						t.Fatalf("pass %d: transient failure not queued for retry: %+v", pass, jobs.doc)
 					}
-					// Not claimed again before its retry time.
+					// 在到达重试时间之前不会被再次认领。
 					if err = runtime.processDocument(ctx); err != nil || jobs.doc.Status != "UPLOADED" {
 						t.Fatalf("retried before its time: %+v %v", jobs.doc, err)
 					}
@@ -134,8 +133,7 @@ func TestKnowledgeIndexingRetriesTransientFailuresBeforeFailing(t *testing.T) {
 	}
 }
 
-// processDocument runs one queued document job as a tick would after the
-// first one: with the configuration resync.
+// processDocument 按主循环中首个文档之后的方式执行一次队列文档任务（带配置重新同步）。
 func (k *KnowledgeRuntime) processDocument(ctx context.Context) error {
 	_, err := k.processNextDocument(ctx, true)
 	return err

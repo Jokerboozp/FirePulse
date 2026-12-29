@@ -28,8 +28,8 @@ type TaskOwner struct {
 	SessionVersion int64  `json:"sessionVersion"`
 }
 
-// TaskService deliberately retains no browser request or plaintext credential.
-// Authorize reloads the persisted owner's permissions before each mutation.
+// TaskService 有意不保留浏览器请求或明文凭据；
+// 每次变更前由 Authorize 重新加载持久化任务所属人的权限。
 type TaskService struct {
 	Service                *Service
 	Authorize              func(context.Context, string, TaskOwner) (context.Context, error)
@@ -104,7 +104,7 @@ func (s *TaskService) authorizeDraft(ctx context.Context, tenant string, owner T
 	return s.TemplateDraftAuthorize(ctx, tenant, owner)
 }
 
-// ListDrafts filters by the exact draft permission before totals/pagination.
+// ListDrafts 先按精确草稿权限过滤，再计算总数与分页。
 func (s *TaskService) ListDrafts(ctx context.Context, tenant string, owner TaskOwner, limit, offset int, purpose string) ([]model.OnboardingRecord, int, error) {
 	if purpose != "" && purpose != "preparation" && purpose != "device" {
 		return nil, 0, invalid("草稿用途必须为 preparation 或 device")
@@ -464,8 +464,7 @@ func (s *TaskService) Batch(ctx context.Context, tenant string, owner TaskOwner,
 	summary := summarizeBatch(v, b)
 	var rows []model.OnboardingRecord
 	if b.Input != nil {
-		// A task can pause before its first worker pass. Its durable input still
-		// supplies the pending rows, including those not yet materialized.
+		// 任务可能在首次执行前暂停，此时仍由持久化的输入内容提供待处理行（含尚未物化的行）。
 		if limit <= 0 {
 			limit = 20
 		}

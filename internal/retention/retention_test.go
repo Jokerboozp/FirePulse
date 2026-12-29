@@ -68,7 +68,7 @@ func TestRunOncePurgesInBatchesAndKeepsDisabledTables(t *testing.T) {
 			}
 		}
 	}
-	if standard != 3 { // 2 + 2 + 1, the short batch ends the loop
+	if standard != 3 { // 2 + 2 + 1，不足一整批时结束循环
 		t.Fatalf("batches=%d", standard)
 	}
 	if metrics["retention_last_success_timestamp_seconds"] != float64(now.Unix()) {

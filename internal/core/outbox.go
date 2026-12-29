@@ -9,9 +9,8 @@ import (
 
 const outboxBatch = 100
 
-// flushOutbox publishes events committed with alarm changes. Delivery is
-// at-least-once; consumers deduplicate by alarm and trigger identity. When a
-// drain is already running, the wake-up makes the relay run again after it.
+// flushOutbox 发布随告警变更一并提交的发件箱事件。投递语义为至少一次，
+// 消费端按告警与触发标识做幂等去重。若已有排空任务在运行，唤醒信号会让中继在本次结束后再执行一轮。
 func (e *Engine) flushOutbox(ctx context.Context) {
 	if e.Bus == nil {
 		return
@@ -50,7 +49,7 @@ func (e *Engine) wakeOutbox() {
 	}
 }
 
-// relayOutbox retries events left behind by failed publishes or restarts.
+// relayOutbox 定期重试因发布失败或进程重启而滞留的发件箱事件。
 func (e *Engine) relayOutbox(ctx context.Context) {
 	ticker := time.NewTicker(5 * time.Second)
 	defer ticker.Stop()

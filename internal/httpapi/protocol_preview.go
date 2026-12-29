@@ -84,8 +84,8 @@ func (s *Server) previewGeneratedRelease(w http.ResponseWriter, r *http.Request)
 			problem(w, 403, "没有读取原文的权限")
 			return
 		}
-		// The scoped repository checks both tenant and the current user's device
-		// scope. Never accept a browser-supplied raw snapshot or archive location.
+		// 受范围约束的仓储会同时校验租户和当前用户的设备范围；
+		// 绝不信任浏览器传入的原始快照或归档路径。
 		index, loadErr := s.engine.Repo.GetRawIndex(r.Context(), claims(r).TenantID, input.RawMessageID)
 		if loadErr != nil {
 			problem(w, 404, "raw message not found")
@@ -170,8 +170,8 @@ func (s *Server) previewGeneratedRelease(w http.ResponseWriter, r *http.Request)
 		}
 		actual = map[string]any{"standardMessage": message}
 	} else {
-		// Preview uses standalone invocations. Do not use a live resident
-		// Worker, ingest a RawMessage, or trust browser-provided artifact paths.
+		// 预览仅执行独立单次调用：不复用线上常驻 Worker，不写入 RawMessage，
+		// 也不信任浏览器传入的制品路径。
 		if artifact, ok := config["artifact"].(map[string]any); ok {
 			delete(artifact, "workerMode")
 		}
@@ -248,8 +248,8 @@ func previewRaw(release model.ProtocolRelease, device string, now int64, payload
 	}
 	raw := model.RawMessage{MessageID: "raw_protocol_preview", Source: "protocol-preview", TenantID: release.TenantID, ProductID: "protocol_preview", DeviceID: device, Protocol: release.ProtocolID, ProtocolID: release.ProtocolID, ProtocolVersion: release.Version, Transport: release.Transport, PayloadFormat: release.PayloadFormat, Payload: value, ReceivedAt: now, Metadata: map[string]any{"protocolState": state}}
 	if snapshot != nil {
-		// Keep all archived context, including product, gateway, headers and
-		// vendor metadata. Only the sample bytes and frame state are editable.
+		// 保留归档原文的全部上下文（包括产品、网关、消息头及厂商元数据），
+		// 仅允许编辑样本字节和帧状态。
 		raw = *snapshot
 		raw.Payload = value
 		raw.PayloadFormat = release.PayloadFormat
@@ -262,9 +262,8 @@ func previewRaw(release model.ProtocolRelease, device string, now int64, payload
 	return raw, nil
 }
 
-// Simulate byte buffers only: no listener, socket, registration, archive or
-// message ingestion is involved. State advances only after complete frames,
-// exactly as the live ingress contract does; children remain observations.
+// 仅模拟字节缓冲拆帧：不涉及监听器、Socket、设备登记、归档或消息入库。
+// 状态仅在解析出完整帧后推进，与线上接入契约一致；子设备仅作为观测结果返回。
 func (s *Server) previewIngress(ctx context.Context, release model.ProtocolRelease, input protocolPreviewInput, device string, state json.RawMessage, snapshot *model.RawMessage) (map[string]any, error) {
 	chunks := input.Chunks
 	if len(chunks) == 0 {
@@ -306,8 +305,8 @@ func (s *Server) previewIngress(ctx context.Context, release model.ProtocolRelea
 			}
 			frameHex := strings.ToUpper(hex.EncodeToString(buffer[:response.Consumed]))
 			attempt["frameHex"] = frameHex
-			// Live TCP/UDP listeners always forward consumed frames as hex
-			// (protocolruntime/listeners.go), regardless of the manifest format.
+			// 无论 manifest 声明的格式如何，线上 TCP/UDP 监听器始终将
+			// 已消费帧以 hex 格式转发（见 protocolruntime/listeners.go）。
 			frameRelease := release
 			frameRelease.PayloadFormat = "hex"
 			message, decodeErr := s.previewDecode(ctx, frameRelease, response.DeviceID, input.Now, frameHex, state, snapshot)
@@ -325,7 +324,7 @@ func (s *Server) previewIngress(ctx context.Context, release model.ProtocolRelea
 	return map[string]any{"frames": frames, "attempts": attempts, "remainingHex": strings.ToUpper(hex.EncodeToString(buffer)), "needMore": len(buffer) > 0, "state": state, "deviceId": device}, nil
 }
 
-// Expected objects match a subset; arrays match each position and their length.
+// 期望对象按子集匹配；数组需按位置逐项匹配且长度一致。
 func previewDifferences(actual, expected any, path string) []map[string]any {
 	result := []map[string]any{}
 	if wanted, ok := expected.(map[string]any); ok {

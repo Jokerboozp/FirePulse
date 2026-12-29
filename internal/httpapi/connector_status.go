@@ -23,7 +23,7 @@ type listenerSnapshot interface {
 	Sessions(string, string) []map[string]any
 }
 
-// Match only explicit configuration or an identified session, never product alone.
+// 仅按显式配置或已识别会话匹配，不单纯依据产品匹配。
 func deviceUsesProfile(d model.ManagedDevice, p model.DeviceAccessProfile, sessions []map[string]any) bool {
 	if d.TenantID == p.TenantID && d.GatewayID != "" && d.ConnectorProfileID == p.ID {
 		return true
@@ -252,9 +252,8 @@ func (s *Server) deviceConnection(w http.ResponseWriter, r *http.Request) {
 	} else if profile != nil {
 		protocolID, version = profile.ProtocolID, profile.ProtocolVersion
 	}
-	// A check starts at a caller-selected observation time, but never predates the
-	// saved device and selected connection revisions. The ordinary detail view
-	// continues to show the latest historical result when since is omitted.
+	// 检测从调用方选定的观察时间起算，但不早于已保存的设备和所选连接配置版本。
+	// 普通详情页未传 since 时继续展示最新历史结果。
 	since := int64(0)
 	if value := r.URL.Query().Get("since"); value != "" {
 		parsed, parseErr := strconv.ParseInt(value, 10, 64)
@@ -332,7 +331,7 @@ func (s *Server) evaluateDeviceIngestEvidence(ctx context.Context, tenant string
 		if rawErr != nil || raw.TenantID != tenant || raw.ProductID != d.ProductID || raw.DeviceID != d.ID {
 			continue
 		}
-		// Debug, sample, replay and arbitrary management ingress are not field evidence.
+		// 调试、样例、回放和任意管理入口均不视为现场接入证据。
 		if raw.Source == "managed-device" || raw.Source == "gateway" {
 			simulationCount++
 			continue
@@ -405,8 +404,8 @@ func profileTransport(p model.DeviceAccessProfile) string {
 	return strings.ToUpper(strings.TrimSpace(p.Network))
 }
 
-// fieldSource tells whether a raw message came from a real device connection.
-// Debug, sample, replay and management ingress are not evidence of onboarding.
+// fieldSource 判断原始报文是否来自真实设备连接。
+// 调试、样例、回放和管理入口均不作为设备接入验收证据。
 func fieldSource(source string) bool {
 	switch source {
 	case "standard-http", "standard-mqtt", "external-mqtt", "device-http":
@@ -434,7 +433,7 @@ func (s *Server) connectionDiagnosis(ctx context.Context, tenant string, d model
 		address = s.cfg.MQTTPublicURL
 	}
 	if isChild && profile == nil && parentGateway != nil {
-		// Children of a credential gateway report through the gateway's HTTP ingress.
+		// 凭据网关下的子设备通过网关的 HTTP 入口上报。
 		if gatewayProduct, err := s.engine.Repo.GetProduct(ctx, tenant, parentGateway.ProductID); err == nil && parentGateway.UsesPlatformCredentials(gatewayProduct) {
 			in.UsesCredentials, address = true, s.cfg.DeviceHTTPPublicURL
 		}

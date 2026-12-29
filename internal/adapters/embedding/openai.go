@@ -1,4 +1,4 @@
-// Package embedding calls external OpenAI-compatible /embeddings APIs.
+// Package embedding 调用外部或本地 OpenAI 兼容 /embeddings 接口。
 package embedding
 
 import (
@@ -92,8 +92,7 @@ func NewOpenAI(cfg Config) (*OpenAI, error) {
 
 func (o *OpenAI) Model() string { return o.model }
 
-// Embed returns one vector per input, in input order. All vectors must share
-// one dimension, otherwise the service is misconfigured.
+// Embed 按输入顺序为每条文本返回一个向量。所有向量维度必须一致，否则视为服务配置错误。
 func (o *OpenAI) Embed(ctx context.Context, inputs []string, purpose ports.EmbedPurpose) ([][]float32, error) {
 	if o.requireAPIKey && o.apiKey == "" {
 		return nil, errors.New("Embedding API Key 尚未配置")
@@ -128,8 +127,7 @@ func (o *OpenAI) Embed(ctx context.Context, inputs []string, purpose ports.Embed
 	return out, nil
 }
 
-// Retry policy: indexing rides out rate limits and short outages; a query
-// gets one quick retry because its caller falls back to keyword search.
+// 重试策略：文档入库可容忍限流与短暂不可用；在线查询仅快速重试一次，失败后由上层降级关键词检索。
 var (
 	documentAttempts  = 6
 	queryAttempts     = 2
@@ -166,8 +164,7 @@ func (o *OpenAI) embedBatch(ctx context.Context, inputs []string, purpose ports.
 	}
 }
 
-// retryDelay reports whether err is transient and how long to wait: the
-// service's Retry-After when given, otherwise the backoff delay.
+// retryDelay 判断 err 是否为可重试的瞬时故障并返回等待时长：优先采用服务端 Retry-After，否则使用指数退避。
 func retryDelay(err error, backoff time.Duration) (time.Duration, bool) {
 	var status embeddingHTTPError
 	switch {
@@ -187,7 +184,7 @@ type unavailableError struct{}
 func (unavailableError) Error() string   { return "embedding service unavailable" }
 func (unavailableError) Transient() bool { return true }
 
-// errEmbeddingUnavailable covers connection failures and timeouts.
+// errEmbeddingUnavailable 表示连接失败或请求超时等服务不可用错误。
 var errEmbeddingUnavailable error = unavailableError{}
 
 type embeddingHTTPError struct {
@@ -199,7 +196,7 @@ func (e embeddingHTTPError) Error() string {
 	return fmt.Sprintf("embedding service returned HTTP %d", e.code)
 }
 
-// Transient marks overload and rate limiting; other statuses need a fix.
+// Transient 标记过载与限流等瞬时状态码；其他状态码需修正配置或请求。
 func (e embeddingHTTPError) Transient() bool {
 	_, retryable := retryDelay(e, 0)
 	return retryable
@@ -269,14 +266,13 @@ func (o *OpenAI) requestBatch(ctx context.Context, inputs []string) ([][]float32
 	return vectors, nil
 }
 
-// Health performs a one-word embedding so both reachability and the model
-// configuration are verified.
+// Health 执行单条文本向量化，同时验证服务连通性与模型配置可用性。
 func (o *OpenAI) Health(ctx context.Context) error {
 	_, err := o.Embed(ctx, []string{"health"}, ports.EmbedDocument)
 	return err
 }
 
-// Signature includes every vector-space setting, never the credential.
+// Signature 包含影响向量空间的全部配置项，不包含认证凭据。
 func (o *OpenAI) Signature() string {
 	sum := sha256.Sum256([]byte(fmt.Sprintf("%s\x00%s\x00%d\x00%s", o.baseURL, o.model, o.dimensions, o.queryInstruction)))
 	return fmt.Sprintf("%x", sum)
@@ -298,8 +294,7 @@ func NormalizeConfig(cfg ports.EmbeddingConfig) ports.EmbeddingConfig {
 	return cfg
 }
 
-// IsLocal reports whether cfg addresses the bundled vector service, which
-// needs no API key.
+// IsLocal 判断 cfg 是否指向随平台部署的本地向量服务（无需 API Key）。
 func IsLocal(cfg ports.EmbeddingConfig) bool {
 	return ports.LocalAIEndpoint(cfg.BaseURL, endpoint.LocalHosts())
 }
@@ -327,9 +322,8 @@ func validExternalAIURL(u *url.URL) bool {
 	return true
 }
 
-// resolveServiceEndpoint validates an embedding/rerank endpoint URL and selects
-// its transport. Only bundled services in IOT_LOCAL_AI_HOSTS may use plain HTTP
-// or private addresses; any other endpoint must be an external HTTPS API.
+// resolveServiceEndpoint 校验 Embedding/Reranker 端点 URL 并选择传输层。
+// 仅 IOT_LOCAL_AI_HOSTS 中的随装服务允许使用明文 HTTP 或内网地址，其余必须为外部 HTTPS API。
 func resolveServiceEndpoint(rawURL string) (string, bool, http.RoundTripper, bool) {
 	baseURL, u, ok := parseServiceURL(rawURL)
 	if !ok {

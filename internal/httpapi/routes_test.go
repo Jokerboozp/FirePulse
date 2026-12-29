@@ -16,7 +16,7 @@ import (
 	"iot-platform/internal/metrics"
 )
 
-// docs/API.md pins every registered method, path and its displayed permissions.
+// docs/API.md 固化所有已注册路由的方法、路径及其展示权限。
 func TestRegisteredRoutesMatchSnapshot(t *testing.T) {
 	api := New(config.Config{DevMode: true}, &core.Engine{Repo: devicescope.Wrap(memory.NewRepository())}, metrics.New(), slog.New(slog.NewTextHandler(io.Discard, nil)))
 	doc := apiReference(api)
@@ -58,8 +58,7 @@ func TestRouteMetadataIntegrity(t *testing.T) {
 	}
 }
 
-// apiReference lists every route grouped by its resource, with the menu that
-// shows it and the separately granted operation, if any.
+// apiReference 按资源分组列出全部路由，并标注所属菜单及单独授权的操作（如有）。
 func apiReference(api *Server) string {
 	actions := map[string]string{}
 	for _, item := range api.permissionCatalog() {

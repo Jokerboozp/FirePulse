@@ -328,7 +328,7 @@ function fakeUploads() {
   return { requests, XMLHttpRequest: FakeXHR }
 }
 
-// The upload dialog starts open; emitted events are collected for assertions.
+// 上传弹窗默认打开；收集触发的事件供断言使用。
 function uploadDialog(uploads) {
   const emitted = []
   const dialog = component(

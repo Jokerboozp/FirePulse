@@ -11,9 +11,8 @@ import (
 
 const postgresRawBucket = "postgres"
 
-// rawMessageStore persists raw messages directly to PostgreSQL and falls back
-// to the optional legacy reader for historical archive indices stored outside
-// PostgreSQL.
+// rawMessageStore 将原始报文直接持久化到 PostgreSQL，并在读取存于 PostgreSQL 之外的
+// 历史归档索引时回退到可选的旧版读取器。
 type rawMessageStore struct {
 	postgres ports.RawMessageDatabase
 	legacy   ports.RawMessageStore

@@ -15,10 +15,8 @@ import (
 	"iot-platform/internal/model"
 )
 
-// quietHoursEnd reports whether now falls within [start, end] ("HH:MM") in
-// model.ReportZone (supporting overnight wrap-around ranges), and if so returns
-// the first instant after the quiet window ends so non-CRITICAL notifications
-// can be deferred rather than dropped.
+// quietHoursEnd 判断 now 是否落在 model.ReportZone 时区的 [start, end]（"HH:MM"）免打扰区间内
+// （支持跨午夜区间）；若在区间内，则返回免打扰结束后的首个时刻，以便非 CRITICAL 通知顺延发送而非丢弃。
 func quietHoursEnd(now time.Time, start, end string) (time.Time, bool) {
 	if strings.TrimSpace(start) == "" || strings.TrimSpace(end) == "" {
 		return time.Time{}, false
@@ -52,28 +50,26 @@ func quietHoursEnd(now time.Time, start, end string) (time.Time, bool) {
 	return endTime, true
 }
 
-// Contact is a resolved recipient.
+// Contact 表示解析后的通知接收人联系信息。
 type Contact struct {
 	Name  string
 	Email string
 	Phone string
 }
 
-// Directory resolves alarms and people. It is implemented by the HTTP layer,
-// which owns users, roles, device scopes and the fire safety roster.
+// Directory 负责解析告警与人员信息，由持有用户、角色、设备范围及消防值班信息的 HTTP 层实现。
 type Directory interface {
 	Alarm(ctx context.Context, tenant, id string) (model.Alarm, error)
-	// DeviceProduct returns the product (device template) of a device.
+	// DeviceProduct 返回设备所属的产品（设备模板）ID。
 	DeviceProduct(ctx context.Context, tenant, deviceID string) (string, error)
-	// UserContacts returns the listed users and members of the listed roles
-	// that are enabled and may see alarms of the device.
+	// UserContacts 返回已启用且有权查看该设备告警的指定用户与角色成员联系方式。
 	UserContacts(ctx context.Context, tenant, deviceID string, users, roles []string) ([]Contact, error)
 }
 
-// notificationDelayBuckets bound alarm-to-first-notification times, seconds.
+// notificationDelayBuckets 定义从告警产生到首次发出通知的耗时分桶（单位：秒）。
 var notificationDelayBuckets = []float64{1, 2, 5, 10, 30, 60, 120, 300, 600}
 
-// Metrics receives counters; *metrics.Registry implements it.
+// Metrics 接收指标计数；由 *metrics.Registry 实现。
 type Metrics interface{ Inc(string) }
 
 type Service struct {
@@ -83,10 +79,10 @@ type Service struct {
 	Sender    *Sender
 	Metrics   Metrics
 	Log       *slog.Logger
-	// WebURL is the public console address used for alarm links.
+	// WebURL 为告警详情链接使用的控制台公网访问地址。
 	WebURL string
 	Now    func() time.Time
-	// MaxAttempts bounds delivery retries of one task.
+	// MaxAttempts 限制单个投递任务的最大重试次数。
 	MaxAttempts int
 }
 
@@ -110,7 +106,7 @@ func (s *Service) logger() *slog.Logger {
 	return slog.Default()
 }
 
-// Matches reports whether the policy covers the alarm.
+// Matches 判断该策略是否匹配指定告警与产品。
 func (p Policy) Matches(a model.Alarm, productID string) bool {
 	if !p.Enabled || len(p.Stages) == 0 {
 		return false
@@ -124,9 +120,8 @@ func (p Policy) Matches(a model.Alarm, productID string) bool {
 	return len(p.ProductIDs) == 0 || slices.Contains(p.ProductIDs, productID)
 }
 
-// HandleReported queues the stages of every matching policy for the first
-// report of an alarm. Repeated reports of the same active alarm do not
-// notify again; a redelivered event is deduplicated by the task identity.
+// HandleReported 在告警首次上报时为所有匹配策略的各个级别创建投递任务。
+// 同一活动告警的重复上报不再重复通知；重复投递的事件通过任务唯一键去重。
 func (s *Service) HandleReported(ctx context.Context, payload []byte) error {
 	var a model.Alarm
 	if err := json.Unmarshal(payload, &a); err != nil {
@@ -138,7 +133,7 @@ func (s *Service) HandleReported(ctx context.Context, payload []byte) error {
 	return s.enqueue(ctx, a, KindTrigger)
 }
 
-// HandleRecovered queues recovery notices of policies that ask for them.
+// HandleRecovered 为启用了恢复通知的匹配策略入队恢复通知任务。
 func (s *Service) HandleRecovered(ctx context.Context, payload []byte) error {
 	var a model.Alarm
 	if err := json.Unmarshal(payload, &a); err != nil {
@@ -173,7 +168,7 @@ func (s *Service) enqueue(ctx context.Context, a model.Alarm, kind string) error
 		}
 		for i, stage := range p.Stages {
 			if kind == KindRecovery && i > 0 {
-				break // recovery notices go to the first stage's audience only
+				break // 恢复通知仅发送给第 1 级的接收对象
 			}
 			next := now
 			if kind == KindTrigger {
@@ -196,8 +191,8 @@ func (s *Service) enqueue(ctx context.Context, a model.Alarm, kind string) error
 	return err
 }
 
-// Run delivers due tasks until ctx ends. Several jobs processes may run it:
-// tasks are leased, so each is sent by one of them.
+// Run 持续轮询并投递到期任务直到 ctx 取消。
+// 支持多实例并发运行：任务通过租约认领，每条仅由单个实例投递。
 func (s *Service) Run(ctx context.Context, interval time.Duration) {
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
@@ -218,9 +213,8 @@ const (
 	deliverConcurrency = 4
 )
 
-// DeliverDue sends every task that is due now using a bounded worker pool
-// that continuously claims due batches without stalling on one slow task or
-// aborting remaining tasks on a single delivery error.
+// DeliverDue 使用有界工作池持续认领并发送当前所有到期任务，
+// 避免单个慢任务阻塞整体吞吐或单次投递失败中断后续任务。
 func (s *Service) DeliverDue(ctx context.Context) error {
 	tasks, err := s.Store.ClaimDueTasks(ctx, s.now().UnixMilli(), 60_000, deliverClaimBatch)
 	if err != nil || len(tasks) == 0 {
@@ -303,7 +297,7 @@ func (s *Service) deliver(ctx context.Context, t Task) error {
 	if t.RetryCount > 0 && !t.RetryRelevant(alarm) {
 		return finish(StatusCancelled, "告警状态已变化，停止补发")
 	}
-	// Escalation stops once someone handles the alarm.
+	// 告警一旦被处理即停止后续升级通知。
 	if t.Kind == KindTrigger && t.Stage > 0 && alarm.Status != "ACTIVE" {
 		return finish(StatusCancelled, "告警已被处理，停止升级通知")
 	}
@@ -368,8 +362,7 @@ func (s *Service) deliver(ctx context.Context, t Task) error {
 	}
 	s.count("notification_sent_total")
 	if t.Stage == 0 && t.CreatedAt > 0 {
-		// The first stage is created when the alarm is reported, so this is
-		// the time from the alarm to its first notification.
+		// 第 0 级任务在告警上报时创建，因此该差值即告警到首次通知的耗时。
 		if h, ok := s.Metrics.(interface {
 			ObserveIn(string, []float64, float64)
 		}); ok {
@@ -428,7 +421,7 @@ func (s *Service) resolveStageContacts(ctx context.Context, tenant, deviceID str
 	return emails, mobiles, recipients, nil
 }
 
-// render builds the message and resolves the stage's recipients.
+// render 渲染通知正文并解析当前分级的接收人列表。
 func (s *Service) render(ctx context.Context, a model.Alarm, p Policy, stage Stage, t Task) (Message, []string, error) {
 	emails, mobiles, recipients, err := s.resolveStageContacts(ctx, a.TenantID, a.DeviceID, stage)
 	if err != nil {
@@ -516,7 +509,7 @@ func (s *Service) render(ctx context.Context, a model.Alarm, p Policy, stage Sta
 	}, recipients, nil
 }
 
-// Test sends a sample message through a channel.
+// Test 通过指定通知渠道发送一条测试消息。
 func (s *Service) Test(ctx context.Context, tenant, channelID string, emails, mobiles []string) error {
 	channel, sealed, err := s.Store.GetChannel(ctx, tenant, channelID)
 	if err != nil {
@@ -544,8 +537,8 @@ func (s *Service) Test(ctx context.Context, tenant, channelID string, emails, mo
 	return s.Sender.Send(sendCtx, channel, secret, msg)
 }
 
-// SendSummary counts only devices covered by the first stage of a matching
-// policy. SMTP recipients get separate counts, robots use the channel scope.
+// SendSummary 仅统计被匹配策略第 1 级覆盖的设备隐患数量。
+// SMTP/短信/语音按接收人分别统计，机器人渠道按渠道维度汇总。
 func (s *Service) SendSummary(ctx context.Context, tenant string, items []model.DeviceHealthItem) error {
 	if s == nil || s.Store == nil || s.Sender == nil || s.Cipher == nil {
 		return nil
@@ -713,7 +706,7 @@ func (s *Service) SendSummary(ctx context.Context, tenant string, items []model.
 	return errors.Join(failures...)
 }
 
-// RetryRelevant checks an operator retry against the current alarm lifecycle.
+// RetryRelevant 根据告警当前生命周期状态判断人工补发是否仍有效。
 func (t Task) RetryRelevant(a model.Alarm) bool {
 	return t.Kind == KindTrigger && a.Status == "ACTIVE" || t.Kind == KindRecovery && a.Status == "RECOVERED"
 }

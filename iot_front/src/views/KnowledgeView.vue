@@ -219,7 +219,7 @@ function documentActions(row) {
   ]
 }
 
-// Server-reported batch counts are refreshed while a document or rebuild runs.
+// 文档处理或重建索引进行期间，持续刷新服务端上报的批次计数。
 function scheduleRebuildRefresh() {
   clearTimeout(rebuildTimer)
   if (

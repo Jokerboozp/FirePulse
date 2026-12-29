@@ -41,7 +41,7 @@ func TestFireSafetyDiagnosisProvidersAndRootCauseFeedbackLoop(t *testing.T) {
 	_ = repo.SaveManagedDevice(ctx, model.ManagedDevice{
 		ID: "dev-smoke-1", TenantID: "t1", ProductID: "prod-smoke", Name: "3楼烟感", Status: "ENABLED", AccessKey: "k1",
 	})
-	// Historical verified root cause saved by operator -> must feed back into domainEvidence!
+	// 运维人员历史核实的真实根因必须回流到 domainEvidence。
 	_, _, _ = repo.UpsertAlarm(ctx, model.Alarm{
 		ID: "a-prev-1", TenantID: "t1", RuleID: "r1", DeviceID: "dev-smoke-1", AlarmType: "SMOKE_DETECTED", Status: "CLOSED",
 		LastTriggeredAt: now - 2*86_400_000,
@@ -103,8 +103,7 @@ func TestTwoStageInspectionCheckersScanFullFleet(t *testing.T) {
 			Disposition: &model.AlarmDisposition{Result: model.DispositionFalseAlarm, VerifiedAt: now},
 		})
 	}
-	// Both sides of the 30-day boundary count as stale, but only the
-	// alarm exactly on the boundary belongs to the noise statistics.
+	// 30 天边界两侧的告警均计入滞留未处置统计，但仅恰好落在边界上的告警计入近 30 天误报统计。
 	for i, id := range []string{"boundary", "older"} {
 		at := now - 30*86_400_000 - int64(i)
 		if _, _, err := repo.UpsertAlarm(ctx, model.Alarm{
@@ -245,13 +244,13 @@ func TestVisualAttachmentProviderGuards(t *testing.T) {
 	ctx := context.Background()
 	p := &visualAttachmentProvider{engine: e.Engine}
 
-	// Disabled when supportsVision is false (default).
+	// 默认 supportsVision=false 时不启用。
 	e.Engine.AI = stubVisionRuntime{cfg: ports.AIPluginConfig{Provider: "deepseek", Model: "deepseek-chat", SupportsVision: false}}
 	if p.Match(plugin.DiagnosisRequest{TenantID: "t1", AlarmID: "a1"}) {
 		t.Fatal("expected visual provider not to match when supportsVision=false")
 	}
 
-	// Enabled when supportsVision is true; keeps at most 2 JPEG/PNG images (auto-downscaling >512KiB) and skips non-images.
+	// supportsVision=true 时启用；最多保留 2 张 JPEG/PNG 图片（超 512KiB 自动缩放），并跳过非图片附件。
 	e.Engine.AI = stubVisionRuntime{cfg: ports.AIPluginConfig{Provider: "openai-compatible", Model: "qwen-vl-max", SupportsVision: true}}
 	if !p.Match(plugin.DiagnosisRequest{TenantID: "t1", AlarmID: "a1"}) {
 		t.Fatal("expected visual provider to match when supportsVision=true")
@@ -305,9 +304,8 @@ func TestBuildAlarmContextSharesAlarmWindowScans(t *testing.T) {
 	_, _, _ = repo.UpsertAlarm(ctx, alarm)
 
 	ac := e.Service.buildAlarmContext(ctx, alarm)
-	// Without shared tenant2h scan, water_system_correlation + spatial_storm_correlation
-	// would invoke EachAlarm twice; with sharing, total EachAlarm calls = 1 (device90d)
-	// + 2 (verifiedRootCauseMemory same_device & same_alarm_type) + 1 (shared tenant2h) = 4.
+	// 未共享 tenant2h 扫描时，water_system_correlation 与 spatial_storm_correlation 会分别调用 EachAlarm；
+	// 共享后总计 4 次：1 次 device90d + 2 次 verifiedRootCauseMemory（同设备与同类型）+ 1 次共享 tenant2h。
 	if got := counter.eachAlarmCalls.Load(); got != 4 {
 		t.Fatalf("expected 4 EachAlarm calls with shared tenant2h scan, got %d", got)
 	}

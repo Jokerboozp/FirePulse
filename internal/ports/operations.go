@@ -7,7 +7,7 @@ import (
 	"iot-platform/internal/model"
 )
 
-// AuditFilter constrains audit log queries within one tenant.
+// AuditFilter 限定单个租户内的审计日志查询条件。
 type AuditFilter struct {
 	TenantID   string
 	Actor      string
@@ -20,8 +20,7 @@ type AuditFilter struct {
 	Offset     int
 }
 
-// OperationsStore keeps replays, audit logs, execution leases and dashboard
-// counts.
+// OperationsStore 管理回放任务、审计日志、执行租约及仪表盘聚合计数。
 type OperationsStore interface {
 	DashboardCounts(context.Context, string, int64, int64) ([]model.DashboardCount, error)
 	DashboardCountsForDevices(context.Context, string, int64, int64, []string) ([]model.DashboardCount, error)

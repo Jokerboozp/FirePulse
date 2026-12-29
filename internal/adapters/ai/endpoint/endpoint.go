@@ -1,4 +1,4 @@
-// Package endpoint shares the deployment's local model host list and provider HTTP policy.
+// Package endpoint 共享当前部署的本地模型主机白名单与模型提供方 HTTP 策略。
 package endpoint
 
 import (
@@ -63,8 +63,8 @@ func Client(origin *url.URL, timeout time.Duration) *http.Client {
 	}}
 }
 
-// BoundedClient wraps Client with MaxProviderResponseBytes and strips
-// placeholder Authorization headers when a keyless local endpoint is used.
+// BoundedClient 在 Client 基础上限制单次响应体积不超过 MaxProviderResponseBytes，
+// 并在使用免密钥本地端点时剥离占位的 Authorization 请求头。
 func BoundedClient(origin *url.URL, timeout time.Duration, stripAuth bool) *http.Client {
 	c := Client(origin, timeout)
 	c.Transport = boundedResponseTransport{base: c.Transport, stripAuth: stripAuth}
@@ -115,8 +115,7 @@ func (r *sizeLimitedReadCloser) Read(p []byte) (int, error) {
 
 func (r *sizeLimitedReadCloser) Close() error { return r.rc.Close() }
 
-// OpenAIChatOptions configures NewOpenAIChatModel for both connection tests
-// and Eino ADK workflow runs.
+// OpenAIChatOptions 配置 NewOpenAIChatModel，同时供连通性测试与 Eino ADK 工作流使用。
 type OpenAIChatOptions struct {
 	BaseURL    string
 	Model      string
@@ -126,8 +125,7 @@ type OpenAIChatOptions struct {
 	Timeout    time.Duration
 }
 
-// NewOpenAIChatModel validates the provider URL and constructs an Eino
-// OpenAI-compatible ToolCallingChatModel backed by BoundedClient.
+// NewOpenAIChatModel 校验提供方 URL 并构造基于 BoundedClient 的 Eino OpenAI 兼容 ToolCallingChatModel。
 func NewOpenAIChatModel(ctx context.Context, opts OpenAIChatOptions) (einomodel.ToolCallingChatModel, *http.Client, error) {
 	baseURL := strings.TrimRight(strings.TrimSpace(opts.BaseURL), "/")
 	u, err := ProviderURL(baseURL, LocalHosts())
@@ -142,8 +140,8 @@ func NewOpenAIChatModel(ctx context.Context, opts OpenAIChatOptions) (einomodel.
 	httpClient := BoundedClient(u, timeout, trimmedKey == "")
 	keyForSDK := trimmedKey
 	if keyForSDK == "" {
-		// Local OpenAI-compatible gateways (vLLM/Ollama) accept a placeholder
-		// key; BoundedClient strips the resulting Authorization header.
+		// 本地 OpenAI 兼容网关（如 vLLM/Ollama）接受占位密钥；
+		// BoundedClient 会在发请求前剥离对应的 Authorization 头。
 		keyForSDK = "not-required"
 	}
 	oaiCfg := &openai.ChatModelConfig{

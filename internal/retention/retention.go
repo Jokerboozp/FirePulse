@@ -1,5 +1,4 @@
-// Package retention deletes traffic-driven data older than the configured
-// retention so PostgreSQL stays bounded.
+// Package retention 清理超过保留期的流量驱动型数据，确保 PostgreSQL 存储规模受控。
 package retention
 
 import (
@@ -13,14 +12,12 @@ import (
 	"iot-platform/internal/model"
 )
 
-// Store is implemented by the PostgreSQL repository.
+// Store 由 PostgreSQL 仓储实现。
 type Store interface {
 	PurgeRange(ctx context.Context, table string, from, to time.Time, limit int) (int64, error)
 }
 
-// PartitionStore is implemented by a store whose large tables are
-// partitioned by month; whole expired months are dropped instead of deleted
-// row by row.
+// PartitionStore 由按月分区的大表存储实现；过期的整月分区可直接删除，无需逐行清理。
 type PartitionStore interface {
 	EnsurePartitions(ctx context.Context, now time.Time) error
 	ExpiredPartitions(ctx context.Context, table string, cutoff time.Time) ([]model.TablePartition, error)
@@ -28,7 +25,7 @@ type PartitionStore interface {
 	DropEmptyLegacy(ctx context.Context, table string) (bool, error)
 }
 
-// Metrics receives counters; *metrics.Registry implements it.
+// Metrics 接收统计指标，由 *metrics.Registry 实现。
 type Metrics interface {
 	Add(string, uint64)
 	Inc(string)
@@ -44,7 +41,7 @@ type Service struct {
 	now      func() time.Time
 	sleep    func(context.Context, time.Duration)
 	lastRun  string
-	// lastMaintained is the day partitions were last created ahead.
+	// lastMaintained 记录上一次预创建未来分区的日期。
 	lastMaintained string
 }
 
@@ -58,7 +55,7 @@ func New(cfg config.RetentionConfig, store Store, metrics Metrics, log *slog.Log
 	return &Service{cfg: cfg, store: store, metrics: metrics, log: log, location: location, now: time.Now, sleep: sleepCtx}
 }
 
-// Table is one retention rule.
+// Table 表示单张表的数据保留规则。
 type Table struct {
 	Name string
 	Days int
@@ -86,8 +83,7 @@ func (s *Service) tables() []Table {
 	}
 }
 
-// Due reports whether the daily run has not happened yet today and the
-// configured time has passed. The scheduler checks it periodically.
+// Due 返回当日清理任务是否尚未执行且已过设定时刻，由调度器周期性检查。
 func (s *Service) Due() bool {
 	now := s.now().In(s.location)
 	at, err := time.Parse("15:04", s.cfg.At)
@@ -98,11 +94,10 @@ func (s *Service) Due() bool {
 	return now.After(start) && s.lastRun != now.Format(time.DateOnly)
 }
 
-// Tick runs the purge when it is due. It is safe to call from the cluster
-// singleton scheduler; a takeover on another instance may repeat a day's
-// purge, which only finds nothing left to delete.
+// Tick 在到达执行时刻时触发清理，可安全接入集群单例调度器；
+// 若其他实例接管导致当日重复执行，也只会发现无可删数据，具备幂等性。
 func (s *Service) Tick(ctx context.Context) error {
-	// Partitions are created ahead every day even when retention is off.
+	// 即使关闭数据保留清理，每日仍需提前创建未来分区。
 	if ps, ok := s.store.(PartitionStore); ok {
 		if today := s.now().In(s.location).Format(time.DateOnly); s.lastMaintained != today {
 			if err := ps.EnsurePartitions(ctx, s.now()); err != nil {
@@ -123,11 +118,10 @@ func (s *Service) Tick(ctx context.Context) error {
 	return err
 }
 
-// Result lists the rows deleted per table in one run.
+// Result 记录单次清理中各表删除的行数。
 type Result map[string]int64
 
-// RunOnce purges every table once. A failing table is reported and the
-// remaining tables still run.
+// RunOnce 对所有配置表执行一轮清理；单表失败时记录错误并继续处理其余表。
 func (s *Service) RunOnce(ctx context.Context) (Result, error) {
 	result := Result{}
 	var failures []error
@@ -187,8 +181,8 @@ func (s *Service) purge(ctx context.Context, table string, to time.Time) (int64,
 	}
 }
 
-// dropPartitions drops the monthly partitions that ended before cutoff.
-// Rows of partitions that still hold pending messages are left to the row purge.
+// dropPartitions 删除截止时间早于 cutoff 的按月分区。
+// 仍含待处理消息的分区由逐行清理逻辑负责处理。
 func (s *Service) dropPartitions(ctx context.Context, table string, cutoff time.Time) error {
 	ps, ok := s.store.(PartitionStore)
 	if !ok {

@@ -23,9 +23,8 @@ var segment = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`)
 var ErrAuth = errors.New("invalid or disabled device credential")
 var ErrRate = errors.New("device rate limit exceeded")
 
-// ErrUnavailable reports that credentials could not be checked because the
-// repository failed; callers answer 503 so devices retry instead of treating
-// a working credential as revoked.
+// ErrUnavailable 表示因仓储故障暂时无法校验设备凭据；
+// 调用方应返回 503 让设备重试，避免把有效凭据误判为已吊销。
 var ErrUnavailable = errors.New("device credential check temporarily unavailable")
 
 type Service struct {
@@ -34,7 +33,7 @@ type Service struct {
 	Repo           Store
 
 	AllowedCIDRs []string
-	// Limiter holds per-device and per-key budgets.
+	// Limiter 维护按设备与按接入键维度的限流配额。
 	Limiter        *ratelimit.Local
 	ListenerStatus func(string, string) (string, string, int64)
 	MQTTHealth     func(context.Context) error
@@ -77,12 +76,12 @@ func (s *Service) Authenticate(ctx context.Context, key, secret string) (model.M
 }
 func (s *Service) Allow(key string) bool { return s.AllowRate(key, 20) }
 
-// AllowRate applies a fixed one-second window of perSecond requests to key.
+// AllowRate 对 key 施加每秒 perSecond 次请求的固定 1 秒时间窗限流。
 func (s *Service) AllowRate(key string, perSecond int) bool {
 	return s.Limiter.Allow("rate\x00"+key, perSecond, time.Second)
 }
 
-// StandardRaw never accepts tenant/device identity or parser metadata from a payload.
+// StandardRaw 绝不从载荷中信任租户/设备身份或解析器元数据。
 func StandardRaw(tenant, product, device, kind, transport string, payload []byte) (model.RawMessage, error) {
 	r := model.RawMessage{TenantID: tenant, ProductID: product, DeviceID: device, Protocol: parser.StandardProtocolID, ProtocolID: parser.StandardProtocolID, ProtocolVersion: "1.0.0", Transport: transport, Source: "standard-" + strings.ToLower(transport), PayloadFormat: "json", Payload: append(json.RawMessage(nil), payload...), Headers: map[string]string{"messageKind": kind}}
 	if !segment.MatchString(tenant) || !segment.MatchString(product) || !segment.MatchString(device) || len(payload) > 64<<10 {

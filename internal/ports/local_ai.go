@@ -6,14 +6,11 @@ import (
 	"strings"
 )
 
-// DefaultLocalAIHosts are the vector and rerank services deployed with the
-// platform (Compose service names).
+// DefaultLocalAIHosts 为随平台一同部署的向量与重排服务主机名（Compose 服务名）。
 const DefaultLocalAIHosts = "embedding,reranker"
 
-// LocalAIEndpoint reports whether rawURL addresses a model service the
-// deployment runs itself: its host is listed in hosts (names, IPs or CIDRs,
-// comma separated). Such a service may use plain HTTP, a private address and
-// no API key; every other model endpoint must be an external HTTPS API.
+// LocalAIEndpoint 判断 rawURL 是否指向本地自部署模型服务：其主机名位于逗号分隔的 hosts（主机名、IP 或 CIDR）中。
+// 此类服务可使用明文 HTTP、内网地址且无需 API 密钥；其余外部模型端点均须使用 HTTPS API。
 func LocalAIEndpoint(rawURL, hosts string) bool {
 	u, err := url.Parse(strings.TrimSpace(rawURL))
 	if err != nil || u.Host == "" || u.User != nil || (u.Scheme != "http" && u.Scheme != "https") {

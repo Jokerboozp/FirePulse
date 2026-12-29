@@ -20,8 +20,7 @@ import (
 
 var errEmptyModelOutput = errors.New("模型未返回有效内容")
 
-// System messages are already assembled by the platform. Keep JSON examples
-// literal even when AgentTool uses the parent session.
+// 系统消息已由平台预先组装；即使 AgentTool 复用父会话，也保持 JSON 示例原样输出。
 func newAgent(ctx context.Context, name, desc string, cm meteredModel, tools []tool.BaseTool, iterations int) (*adk.ChatModelAgent, error) {
 	return adk.NewChatModelAgent(ctx, &adk.ChatModelAgentConfig{
 		Name: name, Description: desc, Model: cm, MaxIterations: iterations,
@@ -188,9 +187,8 @@ func (r *Runtime) runChatAgent(ctx context.Context, req ports.AIWorkflowRequest,
 	return out, err
 }
 
-// filterAllowedTools hides manifest tools that are not granted by the current
-// MCP run token so the model does not invoke unauthorized tools and abort the
-// agent loop (for example during scoped health inspections).
+// filterAllowedTools 过滤掉当前 MCP 运行令牌未授权的清单工具，
+// 避免模型误调无权限工具而中断智能体循环（如受限范围的健康巡检场景）。
 func filterAllowedTools(ctx context.Context, allowed []string) []string {
 	claims, ok := auth.ClaimsFromContext(ctx)
 	if !ok || claims.TokenUse != auth.TokenWorkflowMCP {
@@ -207,8 +205,7 @@ func filterAllowedTools(ctx context.Context, allowed []string) []string {
 	return out
 }
 
-// buildMessages assembles the system persona, optional sliding-window
-// conversation history from AIConversationStore, and the current user turn.
+// buildMessages 组装系统人设、可选的 AIConversationStore 滑动窗口历史消息及当前用户提问。
 func (r *Runtime) buildMessages(ctx context.Context, req ports.AIWorkflowRequest, manifest ports.AIWorkflowManifest, supportsVision bool) []*schema.Message {
 	msgs := make([]*schema.Message, 0, conversationHistoryN+2)
 	if strings.TrimSpace(manifest.Persona) != "" {

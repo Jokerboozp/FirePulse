@@ -35,8 +35,7 @@ func TestGengineExpressionAndSafety(t *testing.T) {
 
 func TestReplayRejectsExcessiveRateBeforeSaving(t *testing.T) {
 	e := newRuleTestEngine(t, memory.NewRepository(), &ruleTestClock{now: time.Unix(1000, 0)})
-	// Avoid starting the crashing goroutine on the unfixed implementation: a
-	// repository probe records whether invalid input reaches persistence.
+	// 避免在未修复实现上启动会崩溃的协程：使用仓储探针记录非法入参是否到达持久化层。
 	probe := &replaySaveProbe{Repository: e.Repo}
 	e.Repo = probe
 	for _, rate := range []int{10001, 1000000001, int(^uint(0) >> 1)} {
@@ -135,7 +134,7 @@ func TestRuleDraftValidatesThingModelAndConflicts(t *testing.T) {
 		t.Fatal("expected MAINTENANCE_SILENCE durationMinutes > 10080 to fail")
 	}
 
-	// Verify DISABLE_DEVICE executes within the rule's tenant and marks device offline.
+	// 验证 DISABLE_DEVICE 仅在规则所属租户内生效，并将目标设备标记为离线。
 	if err := repo.SaveManagedDevice(ctx, model.ManagedDevice{ID: "dev-target", TenantID: "t1", ProductID: "p1", Name: "水泵控制箱", AccessKey: "ak-t1-target", Status: "ENABLED"}); err != nil {
 		t.Fatal(err)
 	}
@@ -394,13 +393,13 @@ func TestReplaySelectedProtocolVersion(t *testing.T) {
 	if err != nil || archived.ProtocolVersion != "1" || archived.PointTableVersion != "archived-points" || archived.Metadata["protocolState"] != "frame-before-state" {
 		t.Fatalf("archived snapshot changed: %+v %v", archived, err)
 	}
-	// No override follows the archive, even after the product binding changed.
+	// 未指定覆盖版本时遵循归档版本，即使产品协议绑定之后已变更。
 	req.ParserVersion = ""
 	e.runReplay(ctx, req, nil)
 	if got.ProtocolVersion != "1" || got.PointTableVersion != "archived-points" || parsed.Properties["temperature"] != float64(42) {
 		t.Fatalf("default replay did not use archive: %+v %+v", got, parsed)
 	}
-	// REINGEST without ParserVersion also resets and reprocesses using the archived snapshot.
+	// 未指定 ParserVersion 的 REINGEST 同样会重置并按归档快照重新处理。
 	stored, err = repo.GetStandardMessageByRaw(ctx, raw.TenantID, raw.MessageID)
 	if err != nil || stored.Properties["temperature"] != float64(42) {
 		t.Fatalf("REINGEST without parserVersion did not reprocess archived message: %+v %v", stored, err)
@@ -422,8 +421,7 @@ func TestReplaySelectedProtocolVersion(t *testing.T) {
 	}
 }
 
-// Rule fields are checked against the product's thing model, including the
-// recovery conditions; tags are not thing-model fields.
+// 规则字段（含恢复条件）均按产品物模型校验；tags 不属于物模型字段。
 func TestRuleDraftFieldsComeFromThingModel(t *testing.T) {
 	ctx := context.Background()
 	repo := memory.NewRepository()
@@ -450,8 +448,7 @@ func TestRuleDraftFieldsComeFromThingModel(t *testing.T) {
 	}
 }
 
-// One tenant runs one replay at a time, and a running replay can be
-// cancelled; it is then saved as CANCELLED.
+// 单个租户同一时刻只能运行一个回放任务，运行中的回放可被取消并保存为 CANCELLED。
 func TestReplaysAreBoundedAndCancellable(t *testing.T) {
 	ctx := context.Background()
 	repo := memory.NewRepository()
@@ -544,7 +541,7 @@ func TestReplayMultiReplicaCancelQuotaAndStaleRecovery(t *testing.T) {
 	replicaA := newReplica()
 	replicaB := newReplica()
 
-	// Seed archived raw messages for t1 and other tenants so replays stay active long enough to observe.
+	// 为 t1 及其他租户预置归档原始报文，使回放任务保持活跃足够长的时间以便观测。
 	for _, tenant := range []string{"t1", "t2", "t3", "t4", "t5"} {
 		for i := range 20 {
 			raw := model.RawMessage{
@@ -567,17 +564,17 @@ func TestReplayMultiReplicaCancelQuotaAndStaleRecovery(t *testing.T) {
 		}
 	}
 
-	// 1) Instance A starts a replay; Instance B cancels it via CancelReplay.
+	// 1) 实例 A 启动回放，实例 B 通过 CancelReplay 发起取消。
 	reqT1 := model.ReplayRequest{TenantID: "t1", Start: 1, End: 10_000, Mode: "DRY_RUN", RatePerSecond: 10}
 	started, err := replicaA.StartReplay(ctx, reqT1)
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Same tenant submitting to Instance B must hit ErrReplayBusy across replicas.
+	// 同一租户向实例 B 再次提交回放，跨副本也必须命中 ErrReplayBusy。
 	if _, err := replicaB.StartReplay(ctx, reqT1); !errors.Is(err, ErrReplayBusy) {
 		t.Fatalf("replica B bypassed per-tenant replay limit: %v", err)
 	}
-	// Wait for at least one message to be processed before cancelling from B.
+	// 等待任务进入运行态后再从实例 B 取消。
 	waitDeadline := time.Now().Add(3 * time.Second)
 	for time.Now().Before(waitDeadline) {
 		cur, getErr := repo.GetReplay(ctx, started.ID)
@@ -605,7 +602,7 @@ func TestReplayMultiReplicaCancelQuotaAndStaleRecovery(t *testing.T) {
 		t.Fatalf("cancelled replay missing cancel metadata: %+v", cancelled)
 	}
 
-	// 2) Global concurrency limit (maxReplaysTotal = 4) enforced across replicas A and B.
+	// 2) 全局并发上限（maxReplaysTotal = 4）在副本 A 与副本 B 之间联合生效。
 	var activeIDs []struct {
 		tenant string
 		id     string
@@ -643,8 +640,8 @@ func TestReplayMultiReplicaCancelQuotaAndStaleRecovery(t *testing.T) {
 		}
 	}
 
-	// 3) Owner stops heartbeating (simulated by blocking A inside GetRaw and advancing clock past replayStale):
-	// quota slot is released automatically on B's next StartReplay and stale task is marked INTERRUPTED.
+	// 3) 持有者停止心跳（通过在 GetRaw 内阻塞副本 A 并将时钟推进超过 replayStale 模拟）：
+	// 副本 B 下次调用 StartReplay 时自动回收配额槽位，并将陈旧任务标记为 INTERRUPTED。
 	stalledStore := &blockingRawStore{
 		RawMessageStore: archive,
 		entered:         make(chan struct{}),
@@ -660,7 +657,7 @@ func TestReplayMultiReplicaCancelQuotaAndStaleRecovery(t *testing.T) {
 	case <-time.After(3 * time.Second):
 		t.Fatal("replica A never entered GetRaw")
 	}
-	// Advance clock past replayStale while replica A is stalled without heartbeating.
+	// 副本 A 卡顿无心跳期间，将时钟推进超过 replayStale。
 	clock.Advance(replayStale + 5*time.Second)
 	replacement, err := replicaB.StartReplay(ctx, model.ReplayRequest{TenantID: "t1", Start: 1, End: 10_000, Mode: "DRY_RUN", RatePerSecond: 1000})
 	if err != nil {
@@ -670,7 +667,7 @@ func TestReplayMultiReplicaCancelQuotaAndStaleRecovery(t *testing.T) {
 	if err != nil || expired.Status != "INTERRUPTED" || expired.CompletedAt == 0 {
 		t.Fatalf("stalled replay should be marked INTERRUPTED: %+v err=%v", expired, err)
 	}
-	// Unblock the zombie replica A; it must observe fencing and not overwrite INTERRUPTED.
+	// 解除僵尸副本 A 的阻塞：它必须感知栅栏保护，不得覆盖 INTERRUPTED 状态。
 	close(stalledStore.release)
 	finishDeadline := time.Now().Add(5 * time.Second)
 	for time.Now().Before(finishDeadline) {
@@ -712,7 +709,7 @@ func TestReplayNilLoggerCancelAndUnpublishedPackageFallback(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// #121: nil Log must not panic when archive read fails during runReplay.
+	// #121：runReplay 读取归档失败且 Log 为 nil 时不得 panic。
 	eNilLog := New(repo, archive, local.NewBus(), local.NewRealtime(), parser.NewRegistry(parser.JSONParser{}), nil)
 	if _, err := repo.SaveRawIndex(ctx, model.RawArchiveIndex{
 		MessageID: "missing-blob", TenantID: "t-nil", ProductID: "p1", DeviceID: "d1",
@@ -730,7 +727,7 @@ func TestReplayNilLoggerCancelAndUnpublishedPackageFallback(t *testing.T) {
 		t.Fatalf("nil-logger replay status=%+v err=%v", gotNil, err)
 	}
 
-	// #122: cancellation returned from parsing during DIFF must mark CANCELLED with zero Failed/ERROR diffs.
+	// #122：DIFF 期间解析返回取消错误时，必须标记为 CANCELLED 且 Failed 与 ERROR 差异数均为 0。
 	raw := model.RawMessage{
 		MessageID: "raw-cancel", TenantID: "t-cancel", ProductID: "p-cancel", DeviceID: "d1",
 		Protocol: "cancel-on-parse", PayloadFormat: "json", ReceivedAt: 2000, Payload: json.RawMessage(`{"a":1}`),
@@ -754,7 +751,7 @@ func TestReplayNilLoggerCancelAndUnpublishedPackageFallback(t *testing.T) {
 		t.Fatalf("cancelled DIFF replay miscounted failure: %+v err=%v", gotCancel, err)
 	}
 
-	// #123: parseReplay must ignore unpublished legacy protocol packages and avoid duplicate GetProduct lookups.
+	// #123：parseReplay 必须忽略未发布的旧协议包，并避免重复调用 GetProduct。
 	if err := repo.SaveProtocolPackage(ctx, model.ProtocolPackage{
 		ID: "pkg-draft", TenantID: "t-pkg", Name: "draft", ParserType: "failing-utf8", Status: "DRAFT",
 	}); err != nil {

@@ -33,7 +33,7 @@ const (
 	maxListItems  = 100
 )
 
-// ValidChannelType reports whether the type is supported.
+// ValidChannelType 判断通知渠道类型是否受支持。
 func ValidChannelType(kind string) bool {
 	switch kind {
 	case ChannelSMTP, ChannelWeCom, ChannelDingTalk, ChannelFeishu, ChannelWebhook, ChannelSMS, ChannelVoice:
@@ -42,7 +42,7 @@ func ValidChannelType(kind string) bool {
 	return false
 }
 
-// ValidatePolicy checks a policy against the tenant's channels.
+// ValidatePolicy 结合租户已有渠道校验通知策略配置。
 func ValidatePolicy(p Policy, channels map[string]Channel) error {
 	if !idPattern.MatchString(p.ID) {
 		return errors.New("策略标识须为 1 至 64 位字母、数字、点、横线或下划线")
@@ -98,7 +98,7 @@ func ValidatePolicy(p Policy, channels map[string]Channel) error {
 	return nil
 }
 
-// ValidateChannel checks the channel fields saved by administrators.
+// ValidateChannel 校验管理员提交的通知渠道字段。
 func ValidateChannel(c Channel) error {
 	if !idPattern.MatchString(c.ID) {
 		return errors.New("渠道标识须为 1 至 64 位字母、数字、点、横线或下划线")
@@ -126,7 +126,7 @@ func ValidateChannel(c Channel) error {
 	return nil
 }
 
-// ReferencedBy lists the policies that use a channel.
+// ReferencedBy 返回引用指定渠道的策略名称列表。
 func ReferencedBy(policies []Policy, channelID string) []string {
 	out := []string{}
 	for _, p := range policies {

@@ -20,12 +20,11 @@ import (
 	"iot-platform/internal/ports"
 )
 
-// 7. visual_attachment_evidence: exposes bounded alarm snapshot attachments
-// as cloud multimodal evidence ONLY when the active model explicitly declares
-// supportsVision=true. Never performs edge video frame extraction.
+// 7. visual_attachment_evidence：仅在当前模型显式声明 supportsVision=true 时，
+// 将受限大小的告警抓拍图附件作为云端多模态证据提供；绝不执行边缘端视频抽帧。
 const (
 	maxVisionAttachments = 2
-	maxVisionImageBytes  = 512 << 10 // 512 KiB per snapshot
+	maxVisionImageBytes  = 512 << 10 // 单张抓拍图上限 512 KiB
 )
 
 type visualAttachmentProvider struct{ engine *core.Engine }
@@ -50,8 +49,7 @@ func engineSupportsVision(engine *core.Engine) bool {
 }
 
 func selectVisionAttachments(attachments []model.AlarmAttachment) (selected []model.AlarmAttachment, resizedCount int) {
-	// Pick up to the 2 most recent JPEG/PNG attachments; images larger than
-	// maxVisionImageBytes are automatically downscaled in memory before LLM submission.
+	// 最多选取最近 2 张 JPEG/PNG 附件；超过 maxVisionImageBytes 的图片在提交 LLM 前于内存中自动缩放。
 	for i := len(attachments) - 1; i >= 0 && len(selected) < maxVisionAttachments; i-- {
 		att := attachments[i]
 		ct := strings.ToLower(strings.TrimSpace(att.ContentType))
@@ -69,8 +67,8 @@ func selectVisionAttachments(attachments []model.AlarmAttachment) (selected []mo
 	return selected, resizedCount
 }
 
-// prepareVisionImage ensures a JPEG/PNG image fits within maxVisionImageBytes
-// for cloud multimodal LLM input without modifying the original archived file.
+// prepareVisionImage 确保 JPEG/PNG 图片压缩至 maxVisionImageBytes 以内以适配云端多模态 LLM 输入，
+// 且不修改归档原文件。
 func prepareVisionImage(raw []byte, contentType string) ([]byte, string, bool) {
 	if len(raw) == 0 {
 		return nil, "", false
@@ -226,8 +224,7 @@ func defaultDiagnosisProviders(engine *core.Engine) []plugin.DiagnosisProvider {
 	}
 }
 
-// RegisterDefaultPlugins registers the built-in fire-safety DiagnosisProvider
-// and InspectionChecker plugins on reg.
+// RegisterDefaultPlugins 向 reg 注册内置的消防领域 DiagnosisProvider 与 InspectionChecker 插件。
 func RegisterDefaultPlugins(reg *plugin.Registry, engine *core.Engine) {
 	if reg == nil || engine == nil {
 		return
@@ -244,8 +241,7 @@ func RegisterDefaultPlugins(reg *plugin.Registry, engine *core.Engine) {
 	reg.RegisterInspection(&alarmNoiseChecker{engine: engine})
 }
 
-// 1. protocol_fault_codes: resolves protocol-declared faultCodes and thing-model
-// metadata from the device's product so cloud AI understands device fault semantics.
+// 1. protocol_fault_codes：从设备所属产品解析协议声明的故障码词典与物模型语义，辅助云端 AI 理解设备故障含义。
 type protocolFaultCodesProvider struct{ engine *core.Engine }
 
 func (p *protocolFaultCodesProvider) ID() string   { return "protocol_fault_codes" }
@@ -313,10 +309,8 @@ func (p *protocolFaultCodesProvider) Collect(ctx context.Context, req plugin.Dia
 	return plugin.EvidenceBlock{Key: "protocolSemantics", Title: p.Name(), Data: data}, nil
 }
 
-// scanAlarmWindow scans alarms matching filter (forced to Summary=true) within
-// [filter.Start, filter.End], excluding excludeAlarmID, stopping after at most
-// maxScan inspected records or when fn returns false. truncated reports whether
-// the scan hit maxScan.
+// scanAlarmWindow 在 [filter.Start, filter.End] 范围内扫描匹配 filter（强制 Summary=true）的告警，
+// 排除 excludeAlarmID，达到 maxScan 上限或 fn 返回 false 时停止；返回值 truncated 表示是否触及扫描上限。
 func scanAlarmWindow(ctx context.Context, repo ports.Repository, filter ports.AlarmFilter, excludeAlarmID string, maxScan int, fn func(model.Alarm) bool) (bool, error) {
 	filter.Summary = true
 	scanned := 0
@@ -354,8 +348,7 @@ func diagnosisNow(triggeredAt int64) int64 {
 	return triggeredAt
 }
 
-// 2. verified_root_cause_memory: retrieves past human-verified root causes for
-// the same device or alarm type so AI learns from real on-site confirmations.
+// 2. verified_root_cause_memory：检索同设备或同告警类型历史人工核实过的真实根因，供 AI 复用现场经验。
 type verifiedRootCauseMemoryProvider struct{ engine *core.Engine }
 
 func (p *verifiedRootCauseMemoryProvider) ID() string   { return "verified_root_cause_memory" }
@@ -431,7 +424,7 @@ func (p *verifiedRootCauseMemoryProvider) Collect(ctx context.Context, req plugi
 	}, nil
 }
 
-// 3. smoke_false_alarm: fire smoke detector false-alarm pattern evidence.
+// 3. smoke_false_alarm：提取消防烟感探测器的误报时段与历史误报率特征证据。
 type smokeFalseAlarmProvider struct{ engine *core.Engine }
 
 func (p *smokeFalseAlarmProvider) ID() string   { return "smoke_false_alarm" }
@@ -495,7 +488,7 @@ func (p *smokeFalseAlarmProvider) Collect(ctx context.Context, req plugin.Diagno
 	return plugin.EvidenceBlock{Key: "smokeFalseAlarmPattern", Title: p.Name(), Data: data}, nil
 }
 
-// 4. water_system_correlation: correlates water pressure/level devices across the tenant.
+// 4. water_system_correlation：跨设备关联同建筑/同单位的消防水压与液位告警。
 type waterSystemCorrelationProvider struct{ engine *core.Engine }
 
 func (p *waterSystemCorrelationProvider) ID() string   { return "water_system_correlation" }
@@ -569,7 +562,7 @@ func (p *waterSystemCorrelationProvider) Collect(ctx context.Context, req plugin
 	}, nil
 }
 
-// 5. electrical_fire_trend: checks residual current / cable temperature trend.
+// 5. electrical_fire_trend：分析剩余电流或线缆温度近 24 小时基线漂移趋势。
 type electricalFireTrendProvider struct{ engine *core.Engine }
 
 func (p *electricalFireTrendProvider) ID() string   { return "electrical_fire_trend" }
@@ -639,9 +632,8 @@ func (p *electricalFireTrendProvider) Collect(ctx context.Context, req plugin.Di
 	}, nil
 }
 
-// 6. spatial_storm_correlation: aggregates concurrent alarms in the same
-// building or floor within 10 minutes so cloud AI distinguishes localized single-
-// sensor faults from area-wide fire/smoke spread, construction dust, or power/bus outages.
+// 6. spatial_storm_correlation：汇总 10 分钟内同建筑或同楼层的并发告警，
+// 辅助云端 AI 区分单点传感器异常与区域级火情扩散、施工扬尘或供电/总线故障。
 type spatialStormCorrelationProvider struct{ engine *core.Engine }
 
 func (p *spatialStormCorrelationProvider) ID() string { return "spatial_storm_correlation" }

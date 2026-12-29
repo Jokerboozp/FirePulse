@@ -8,16 +8,16 @@ import (
 	"time"
 )
 
-// SystemTenant scopes cluster-wide execution leases that belong to no tenant.
+// SystemTenant 用于隔离不属于任何租户的集群级执行租约。
 const SystemTenant = "_system"
 
-// Singleton lease timing; variables so tests can shorten them.
+// 单例租约时间参数，定义为变量以便测试缩短周期。
 var (
 	singletonTTL   = 20 * time.Second
 	singletonRenew = 5 * time.Second
 )
 
-// Identity returns this process's lease owner name, generated once.
+// Identity 返回当前进程的租约持有者名称（仅生成一次）。
 func (e *Engine) Identity() string {
 	e.identityOnce.Do(func() {
 		if e.identity == "" {
@@ -30,7 +30,7 @@ func (e *Engine) Identity() string {
 	return e.identity
 }
 
-// SetIdentity names this process (instance ID); call before Start.
+// SetIdentity 设置当前进程标识（实例 ID），需在 Start 之前调用。
 func (e *Engine) SetIdentity(id string) {
 	e.identityOnce.Do(func() {
 		b := make([]byte, 4)
@@ -39,9 +39,9 @@ func (e *Engine) SetIdentity(id string) {
 	})
 }
 
-// RunSingleton runs fn every interval on exactly one process of the cluster.
-// The holder of lease schedule/<name> runs it; others stand by and take over
-// when the lease expires. Losing the lease cancels a running fn.
+// RunSingleton 确保集群内同一时刻仅有一个进程按 interval 周期执行 fn。
+// 持有 schedule/<name> 租约的节点负责执行，其余节点待机并在租约过期后接管；
+// 一旦失去租约，会取消正在运行的 fn。
 func (e *Engine) RunSingleton(ctx context.Context, name string, interval time.Duration, fn func(context.Context) error) {
 	e.RunSingletonLoop(ctx, name, func(leaderCtx context.Context) {
 		ticker := time.NewTicker(interval)
@@ -59,9 +59,8 @@ func (e *Engine) RunSingleton(ctx context.Context, name string, interval time.Du
 	})
 }
 
-// RunSingletonLoop runs a long-lived loop fn on exactly one process of the
-// cluster under lease schedule/<name>, cancelling leaderCtx when the lease is
-// lost or ctx ends.
+// RunSingletonLoop 在 schedule/<name> 租约保护下，确保集群内仅有一个进程运行长驻循环 fn；
+// 当失去租约或 ctx 结束时取消 leaderCtx。
 func (e *Engine) RunSingletonLoop(ctx context.Context, name string, fn func(context.Context)) {
 	ttl, renew := singletonTTL, singletonRenew
 	go func() {
@@ -81,8 +80,7 @@ func (e *Engine) RunSingletonLoop(ctx context.Context, name string, fn func(cont
 				defer close(done)
 				fn(leaderCtx)
 			}()
-			// Renew until the lease is lost; a changed token means another
-			// process took over after an expiry, so this one must stop.
+			// 持续续期直至失去租约；令牌变化意味着过期后已被其他进程接管，当前进程必须停止。
 			for leaderCtx.Err() == nil {
 				sleepCtx(leaderCtx, renew)
 				if leaderCtx.Err() != nil {

@@ -8,8 +8,7 @@ import (
 	"iot-platform/internal/parser"
 )
 
-// UnboundProduct is a device template whose raw messages have no protocol to
-// parse them unless they arrive in the platform's standard format.
+// UnboundProduct 表示未绑定可用解析协议的产品模板；除平台标准格式外，其原始报文无法被解析。
 type UnboundProduct struct {
 	ID                string `json:"id"`
 	Name              string `json:"name"`
@@ -17,10 +16,8 @@ type UnboundProduct struct {
 	Reason            string `json:"reason"`
 }
 
-// UnboundProducts lists the tenant's templates that resolve no protocol the
-// way the parser stage does: a usable protocol release binding, else a
-// published protocol package. Templates of the standard protocol are bound by
-// definition.
+// UnboundProducts 列出租户下按解析阶段规则无法解析出协议的产品模板：
+// 既没有可用的协议版本绑定，也没有已发布的协议包。使用标准协议的产品模板默认视为已绑定。
 func (e *Engine) UnboundProducts(ctx context.Context, tenant string) ([]UnboundProduct, error) {
 	products, err := e.Repo.ListProducts(ctx, tenant)
 	if err != nil {

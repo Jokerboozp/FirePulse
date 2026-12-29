@@ -4,12 +4,14 @@ import (
 	"context"
 	"encoding/json"
 
+	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
+
 	"iot-platform/internal/model"
 	"iot-platform/internal/ports"
 )
 
-// maxTelemetryStatRows bounds the per-device property groups one tenant's
-// statistics return.
+// maxTelemetryStatRows 限制单个租户统计查询返回的单设备属性分组行数上限。
 const maxTelemetryStatRows = 200000
 
 func (r *Repository) DevicePropertyStats(ctx context.Context, tenant string, start, end int64, ranges []model.PropertyRange) ([]model.DevicePropertyStat, error) {
@@ -18,7 +20,7 @@ func (r *Repository) DevicePropertyStats(ctx context.Context, tenant string, sta
 	for i, rg := range ranges {
 		products[i], properties[i], lows[i], highs[i] = rg.ProductID, rg.Property, rg.Min, rg.Max
 	}
-	rows, err := r.pool.Query(ctx, `
+	rows, err := r.db.WithContext(ctx).Raw(`
  WITH r AS (SELECT * FROM unnest($4::text[], $5::text[], $6::float8[], $7::float8[]) AS r(product_id, property, lo, hi)),
  v AS (
   SELECT m.device_id, m.product_id, p.key AS property, (p.value #>> '{}')::float8 AS v
@@ -33,7 +35,7 @@ func (r *Repository) DevicePropertyStats(ctx context.Context, tenant string, sta
  FROM v LEFT JOIN r ON r.product_id=v.product_id AND r.property=v.property
  GROUP BY v.device_id, v.property
  ORDER BY v.device_id, v.property
- LIMIT $8`, tenant, start, end, products, properties, lows, highs, maxTelemetryStatRows)
+ LIMIT $8`, tenant, start, end, pgTextArray(products), pgTextArray(properties), pgFloat64PtrArray(lows), pgFloat64PtrArray(highs), maxTelemetryStatRows).Rows()
 	if err != nil {
 		return nil, err
 	}
@@ -50,8 +52,8 @@ func (r *Repository) DevicePropertyStats(ctx context.Context, tenant string, sta
 }
 
 func (r *Repository) DeviceReportStats(ctx context.Context, tenant string, start, end int64) ([]model.DeviceReportStat, error) {
-	rows, err := r.pool.Query(ctx, `SELECT device_id, max(product_id), count(*), min(ts), max(ts) FROM standard_message
- WHERE tenant_id=$1 AND ts >= $2 AND ts <= $3 AND ($2::bigint <= 0 OR created_at >= $2 - 86400000) AND ($3::bigint <= 0 OR created_at <= $3 + 86400000) GROUP BY device_id ORDER BY device_id`, tenant, start, end)
+	rows, err := r.db.WithContext(ctx).Raw(`SELECT device_id, max(product_id), count(*), min(ts), max(ts) FROM standard_message
+ WHERE tenant_id=$1 AND ts >= $2 AND ts <= $3 AND ($2::bigint <= 0 OR created_at >= $2 - 86400000) AND ($3::bigint <= 0 OR created_at <= $3 + 86400000) GROUP BY device_id ORDER BY device_id`, tenant, start, end).Rows()
 	if err != nil {
 		return nil, err
 	}
@@ -68,74 +70,82 @@ func (r *Repository) DeviceReportStats(ctx context.Context, tenant string, start
 }
 
 func (r *Repository) ReplaceDeviceSignals(ctx context.Context, tenant string, signals []model.DeviceSignal) error {
-	tx, err := r.pool.Begin(ctx)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback(ctx)
-	if _, err = tx.Exec(ctx, `DELETE FROM device_signal WHERE tenant_id=$1`, tenant); err != nil {
-		return err
-	}
-	if len(signals) > 0 {
-		n := len(signals)
-		devices, types, properties, products, evidence := make([]string, n), make([]string, n), make([]string, n), make([]string, n), make([]string, n)
-		strengths := make([]float64, n)
-		starts, ends, updated := make([]int64, n), make([]int64, n), make([]int64, n)
+	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := tx.Where("tenant_id = ?", tenant).Delete(&deviceSignalRow{}).Error; err != nil {
+			return err
+		}
+		if len(signals) == 0 {
+			return nil
+		}
+		rows := make([]deviceSignalRow, len(signals))
 		for i, s := range signals {
 			b, _ := json.Marshal(s.Evidence)
 			if s.Evidence == nil {
 				b = []byte("{}")
 			}
-			devices[i], types[i], properties[i], products[i], evidence[i] = s.DeviceID, s.SignalType, s.Property, s.ProductID, string(b)
-			strengths[i], starts[i], ends[i], updated[i] = s.Strength, s.WindowStart, s.WindowEnd, s.UpdatedAt
+			rows[i] = deviceSignalRow{
+				TenantID:    tenant,
+				DeviceID:    s.DeviceID,
+				SignalType:  s.SignalType,
+				Property:    s.Property,
+				ProductID:   s.ProductID,
+				Strength:    s.Strength,
+				WindowStart: s.WindowStart,
+				WindowEnd:   s.WindowEnd,
+				Evidence:    b,
+				UpdatedAt:   s.UpdatedAt,
+			}
 		}
-		if _, err = tx.Exec(ctx, `INSERT INTO device_signal(tenant_id,device_id,signal_type,property,product_id,strength,window_start,window_end,evidence,updated_at)
- SELECT $1, d, t, p, pr, s, ws, we, e::jsonb, u FROM unnest($2::text[], $3::text[], $4::text[], $5::text[], $6::float8[], $7::bigint[], $8::bigint[], $9::text[], $10::bigint[]) AS x(d, t, p, pr, s, ws, we, e, u)
- ON CONFLICT (tenant_id, device_id, signal_type, property) DO NOTHING`, tenant, devices, types, properties, products, strengths, starts, ends, evidence, updated); err != nil {
-			return err
-		}
-	}
-	return tx.Commit(ctx)
+		return tx.Clauses(clause.OnConflict{DoNothing: true}).CreateInBatches(rows, 500).Error
+	})
 }
 
 func (r *Repository) ListDeviceSignals(ctx context.Context, tenant string, deviceIDs []string, limit int) ([]model.DeviceSignal, error) {
 	if limit <= 0 || limit > 5000 {
 		limit = 500
 	}
-	rows, err := r.pool.Query(ctx, `SELECT device_id, product_id, signal_type, property, strength, window_start, window_end, evidence, updated_at FROM device_signal
- WHERE tenant_id=$1 AND ($2::text[] IS NULL OR device_id = ANY($2)) ORDER BY strength DESC, device_id, signal_type, property LIMIT $3`, tenant, deviceIDs, limit)
-	if err != nil {
+	q := r.db.WithContext(ctx).Model(&deviceSignalRow{}).Where("tenant_id = ?", tenant)
+	if deviceIDs != nil {
+		if len(deviceIDs) == 0 {
+			return []model.DeviceSignal{}, nil
+		}
+		q = q.Where("device_id = ANY(?::text[])", pgTextArray(deviceIDs))
+	}
+	var rows []deviceSignalRow
+	if err := q.Order("strength DESC, device_id, signal_type, property").Limit(limit).Find(&rows).Error; err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-	out := []model.DeviceSignal{}
-	for rows.Next() {
-		v := model.DeviceSignal{TenantID: tenant}
-		var evidence []byte
-		if err := rows.Scan(&v.DeviceID, &v.ProductID, &v.SignalType, &v.Property, &v.Strength, &v.WindowStart, &v.WindowEnd, &evidence, &v.UpdatedAt); err != nil {
-			return nil, err
+	out := make([]model.DeviceSignal, len(rows))
+	for i, row := range rows {
+		v := model.DeviceSignal{
+			TenantID:    tenant,
+			DeviceID:    row.DeviceID,
+			ProductID:   row.ProductID,
+			SignalType:  row.SignalType,
+			Property:    row.Property,
+			Strength:    row.Strength,
+			WindowStart: row.WindowStart,
+			WindowEnd:   row.WindowEnd,
+			UpdatedAt:   row.UpdatedAt,
 		}
-		_ = json.Unmarshal(evidence, &v.Evidence)
-		out = append(out, v)
+		_ = json.Unmarshal(row.Evidence, &v.Evidence)
+		out[i] = v
 	}
-	return out, rows.Err()
+	return out, nil
 }
 
 func (r *Repository) SignalTenants(ctx context.Context) ([]string, error) {
-	rows, err := r.pool.Query(ctx, `SELECT DISTINCT tenant_id FROM device_state ORDER BY tenant_id`)
-	if err != nil {
+	var out []string
+	if err := r.db.WithContext(ctx).Model(&deviceStateRow{}).
+		Distinct("tenant_id").
+		Order("tenant_id").
+		Pluck("tenant_id", &out).Error; err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-	out := []string{}
-	for rows.Next() {
-		var tenant string
-		if err := rows.Scan(&tenant); err != nil {
-			return nil, err
-		}
-		out = append(out, tenant)
+	if out == nil {
+		out = []string{}
 	}
-	return out, rows.Err()
+	return out, nil
 }
 
 var (

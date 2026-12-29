@@ -113,7 +113,7 @@ func TestSystemOverviewAggregatesTenantStatistics(t *testing.T) {
 		t.Fatalf("unexpected overview: %#v", overview)
 	}
 
-	// Managed user with menu:devices but without menu:alarms must not receive alarms.
+	// 拥有 menu:devices 但没有 menu:alarms 的受管用户不得获取告警概览。
 	deviceOnlyCtx := auth.ContextWithClaims(ctx, auth.Claims{
 		Username: "alice", TenantID: "tenant-a", ManagedUser: true,
 		Permissions: []string{"menu:devices"},
@@ -140,8 +140,7 @@ func TestBoundedLimit(t *testing.T) {
 	}
 }
 
-// Alarm tools return small pages of summaries with the total and next offset;
-// the detail tool returns one full alarm.
+// 告警查询工具分页返回摘要、总数及下一页偏移量；详情工具返回单条完整告警。
 func TestAlarmToolsReturnSummaryPages(t *testing.T) {
 	repo := memory.NewRepository()
 	ctx := context.Background()
@@ -214,8 +213,7 @@ func TestAlarmToolsReturnSummaryPages(t *testing.T) {
 	}
 }
 
-// Outside a workflow run the browser endpoint carries no per-action
-// permissions, so only the built-in administrator may save rule drafts.
+// 工作流运行之外的浏览器端 MCP 接口不携带细粒度操作权限，仅内置管理员可保存规则草稿。
 func TestBrowserCreateRuleDraftRequiresBuiltinAdmin(t *testing.T) {
 	repo := memory.NewRepository()
 	handler := New(&core.Engine{Repo: repo})
@@ -233,7 +231,7 @@ func TestBrowserCreateRuleDraftRequiresBuiltinAdmin(t *testing.T) {
 	}
 }
 
-// Tool call logs keep small results whole and summarise large ones.
+// 工具调用审计日志对小结果完整保留，对大结果做摘要裁剪。
 func TestAuditOutputSummarisesLargeResults(t *testing.T) {
 	small := map[string]any{"kind": "ruleDraft"}
 	if got := aitools.AuditOutput(small); !reflect.DeepEqual(got, small) {

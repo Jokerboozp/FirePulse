@@ -87,9 +87,8 @@ func TestRuleAutoRecoveryBeyond100Boundary(t *testing.T) {
 		}
 	}
 
-	// Device 1: target ACTIVE and ACKED alarms are at position 101+ (oldest),
-	// buried behind 105 newer ACTIVE and 105 newer ACKED alarms from other rules
-	// and component alarms.
+	// 设备 1：目标 ACTIVE 与 ACKED 告警位于最旧位置（第 101+ 条），
+	// 被 105 条更新的 ACTIVE 告警与 105 条更新的 ACKED 告警（来自其他规则和部件告警）压在后面。
 	seedAlarm := func(a model.Alarm) {
 		t.Helper()
 		if _, _, err := repo.UpsertAlarm(ctx, a); err != nil {
@@ -125,7 +124,7 @@ func TestRuleAutoRecoveryBeyond100Boundary(t *testing.T) {
 			t.Fatalf("expected %s to be RECOVERED, got %+v err=%v", id, got, err)
 		}
 	}
-	// External rule alarm, component alarm, and other-rule alarms stay open.
+	// 外部规则告警、部件告警及其他规则告警保持未关闭状态。
 	for _, tc := range []struct{ id, status string }{
 		{"d1-ext-active", "ACTIVE"},
 		{"d1-comp-active", "ACTIVE"},
@@ -142,8 +141,8 @@ func TestRuleAutoRecoveryBeyond100Boundary(t *testing.T) {
 		t.Fatalf("d1 still has open alarms and must remain ALARM, got %+v err=%v", stateD1, err)
 	}
 
-	// Device 2: 105 rules ALL satisfied by the same recovery report (including both
-	// ACTIVE and ACKED), verifying all >100 alarms recover and d2 becomes ONLINE.
+	// 设备 2：105 条规则全部被同一恢复报文满足（同时含 ACTIVE 与 ACKED），
+	// 验证超过 100 条的告警全部恢复且 d2 恢复为 ONLINE。
 	for i := range 105 {
 		rid := fmt.Sprintf("d2-rule-%03d", i)
 		if err := repo.SaveRule(ctx, model.AlarmRule{
@@ -193,9 +192,8 @@ func TestDirectAutoRecoveryBeyond100Boundary(t *testing.T) {
 		}
 	}
 
-	// Device 1: target ACTIVE FIRE and ACKED SMOKE_DETECTED direct alarms are
-	// oldest (position 106+), buried behind 105 newer ACTIVE and 105 newer ACKED
-	// alarms from rules, component alarms, external alarms, and other direct types.
+	// 设备 1：目标 ACTIVE FIRE 与 ACKED SMOKE_DETECTED 直报告警位于最旧位置（第 106+ 条），
+	// 被 105 条更新的 ACTIVE 与 105 条更新的 ACKED 告警（规则、部件、外部及其他直报类型）压在后面。
 	seedAlarm(model.Alarm{ID: "d1-direct-fire-active", TenantID: "t", DeviceID: "d1", RuleID: "device-report:FIRE", AlarmType: "FIRE", AlarmLevel: "HIGH", Status: "ACTIVE", Source: "device", FirstTriggeredAt: 1000, LastTriggeredAt: 1000, TriggerCount: 1})
 	seedAlarm(model.Alarm{ID: "d1-direct-smoke-acked", TenantID: "t", DeviceID: "d1", RuleID: "device-report:SMOKE_DETECTED", AlarmType: "SMOKE_DETECTED", AlarmLevel: "HIGH", Status: "ACKED", Source: "device", FirstTriggeredAt: 1001, LastTriggeredAt: 1001, TriggerCount: 1})
 	seedAlarm(model.Alarm{ID: "d1-comp-fire", TenantID: "t", DeviceID: "d1", ComponentID: "loop-1", RuleID: "device-report:FIRE:component:loop-1", AlarmType: "FIRE", AlarmLevel: "HIGH", Status: "ACTIVE", Source: "device", FirstTriggeredAt: 1002, LastTriggeredAt: 1002, TriggerCount: 1})
@@ -227,7 +225,7 @@ func TestDirectAutoRecoveryBeyond100Boundary(t *testing.T) {
 			t.Fatalf("expected direct alarm %s RECOVERED, got %+v err=%v", id, got, err)
 		}
 	}
-	// Component alarm, external direct alarm, uncleared direct fault, and rule alarms stay untouched.
+	// 部件告警、外部直报告警、未清除的直报故障告警及规则告警保持不变。
 	for _, tc := range []struct{ id, status string }{
 		{"d1-comp-fire", "ACTIVE"},
 		{"d1-ext-fire", "ACTIVE"},
@@ -245,8 +243,8 @@ func TestDirectAutoRecoveryBeyond100Boundary(t *testing.T) {
 		t.Fatalf("d1 must stay ALARM while other alarms remain, got %+v err=%v", stateD1, err)
 	}
 
-	// Device 2: only direct alarms (105 ACTIVE + ACKED across distinct direct
-	// rule IDs) -> all >100 are recovered across pages and d2 becomes ONLINE.
+	// 设备 2：仅含直报告警（105 条不同直报规则 ID 的 ACTIVE + ACKED），
+	// 验证跨分页全部恢复且 d2 变为 ONLINE。
 	for i := range 105 {
 		status := "ACTIVE"
 		alarmType := "FIRE"
@@ -296,7 +294,7 @@ func TestCloseRuleAlarmsBeyond100IncludesExternal(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	// Put target rule + external rule alarms at oldest timestamps behind >100 other alarms.
+	// 将目标规则及外部规则告警置于最旧时间戳，排在超过 100 条其他告警之后。
 	seed(model.Alarm{ID: "close-active", TenantID: "t", DeviceID: "dev-a", RuleID: rule.ID, AlarmType: "FIRE", AlarmLevel: "HIGH", Status: "ACTIVE", Source: "device", FirstTriggeredAt: 100, LastTriggeredAt: 100, TriggerCount: 1})
 	seed(model.Alarm{ID: "close-acked", TenantID: "t", DeviceID: "dev-b", RuleID: rule.ID, AlarmType: "FIRE", AlarmLevel: "HIGH", Status: "ACKED", Source: "device", FirstTriggeredAt: 101, LastTriggeredAt: 101, TriggerCount: 1})
 	seed(model.Alarm{ID: "close-ext", TenantID: "t", DeviceID: "dev-c", RuleID: rule.ID + ":external:e1", AlarmType: "FIRE", AlarmLevel: "HIGH", Status: "ACTIVE", Source: "device", FirstTriggeredAt: 102, LastTriggeredAt: 102, TriggerCount: 1})
@@ -360,7 +358,7 @@ func TestRecoveryOutboxSurvivesBusFailureAndRedelivers(t *testing.T) {
 			t.Fatal("expected flushOutbox to attempt bus publish and observe simulated failure")
 		}
 
-		// Simulate bus recovery and a brand-new engine restart on the same repo.
+		// 模拟总线恢复，并基于同一仓储重启全新引擎实例。
 		bus.failing.Store(false)
 		restarted := newOutboxTestEngine(repo, bus, &ruleTestClock{now: time.Unix(5000, 0)})
 		restarted.flushOutbox(ctx)
@@ -369,7 +367,7 @@ func TestRecoveryOutboxSurvivesBusFailureAndRedelivers(t *testing.T) {
 		if len(got) != 1 || got[0].ID != wantAlarmID || got[0].Status != "RECOVERED" {
 			t.Fatalf("expected 1 redelivered recovery event for %s, got %+v", wantAlarmID, got)
 		}
-		// Subsequent flush must not redeliver an already-drained event.
+		// 后续再次排空不得重复投递已发送的事件。
 		restarted.flushOutbox(ctx)
 		if after := bus.recoveredEvents(); len(after) != 1 {
 			t.Fatalf("outbox redelivered already-sent event: %+v", after)
@@ -520,7 +518,7 @@ func TestOfflineAlarmLoopAndActiveAlarmPreservation(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Advance past offline deadline -> marks OFFLINE and raises DEVICE_OFFLINE alarm.
+	// 推进时钟超过离线截止时间 -> 标记为 OFFLINE 并产生 DEVICE_OFFLINE 告警。
 	clk.now = time.Unix(1200, 0)
 	if err := e.ScanOffline(ctx); err != nil {
 		t.Fatal(err)
@@ -530,7 +528,7 @@ func TestOfflineAlarmLoopAndActiveAlarmPreservation(t *testing.T) {
 		t.Fatalf("expected 1 offline alarm, got %+v err=%v", alarms, err)
 	}
 
-	// Closing the offline alarm must keep the silent device OFFLINE and prevent re-alarming.
+	// 关闭离线告警后，静默设备仍须保持 OFFLINE 且不得重复产生离线告警。
 	closed, err := e.SetAlarmStatus(ctx, "t", alarms[0].ID, "CLOSED", "op")
 	if err != nil {
 		t.Fatal(err)
@@ -555,7 +553,7 @@ func TestOfflineAlarmLoopAndActiveAlarmPreservation(t *testing.T) {
 		t.Fatalf("offline alarm loop triggered duplicate alarm: %+v", alarms)
 	}
 
-	// An active fire alarm must not be masked by OFFLINE when the device goes silent.
+	// 设备静默时，既有活动火警不得被 OFFLINE 状态掩盖。
 	if err := repo.UpsertDeviceState(ctx, model.DeviceState{
 		TenantID: "t", ProductID: "p-off", DeviceID: "d-fire",
 		BusinessStatus: "ALARM", DataStatus: "ACTIVE", StatusSource: "ACTIVE_ALARM",
@@ -616,7 +614,7 @@ func TestOfflineChildSuppressedWhenParentGatewayOffline(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Child under offline gateway is marked OFFLINE with cascade reason and NO offline alarm.
+	// 离线网关下的子设备被标记为 OFFLINE 并写入级联原因，且不产生独立离线告警。
 	supState, err := repo.GetDeviceState(ctx, "t", "child-suppressed")
 	if err != nil || supState.BusinessStatus != "OFFLINE" || supState.Reason != "所属主设备离线" {
 		t.Fatalf("expected child-suppressed OFFLINE with cascade reason, got %+v err=%v", supState, err)
@@ -625,7 +623,7 @@ func TestOfflineChildSuppressedWhenParentGatewayOffline(t *testing.T) {
 		t.Fatalf("expected 0 offline alarms for child-suppressed, got %+v err=%v", alarms, err)
 	}
 
-	// Child under online gateway still raises DEVICE_OFFLINE alarm.
+	// 在线网关下的子设备仍正常触发 DEVICE_OFFLINE 告警。
 	alertState, err := repo.GetDeviceState(ctx, "t", "child-alert")
 	if err != nil || alertState.BusinessStatus != "OFFLINE" || alertState.Reason != "" {
 		t.Fatalf("expected child-alert OFFLINE without cascade reason, got %+v err=%v", alertState, err)
@@ -634,7 +632,7 @@ func TestOfflineChildSuppressedWhenParentGatewayOffline(t *testing.T) {
 		t.Fatalf("expected 1 offline alarm for child-alert, got %+v err=%v", alarms, err)
 	}
 
-	// When the child reports normally again, stale cascade reason must be cleared.
+	// 子设备恢复正常上报后，陈旧的级联离线原因必须被清除。
 	if err := e.touchState(ctx, model.StandardMessage{
 		MessageID: "recover-child", TenantID: "t", ProductID: "p-child", DeviceID: "child-suppressed",
 		MessageType: model.PropertyReport, Timestamp: 1250 * 1000,
@@ -681,23 +679,23 @@ func TestUpsertAlarmUpdatesTriggerIDAndDeduplicatesRedelivery(t *testing.T) {
 		return n
 	}
 
-	// First message creates the alarm and fires actions once.
+	// 首条消息创建告警并执行一次联动动作。
 	saved, created, err := e.raiseRuleAlarm(ctx, rule, msg("m1"))
 	if err != nil || !created || saved.TriggerCount != 1 || saved.TriggerID != "m1" || uiActions() != 1 {
 		t.Fatalf("m1: saved=%+v created=%v actions=%d err=%v", saved, created, uiActions(), err)
 	}
-	// Exact redelivery of m1 is deduplicated and does not re-fire actions.
+	// 完全重复的 m1 被去重，不再重复执行联动动作。
 	saved, created, err = e.raiseRuleAlarm(ctx, rule, msg("m1"))
 	if err != nil || created || saved.TriggerCount != 1 || saved.TriggerID != "m1" || uiActions() != 1 {
 		t.Fatalf("m1 redelivery: saved=%+v created=%v actions=%d err=%v", saved, created, uiActions(), err)
 	}
-	// New matching message m2 updates TriggerID, increments TriggerCount, and fires actions again.
+	// 新匹配消息 m2 更新 TriggerID、递增 TriggerCount，并再次执行联动动作。
 	clk.now = clk.now.Add(time.Second)
 	saved, created, err = e.raiseRuleAlarm(ctx, rule, msg("m2"))
 	if err != nil || created || saved.TriggerCount != 2 || saved.TriggerID != "m2" || uiActions() != 2 {
 		t.Fatalf("m2: saved=%+v created=%v actions=%d err=%v", saved, created, uiActions(), err)
 	}
-	// Exact redelivery of m2 is ALSO deduplicated (proving TriggerID was updated to m2).
+	// 完全重复的 m2 同样被去重（证明 TriggerID 已更新为 m2）。
 	saved, created, err = e.raiseRuleAlarm(ctx, rule, msg("m2"))
 	if err != nil || created || saved.TriggerCount != 2 || saved.TriggerID != "m2" || uiActions() != 2 {
 		t.Fatalf("m2 redelivery: saved=%+v created=%v actions=%d err=%v", saved, created, uiActions(), err)
@@ -718,7 +716,7 @@ func (r *failOneOfflineAlarmRepo) UpsertAlarm(ctx context.Context, a model.Alarm
 	return r.Repository.UpsertAlarm(ctx, a)
 }
 
-// A storage outage can outlast the alarm write. Its retry must already be durable.
+// 存储故障可能持续到告警写入失败之后，因此重试截止时间必须提前持久化。
 func (r *failOneOfflineAlarmRepo) UpsertDeviceStateIf(ctx context.Context, state model.DeviceState) (bool, error) {
 	if r.alarmFailed && state.DeviceID == r.failDevice {
 		return false, errors.New("storage still unavailable")
@@ -780,7 +778,7 @@ func TestScanOfflineContinuesAfterSingleAlarmFailureAndSupportsCustomProtocol(t 
 		t.Fatalf("recovered storage must clear retry: %+v, %v", st, err)
 	}
 
-	// Custom Go SDK protocol parser can report STATE_CHANGE connectionStatus and COMMAND_REPLY.
+	// 自定义 Go SDK 协议解析器可上报 STATE_CHANGE connectionStatus 与 COMMAND_REPLY。
 	if _, _, err := base.CreateDeviceCommand(ctx, model.DeviceCommand{ID: "cmd-1", TenantID: "t", DeviceID: "dev-ok", ProductID: "p-off", Status: "SENT"}); err != nil {
 		t.Fatal(err)
 	}

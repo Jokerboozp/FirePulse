@@ -16,27 +16,24 @@ import (
 	"iot-platform/internal/ports"
 )
 
-// MaxReplayRatePerSecond bounds requested pacing, not guaranteed throughput.
+// MaxReplayRatePerSecond 限制允许请求的回放速率上限，并非保证吞吐量。
 const MaxReplayRatePerSecond = 10000
 
-// Active replays are bounded across all API replicas through the shared
-// repository: one per tenant and a few in all, so replays cannot flood the raw
-// queue past what live devices need.
+// 活跃回放任务通过共享仓储在所有 API 副本间统一限额：
+// 每租户同时 1 个、全平台同时少量运行，防止回放流量挤占实时设备的原始报文队列。
 const (
 	maxReplaysPerTenant = 1
 	maxReplaysTotal     = 4
 )
 
-// ErrReplayBusy rejects a replay while the tenant or platform already runs
-// the maximum number of replays.
+// ErrReplayBusy 在租户或平台活跃回放数已达上限时拒绝新的回放请求。
 var ErrReplayBusy = model.ErrReplayBusy
 
-// ErrReplayNotRunning rejects cancelling a replay that is not active.
+// ErrReplayNotRunning 拒绝取消一个未处于运行状态的回放任务。
 var ErrReplayNotRunning = model.ErrReplayNotRunning
 
-// replayRegistry keeps local cancel handles for replays running in this
-// process so cancellation landing on the owner stops immediately. Concurrency
-// quotas and cross-replica cancellation live in the shared repository.
+// replayRegistry 保存本进程正在运行回放的本地取消句柄，使落到持有者实例的取消请求立即生效；
+// 并发配额与跨副本取消意图则维护在共享仓储中。
 type replayRegistry struct {
 	mu      sync.Mutex
 	running map[string]runningReplay
@@ -73,9 +70,8 @@ func (r *replayRegistry) cancel(tenant, id string) bool {
 	return true
 }
 
-// CancelReplay records cancellation intent in the shared repository and signals
-// the local goroutine immediately when this instance owns the replay. The task
-// is saved as CANCELLED with the counts reached so far.
+// CancelReplay 在共享仓储中记录取消意图，并在本实例持有该回放时立即通知本地协程停止；
+// 任务会保留截至取消时已完成的计数并保存为 CANCELLED。
 func (e *Engine) CancelReplay(ctx context.Context, tenant, id string) error {
 	now := e.Clock.Now().UnixMilli()
 	staleBefore := now - replayStale.Milliseconds()
@@ -101,7 +97,7 @@ func (e *Engine) StartReplay(ctx context.Context, req model.ReplayRequest) (mode
 	if req.RatePerSecond > MaxReplayRatePerSecond {
 		return req, fmt.Errorf("ratePerSecond must not exceed %d", MaxReplayRatePerSecond)
 	}
-	// Resolve the entire selection under the caller's scope before queuing any work.
+	// 在任务入队前先按调用方设备范围权限解析全部待回放报文。
 	var selected []model.RawArchiveIndex
 	if req.MessageIDs != nil {
 		if len(req.MessageIDs) == 0 || len(req.MessageIDs) > 500 || req.Start != 0 || req.End != 0 || req.DeviceID != "" || req.ProductID != "" {
@@ -134,7 +130,7 @@ func (e *Engine) StartReplay(ctx context.Context, req model.ReplayRequest) (mode
 	req.CreatedAt = e.Clock.Now().UnixMilli()
 	req.HeartbeatAt = req.CreatedAt
 	staleBefore := req.CreatedAt - replayStale.Milliseconds()
-	// The replay belongs to the engine, not the request, and stops with it.
+	// 回放任务生命周期归属于引擎而非单次 HTTP 请求，并随引擎停止而终止。
 	base := e.runCtx
 	if base == nil {
 		base = context.Background()
@@ -159,18 +155,17 @@ func (e *Engine) StartReplay(ctx context.Context, req model.ReplayRequest) (mode
 	return req, nil
 }
 
-// replayHeartbeat is how often a running replay proves it is alive;
-// replayCancelPoll is how often a running replay checks for remote cancellation;
-// replayStale is when a silent RUNNING/PENDING task is expired.
+// replayHeartbeat 控制运行中回放上报心跳的周期；
+// replayCancelPoll 控制运行中回放轮询远程取消意图的周期；
+// replayStale 定义静默的 RUNNING/PENDING 任务被判定过期的超时阈值。
 const (
 	replayHeartbeat  = 5 * time.Second
 	replayCancelPoll = 250 * time.Millisecond
 	replayStale      = 60 * time.Second
 )
 
-// RefreshReplay reports a RUNNING or PENDING replay whose owner stopped
-// heartbeating (process exit, node loss) as INTERRUPTED (or CANCELLED when
-// cancellation was requested) and persists it.
+// RefreshReplay 将持有者已停止心跳（进程退出、节点失联）的 RUNNING 或 PENDING 回放
+// 标记为 INTERRUPTED（若已请求取消则标记为 CANCELLED）并持久化。
 func (e *Engine) RefreshReplay(ctx context.Context, req model.ReplayRequest) model.ReplayRequest {
 	if req.Status != "RUNNING" && req.Status != "PENDING" {
 		return req
@@ -195,7 +190,7 @@ func (e *Engine) RefreshReplay(ctx context.Context, req model.ReplayRequest) mod
 }
 
 func (e *Engine) runReplay(ctx context.Context, req model.ReplayRequest, selected []model.RawArchiveIndex) {
-	// Status writes outlive cancellation so a stopped replay is still saved.
+	// 状态写回脱离取消上下文，确保被取消的回放仍能落库保存最终状态。
 	store := context.WithoutCancel(ctx)
 	req.Status = "RUNNING"
 	req.Owner = e.Identity()
@@ -328,8 +323,7 @@ func (e *Engine) runReplay(ctx context.Context, req model.ReplayRequest, selecte
 			}
 			switch req.Mode {
 			case "REINGEST":
-				// Reingested messages join the live raw queue; while ingest is
-				// paused for backpressure the replay waits instead of adding load.
+				// 重新接入的报文会进入实时原始队列；背压暂停期间回放等待恢复，避免继续增加负载。
 				if err = e.waitIngestResumed(ctx, func() bool { return syncReplay(false) }); err != nil {
 					cancelled = true
 					break
@@ -428,7 +422,7 @@ func (e *Engine) runReplay(ctx context.Context, req model.ReplayRequest, selecte
 	_, _ = e.Repo.UpdateReplayProgress(store, req)
 }
 
-// waitIngestResumed blocks while raw ingest is paused for backpressure.
+// waitIngestResumed 在原始报文接入因背压暂停期间阻塞等待。
 func (e *Engine) waitIngestResumed(ctx context.Context, checkCancel func() bool) error {
 	for e.ingestPaused.Load() {
 		if checkCancel != nil && checkCancel() {
@@ -478,9 +472,8 @@ func (e *Engine) parseReplay(ctx context.Context, raw model.RawMessage, version 
 	return e.Parsers.Parse(raw)
 }
 
-// Both preview and reingest select the same immutable release. Only the
-// in-memory copy changes; archived bytes and the frame's protocolState remain
-// untouched. Without an override, keep the archived point-table snapshot.
+// 预览与重接入选择相同的不可变协议版本，仅修改内存副本，
+// 归档原始字节与报文帧的 protocolState 均保持原样；未指定覆盖版本时保留归档时的点表快照。
 func (e *Engine) prepareReplayRaw(ctx context.Context, raw model.RawMessage, version string) (model.RawMessage, *model.ProtocolRelease, *model.Product, error) {
 	if raw.ProtocolID == "" || raw.ProtocolVersion == "" {
 		binding, err := e.Repo.GetProductProtocolBinding(ctx, raw.TenantID, raw.ProductID)

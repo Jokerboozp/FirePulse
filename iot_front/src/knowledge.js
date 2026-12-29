@@ -24,7 +24,7 @@ export function categoryLabel(value) {
 export function isIndexing(document) {
   return ['PENDING', 'UPLOADED', 'INDEXING', 'DELETING'].includes(document?.status)
 }
-// Old indexes can point repeated passages back to the beginning of the document.
+// 旧索引可能将重复片段错误指向文档开头。
 export function needsChunkRefresh(document) {
   const meta = document?.metadata
   return (

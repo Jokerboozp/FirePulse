@@ -12,7 +12,7 @@ func (r *Repository) GetProductsByIDs(ctx context.Context, tenant string, ids []
 	if len(ids) == 0 {
 		return out, nil
 	}
-	items, err := queryJSON[model.Product](ctx, r.pool, len(ids), `SELECT body FROM iot_product WHERE tenant_id=$1 AND id=ANY($2::text[])`, tenant, ids)
+	items, err := queryJSON[model.Product](ctx, r.db, len(ids), `SELECT body FROM iot_product WHERE tenant_id=$1 AND id=ANY($2::text[])`, tenant, pgTextArray(ids))
 	if err != nil {
 		return nil, err
 	}
@@ -27,7 +27,7 @@ func (r *Repository) GetDeviceStatesByIDs(ctx context.Context, tenant string, id
 	if len(ids) == 0 {
 		return out, nil
 	}
-	items, err := queryJSON[model.DeviceState](ctx, r.pool, len(ids), `SELECT body FROM device_state WHERE tenant_id=$1 AND device_id=ANY($2::text[])`, tenant, ids)
+	items, err := queryJSON[model.DeviceState](ctx, r.db, len(ids), `SELECT body FROM device_state WHERE tenant_id=$1 AND device_id=ANY($2::text[])`, tenant, pgTextArray(ids))
 	if err != nil {
 		return nil, err
 	}
@@ -41,14 +41,14 @@ func (r *Repository) GetProductProtocolBindingsByIDs(ctx context.Context, tenant
 	if len(ids) == 0 {
 		return map[string]model.ProductProtocolBinding{}, nil
 	}
-	return queryJSONMap[model.ProductProtocolBinding](ctx, r.pool, len(ids), `SELECT product_id,body FROM product_protocol_binding WHERE tenant_id=$1 AND product_id=ANY($2::text[])`, tenant, ids)
+	return queryJSONMap[model.ProductProtocolBinding](ctx, r.db, len(ids), `SELECT product_id,body FROM product_protocol_binding WHERE tenant_id=$1 AND product_id=ANY($2::text[])`, tenant, pgTextArray(ids))
 }
 
 func (r *Repository) GetStandardMessagesByRawIDs(ctx context.Context, tenant string, ids []string) (map[string]model.StandardMessage, error) {
 	if len(ids) == 0 {
 		return map[string]model.StandardMessage{}, nil
 	}
-	return queryJSONMap[model.StandardMessage](ctx, r.pool, len(ids), `SELECT DISTINCT ON (raw_message_id) raw_message_id,body FROM standard_message WHERE tenant_id=$1 AND raw_message_id=ANY($2::text[]) ORDER BY raw_message_id,ts DESC,message_id DESC`, tenant, ids)
+	return queryJSONMap[model.StandardMessage](ctx, r.db, len(ids), `SELECT DISTINCT ON (raw_message_id) raw_message_id,body FROM standard_message WHERE tenant_id=$1 AND raw_message_id=ANY($2::text[]) ORDER BY raw_message_id,ts DESC,message_id DESC`, tenant, pgTextArray(ids))
 }
 
 func (r *Repository) ListRecentDeviceMessages(ctx context.Context, tenant string, deviceIDs []string, perDeviceLimit int) (map[string][]model.StandardMessage, error) {
@@ -56,7 +56,7 @@ func (r *Repository) ListRecentDeviceMessages(ctx context.Context, tenant string
 	if len(deviceIDs) == 0 || perDeviceLimit <= 0 {
 		return out, nil
 	}
-	err := scanJSONKeyed(ctx, r.pool, `
+	err := scanJSONKeyed(ctx, r.db, `
 SELECT d.id, m.body
 FROM (SELECT DISTINCT id FROM unnest($2::text[]) AS u(id)) d
 CROSS JOIN LATERAL (
@@ -66,7 +66,7 @@ CROSS JOIN LATERAL (
 	ORDER BY ts DESC, message_id DESC
 	LIMIT $3
 ) m
-ORDER BY d.id, m.ts DESC, m.message_id DESC`, []any{tenant, deviceIDs, perDeviceLimit}, func(id string, v model.StandardMessage) {
+ORDER BY d.id, m.ts DESC, m.message_id DESC`, []any{tenant, pgTextArray(deviceIDs), perDeviceLimit}, func(id string, v model.StandardMessage) {
 		out[id] = append(out[id], v)
 	})
 	if err != nil {
@@ -75,14 +75,13 @@ ORDER BY d.id, m.ts DESC, m.message_id DESC`, []any{tenant, deviceIDs, perDevice
 	return out, nil
 }
 
-// Use the device/time index for the first observation of each day and the
-// most recent readings. A high reporting rate cannot crowd out older days.
+// 利用设备/时间索引提取每日首条观测与最新读数，防止高频上报挤占较早日期的样本。
 func (r *Repository) InspectionSamples(ctx context.Context, tenant string, ids []string, now int64, telemetry, communication bool) (map[string]model.InspectionSamples, error) {
 	out := make(map[string]model.InspectionSamples, len(ids))
 	if len(ids) == 0 || !telemetry && !communication {
 		return out, nil
 	}
-	rows, err := r.pool.Query(ctx, `
+	rows, err := r.db.WithContext(ctx).Raw(`
  WITH devices AS (SELECT DISTINCT unnest($2::text[]) AS id)
  SELECT d.id,m.ts,m.properties,0 AS switches FROM devices d
  CROSS JOIN LATERAL (
@@ -96,9 +95,9 @@ func (r *Repository) InspectionSamples(ctx context.Context, tenant string, ids [
  UNION ALL
  SELECT device_id,0::bigint,NULL::jsonb,count(*)::int FROM (
    SELECT device_id,business_status,lag(business_status) OVER(PARTITION BY device_id ORDER BY id) AS prior
-   FROM device_state_event WHERE $5 AND tenant_id=$1 AND device_id=ANY($2) AND business_status IN ('ONLINE','OFFLINE')
+   FROM device_state_event WHERE $5 AND tenant_id=$1 AND device_id=ANY($2::text[]) AND business_status IN ('ONLINE','OFFLINE')
    AND created_at BETWEEN to_timestamp(($3::bigint-86400000)/1000.0) AND to_timestamp($3::bigint/1000.0)
- ) s WHERE prior<>business_status GROUP BY device_id ORDER BY 1,2`, tenant, ids, now, telemetry, communication)
+ ) s WHERE prior<>business_status GROUP BY device_id ORDER BY 1,2`, tenant, pgTextArray(ids), now, telemetry, communication).Rows()
 	if err != nil {
 		return nil, err
 	}
