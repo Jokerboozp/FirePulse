@@ -52,6 +52,7 @@ services:
     profiles: [video]
     image: ${IOT_ZLM_IMAGE:-zlmediakit/zlmediakit:master}
     environment:
+      TZ: Asia/Shanghai
       IOT_ZLM_SECRET: "${IOT_ZLM_SECRET:-change-me-zlm-secret}"
     entrypoint:
       - /bin/sh

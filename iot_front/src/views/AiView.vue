@@ -85,9 +85,12 @@ const workflowOptions = computed(() => workflowItems.value.map(item => ({ value:
 const selectedWorkflow = computed(() => workflowItems.value.find(item => agentKey(item) === selectedWorkflowId.value))
 const activeRun = computed(() => runs.value.find(run => run.status === 'running') || null)
 const selectedRun = computed(() => runs.value.find(run => run.id === selectedRunKey.value) || null)
-const activeHealthy = computed(() => Boolean(workflows.value.healthy))
+const activeHealthy = computed(() => workflows.value.healthy && !runtimeError.value && runtime.value.healthy)
 const activeTone = computed(() => (!workflowItems.value.length ? 'info' : activeHealthy.value ? 'success' : 'danger'))
-const healthMessage = computed(() => workflows.value.healthMessage || 'AI 服务状态未知')
+const healthMessage = computed(() => {
+  if (workflowError.value || !workflows.value.healthy) return workflowError.value || workflows.value.healthMessage
+  return runtimeError.value || runtime.value.healthMessage || '模型服务状态未知'
+})
 const isAdmin = computed(() => can('GET /api/v1/ai/workflows/admin'))
 const selectedCapabilities = computed(() =>
   Array.isArray(selectedWorkflow.value?.capabilities) ? selectedWorkflow.value.capabilities : []

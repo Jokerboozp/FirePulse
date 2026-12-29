@@ -819,6 +819,33 @@ func (f *captureWorkflowRuntime) StreamChat(_ context.Context, in ports.AIWorkfl
 
 func (*captureWorkflowRuntime) Health(context.Context) error { return nil }
 
+func TestUnconfiguredDeepSeekKeepsKnowledgeButDoesNotStartInference(t *testing.T) {
+	provider, err := aiadapter.NewRuntimeProvider(aiadapter.NewProviderRegistry(), ports.AIPluginConfig{Provider: "deepseek"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	engine := core.New(devicescope.Wrap(memory.NewRepository()), nil, local.NewBus(), local.NewRealtime(), parser.NewRegistry(parser.JSONParser{}), log)
+	engine.AI = provider
+	engine.AIWorkflows = &captureWorkflowRuntime{}
+	api := New(config.Config{DevMode: true}, engine, metrics.New(), log)
+	api.SetAIProviderRuntime(provider)
+	server := newTestHTTPServer(api)
+	defer server.Close()
+	token, err := api.auth.IssueWithVersion("admin", "tenant-a", "admin", api.adminSessionVersion(), time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	caps := requestJSON(t, server.Client(), "GET", server.URL+"/api/v1/capabilities", token, nil, 200)
+	workflows := requestJSON(t, server.Client(), "GET", server.URL+"/api/v1/ai/workflows?purpose=knowledge", token, nil, 200)
+	if caps["aiConfigured"] != false || workflows["healthy"] != false || workflows["configured"] != true || workflows["total"] == float64(0) {
+		t.Fatal("model readiness must not hide the knowledge workflow")
+	}
+	for _, path := range []string{"chat", "chat/stream", "alarm-analysis/test/run"} {
+		requestJSON(t, server.Client(), "POST", server.URL+"/api/v1/ai/"+path, token, map[string]any{"question": "设备状态"}, 503)
+	}
+}
+
 func TestWorkflowAPIAndTenantScopedConversation(t *testing.T) {
 	repo := memory.NewRepository()
 	archive, err := local.NewArchive(t.TempDir())

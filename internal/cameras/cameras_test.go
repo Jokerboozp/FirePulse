@@ -367,6 +367,37 @@ func TestCameraModulePluginReadOnlyToolsRespectScope(t *testing.T) {
 	}
 }
 
+func TestLocalRecordingRangeAcrossMidnight(t *testing.T) {
+	zlm := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Query().Get("period") {
+		case "":
+			fmt.Fprint(w, `{"code":0,"data":{"paths":["2026-12-28/","2026-12-29/"]}}`)
+		case "2026-12-28":
+			fmt.Fprint(w, `{"code":0,"data":{"paths":["2026-12-28-22-00-00-0.mp4","2026-12-28-23-59-59-0.mp4"]}}`)
+		case "2026-12-29":
+			fmt.Fprint(w, `{"code":0,"data":{"paths":["2026-12-29-00-00-01-0.mp4","2026-12-29-01-00-00-0.mp4","bad.mp4"]}}`)
+		default:
+			http.Error(w, "unexpected date", 500)
+		}
+	}))
+	defer zlm.Close()
+	svc, err := NewService(config.CameraConfig{ZLMURL: zlm.URL, AllowedCIDRs: []*net.IPNet{mustCIDR(t, "192.168.0.0/16")}}, "test-jwt-secret-32-chars-minimum-value", NewMemoryStore(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer svc.Close()
+	ctx := context.Background()
+	cam, err := svc.SaveCamera(ctx, "t1", SaveCameraInput{Name: "跨日", AccessType: AccessTypeRTSP, StreamURL: "rtsp://192.168.1.55/live"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	start := time.Date(2026, 12, 28, 15, 59, 59, 0, time.UTC)
+	items, err := svc.QueryRecordings(ctx, "t1", cam.ID, start, start.Add(2*time.Second))
+	if err != nil || len(items) != 2 || items[0].StartTime != "2026-12-28T23:59:59" || items[1].StartTime != "2026-12-29T00:00:01" {
+		t.Fatalf("unexpected recordings: %+v, %v", items, err)
+	}
+}
+
 func TestStartAlarmClipRecordCoalescesConcurrentRequestsAndAvoidsDirectoryDelete(t *testing.T) {
 	var startCalls, stopCalls, deleteDirCalls atomic.Int32
 	var recording atomic.Bool

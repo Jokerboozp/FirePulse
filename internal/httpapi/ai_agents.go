@@ -38,7 +38,12 @@ func (s *Server) aiWorkflows(w http.ResponseWriter, r *http.Request) {
 		items = chatWorkflowPlugins(items)
 	}
 	items, total := pageItems(items, pagination)
-	writeList(w, 200, items, total, pagination, map[string]any{"configured": true, "mode": "eino", "healthy": true, "healthMessage": "内嵌 AI 工作流运行正常"})
+	reason := s.modelUnavailableReason()
+	message := "工作流已就绪，模型已配置"
+	if reason != "" {
+		message = reason
+	}
+	writeList(w, 200, items, total, pagination, map[string]any{"configured": true, "mode": "eino", "healthy": reason == "", "healthMessage": message})
 }
 
 func alarmAnalysisWorkflowPlugin() ports.AIWorkflowPlugin {

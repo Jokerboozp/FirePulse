@@ -7,6 +7,7 @@ FirePulse 精简架构不依赖外部监控栈或独立备份微服务，日常�
 - **就绪检查**：`GET /health/ready`（检查 PostgreSQL、可选 MQTT、Embedding 与协议运行器连通性，仅限内网或 API 端口访问）
 - **能力清单**：`GET /api/v1/capabilities`（核对当前 `IOT_ENABLED_PLUGINS` 实际启用的模块与 AI 插件）
 - **容器健康探针**：`platform-api` 使用 `/app/iot-platform healthcheck`，`protocol-runner` 使用 `/app/iot-platform runner-healthcheck`。
+- **启动与重启**：API 首次连接 PostgreSQL 时，遇到网络暂不可达或数据库仍在启动会等待重试，最长 30 秒。认证及迁移错误直接报告。Web 通过 Docker DNS 跟踪 API 容器地址，解析结果缓存 5 秒。启用 `protocol-runner` 时它复用 API 镜像，需先构建或导入该镜像。
 
 ## 2. 数据备份与恢复
 在仓库根目录执行。先确认 Compose 项目、数据库和数据卷，暂停所有写入，保持 PostgreSQL 运行。默认使用 `compose.yaml` 和 `.env.online`。本地部署先设置 `export IOT_COMPOSE_FILE=compose.local.yaml`，脚本会使用 `.env.local`。其他环境显式设置 `IOT_COMPOSE_FILE` 和 `IOT_ENV_FILE`。自定义数据库名和用户需另行导出 `POSTGRES_DB` 和 `POSTGRES_USER`。
@@ -29,6 +30,8 @@ POSTGRES_DB=restored bash scripts/pg-restore.sh ./backups/site.dump --files-to .
 ## 3. 常见故障排查
 - **协议包上传失败**：检查 `manifest.json` 架构与运行平台（`linux-amd64` / `linux-arm64`）是否一致、SHA256 是否匹配、内置样例是否通过。
 - **AI 告警归因或巡检无建议**：检查 `IOT_AI_API_KEY` / 模型管理配置是否有效，或 `IOT_ENABLED_PLUGINS` 是否禁用了 `ai-diagnosis` / `ai-inspection`。
+- **模型状态**：`/api/v1/ai/workflows` 的 `configured` 表示工作流引擎已装配。DeepSeek 缺少密钥时，工作流的 `healthy` 和能力清单的 `aiConfigured` 均为 `false`，聊天和新研判请求返回 503，知识库与确定性巡检仍可使用。保存密钥后通过模型管理的连接测试验证实际推理。
+- **录像留证**：ZLM 按北京时间保存 MP4。外置网关应保持相同时区，设置 `protocol.mp4_as_player=1` 和 `protocol.auto_close=0` 并接通无人观看回调。历史 MP4 按文件起录时间筛选，包含开始和结束时刻。国标设备的录像查询仍由设备响应。
 - **知识库检索无命中**：确认 `knowledge` 插件已启用，且外部 Embedding API 或 `--profile embedding` 容器健康。
 - **视频监控与国标接入异常**：确认已启用 `--profile video`（`zlmediakit`）且未禁用 `cameras` 插件；核对 `deploy/zlmediakit/config.ini` 与 `IOT_ZLM_SECRET` 一致，检查 `IOT_ZLM_RTC_HOST` / `IOT_ZLM_RTP_HOST` / `IOT_GB28181_SIP_HOST`、`IOT_CAMERA_ALLOWED_CIDRS` 白名单，以及宿主机 `5060`（SIP UDP/TCP）、`8000`（WebRTC）、`30000-30500`（国标 RTP）端口放行情况。
 - **国标画面停在首帧**。若 WebRTC 收包数持续增长但解码帧数不变，切换 WS-FLV 也未恢复，用 `ffprobe -show_packets` 在内网检查媒体网关输出的视频 PTS、DTS 是否递增。若时间戳始终为零，优先检查发送端的 PS 封装。用 FFmpeg 模拟国标 H.264 流时，使用 `-f vob` 输出 MPEG-2 PS，避免 `-f mpeg` 的 MPEG-1 PS 在解复用后丢失时间戳。

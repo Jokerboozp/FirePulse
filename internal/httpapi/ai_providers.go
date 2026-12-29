@@ -12,6 +12,26 @@ import (
 	"iot-platform/internal/ports"
 )
 
+func disabledModelMessage(info ports.AIPluginInfo) string {
+	if info.Enabled {
+		return ""
+	}
+	if info.ID == "deepseek" {
+		return "请在模型管理中配置 DeepSeek API Key"
+	}
+	return "AI 模型尚未启用"
+}
+
+// A workflow engine can serve manifests and knowledge even with no active
+// model. Read the current provider on every request so saving a key takes
+// effect immediately, without probing a remote endpoint on the hot path.
+func (s *Server) modelUnavailableReason() string {
+	if provider, ok := s.engine.AI.(ports.AIInspectable); ok {
+		return disabledModelMessage(provider.ProviderInfo())
+	}
+	return ""
+}
+
 func (s *Server) aiProviders(w http.ResponseWriter, r *http.Request) {
 	pagination := parseListPagination(r)
 	items := []ports.AIPluginInfo{}
@@ -28,10 +48,7 @@ func (s *Server) aiProviders(w http.ResponseWriter, r *http.Request) {
 		active = provider.ProviderInfo()
 	}
 	healthy := false
-	healthMessage := "AI 尚未启用"
-	if active.ID == "deepseek" && !active.Enabled {
-		healthMessage = "待配置 DeepSeek API Key"
-	}
+	healthMessage := disabledModelMessage(active)
 	if active.Enabled && s.engine.AI != nil {
 		ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
 		defer cancel()

@@ -36,6 +36,9 @@ func (s *Server) startAIAnalysisJob(ctx context.Context, tenantID, alarmID, acto
 	if existing, found, err := s.loadAIAnalysisJob(ctx, tenantID, alarmID, knowledgeScope); err != nil || found && existing.Status == "running" {
 		return existing, err
 	}
+	if reason := s.modelUnavailableReason(); reason != "" {
+		return model.AlarmAnalysisJob{}, errors.New(reason)
+	}
 	now := time.Now().UnixMilli()
 	job := model.AlarmAnalysisJob{DeviceAudience: devicescope.Audience(ctx),
 		ID:                   "ai_job_" + randomHex(10),

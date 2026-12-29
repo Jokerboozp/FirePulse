@@ -84,6 +84,16 @@ func loadMigrations() ([]migration, error) {
 		}
 		sum := sha256.Sum256(data)
 		text := string(data)
+		// Keep the published 0036 checksum. Its constraint scan must target
+		// the same relation as ALTER TABLE, even when another schema has one.
+		// A later migration cannot repair an upgrade that fails inside 0036.
+		if name == "0036_knowledge_nullable_embedding.sql" {
+			const selector = "t.relname = 'ai_knowledge_chunk'"
+			if strings.Count(text, selector) != 1 {
+				return nil, fmt.Errorf("unexpected constraint selector in %s", name)
+			}
+			text = strings.Replace(text, selector, "t.oid = 'ai_knowledge_chunk'::regclass", 1)
+		}
 		out = append(out, migration{version: version, name: rest, checksum: hex.EncodeToString(sum[:]), sql: text, noTx: strings.HasPrefix(strings.TrimSpace(text), noTransactionDirective)})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].version < out[j].version })

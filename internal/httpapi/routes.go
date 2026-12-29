@@ -292,7 +292,7 @@ func (s *Server) capabilities(w http.ResponseWriter, r *http.Request) {
 		"diagnosisProviders": caps.DiagnosisProviders,
 		"inspectionCheckers": caps.InspectionCheckers,
 		"protocolMode":       "go-sdk-v2",
-		"aiConfigured":       s.ai != nil && s.engine.AIWorkflows != nil,
+		"aiConfigured":       s.ai != nil && s.engine.AIWorkflows != nil && s.modelUnavailableReason() == "",
 		"camerasConfigured":  camerasConfigured,
 		"gb28181": map[string]any{
 			"enabled":   gbEnabled,

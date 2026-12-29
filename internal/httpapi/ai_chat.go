@@ -71,6 +71,10 @@ func (s *Server) aiChat(w http.ResponseWriter, r *http.Request) {
 	if decode(w, r, &in) != nil {
 		return
 	}
+	if reason := s.modelUnavailableReason(); reason != "" {
+		problemCode(w, http.StatusServiceUnavailable, "AI_UNAVAILABLE", reason)
+		return
+	}
 	if s.engine.AIWorkflows != nil {
 		result, err := s.runAIWorkflow(r.Context(), claims(r), in.Question, in.workflowID(), in.ConversationID, in.Model, in.MaxTokens, nil)
 		if err != nil {
@@ -86,6 +90,10 @@ func (s *Server) aiChat(w http.ResponseWriter, r *http.Request) {
 func (s *Server) aiChatStream(w http.ResponseWriter, r *http.Request) {
 	var in aiChatRequest
 	if decode(w, r, &in) != nil {
+		return
+	}
+	if reason := s.modelUnavailableReason(); reason != "" {
+		problemCode(w, http.StatusServiceUnavailable, "AI_UNAVAILABLE", reason)
 		return
 	}
 	if s.engine.AIWorkflows == nil {

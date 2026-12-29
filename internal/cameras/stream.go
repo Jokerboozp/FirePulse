@@ -9,6 +9,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"iot-platform/internal/model"
 )
 
 // --- On-Demand Playback, Connection Test, Snapshots & ZLM Hooks ---
@@ -327,20 +329,40 @@ func (s *Service) QueryRecordings(ctx context.Context, tenantID, cameraID string
 		return []RecordingItem{}, nil
 	}
 	app, stream := streamKey(cam, "main")
-	paths, err := s.zlm.GetMP4RecordFiles(ctx, app, stream, start.Format("2006-01-02"))
+	// ZLM groups MP4s by the recorder's local calendar date. List existing
+	// directories first so a sparse or very long range cannot fan out by day.
+	days, err := s.zlm.GetMP4RecordFiles(ctx, app, stream, "")
 	if err != nil {
-		return []RecordingItem{}, nil
+		return nil, err
 	}
-	out := make([]RecordingItem, 0, len(paths))
-	for i, p := range paths {
-		out = append(out, RecordingItem{
-			ID:        fmt.Sprintf("mp4-%d", i+1),
-			Name:      p,
-			Source:    "zlm_mp4",
-			StartTime: start.Format("2006-01-02"),
-			FilePath:  p,
-		})
+	first, last := start.In(model.ReportZone).Format(time.DateOnly), end.In(model.ReportZone).Format(time.DateOnly)
+	out := []RecordingItem{}
+	for _, dir := range days {
+		day := strings.TrimSuffix(dir, "/")
+		if len(day) != len(time.DateOnly) || day < first || day > last {
+			continue
+		}
+		paths, err := s.zlm.GetMP4RecordFiles(ctx, app, stream, day)
+		if err != nil {
+			return nil, err
+		}
+		for _, name := range paths {
+			// ZLM names finalized clips YYYY-MM-DD-HH-MM-SS-<sequence>.mp4.
+			const layout = "2006-01-02-15-04-05"
+			if len(name) < len(layout) || !strings.HasPrefix(name, day+"-") || !strings.HasSuffix(name, ".mp4") {
+				continue
+			}
+			at, err := time.ParseInLocation(layout, name[:len(layout)], model.ReportZone)
+			if err != nil || at.Before(start) || at.After(end) {
+				continue
+			}
+			out = append(out, RecordingItem{
+				ID: "mp4-" + name, Name: name, Source: "zlm_mp4",
+				StartTime: at.Format("2006-01-02T15:04:05"), FilePath: name,
+			})
+		}
 	}
+	slices.SortFunc(out, func(a, b RecordingItem) int { return strings.Compare(a.Name, b.Name) })
 	return out, nil
 }
 
@@ -440,7 +462,7 @@ func (s *Service) StartAlarmClipRecord(ctx context.Context, tenantID, cameraID s
 		return cbs
 	}
 
-	period := time.Now().Format("2006-01-02")
+	period := time.Now().In(model.ReportZone).Format(time.DateOnly)
 	beforeSet := map[string]bool{}
 	if existing, err := s.zlm.GetMP4RecordFiles(ctx, app, stream, period); err == nil {
 		for _, p := range existing {
@@ -485,7 +507,7 @@ func (s *Service) StartAlarmClipRecord(ctx context.Context, tenantID, cameraID s
 		}
 		// Poll briefly for ZLM to finalize and rename the temporary MP4 file.
 		var pickedPeriod, pickedFile string
-		periods := []string{time.Now().Format("2006-01-02")}
+		periods := []string{time.Now().In(model.ReportZone).Format(time.DateOnly)}
 		if periods[0] != period {
 			periods = append(periods, period)
 		}

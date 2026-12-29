@@ -21,7 +21,9 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -66,7 +68,16 @@ type Server struct {
 	used    map[string]time.Time
 }
 
-func (s *Server) workerPath(sha string) string { return filepath.Join(s.Dir, "workers", sha) }
+func workerFilename(sha string) string {
+	if runtime.GOOS == "windows" {
+		return sha + ".exe"
+	}
+	return sha
+}
+
+func (s *Server) workerPath(sha string) string {
+	return filepath.Join(s.Dir, "workers", workerFilename(sha))
+}
 
 func (s *Server) touch(sha string) {
 	s.cacheMu.Lock()
@@ -101,8 +112,8 @@ func (s *Server) evict(keepSHA string) {
 	var workers []cachedWorker
 	var totalBytes int64
 	for _, entry := range entries {
-		name := entry.Name()
-		if entry.IsDir() || !hashPattern.MatchString(name) {
+		sha := strings.TrimSuffix(entry.Name(), ".exe")
+		if entry.IsDir() || !hashPattern.MatchString(sha) {
 			continue
 		}
 		info, statErr := entry.Info()
@@ -110,12 +121,12 @@ func (s *Server) evict(keepSHA string) {
 			continue
 		}
 		lastUsed := info.ModTime()
-		if ts, ok := s.used[name]; ok {
+		if ts, ok := s.used[sha]; ok {
 			lastUsed = ts
 		}
 		workers = append(workers, cachedWorker{
-			sha:      name,
-			path:     filepath.Join(dir, name),
+			sha:      sha,
+			path:     filepath.Join(dir, entry.Name()),
 			size:     info.Size(),
 			lastUsed: lastUsed,
 		})
@@ -216,7 +227,7 @@ func (s *Server) invoke(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.touch(in.SHA256)
-	artifact := map[string]any{"path": filepath.Join("workers", in.SHA256), "sha256": in.SHA256, "runtime": "go-protocol-v2"}
+	artifact := map[string]any{"path": filepath.Join("workers", workerFilename(in.SHA256)), "sha256": in.SHA256, "runtime": "go-protocol-v2"}
 	if in.WorkerMode != "" {
 		artifact["workerMode"] = in.WorkerMode
 	}

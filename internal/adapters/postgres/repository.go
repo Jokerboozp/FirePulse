@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"slices"
 	"strings"
 	"time"
@@ -214,7 +215,7 @@ func NewWithOptions(ctx context.Context, dsn string, o PoolOptions) (*Repository
 	if err != nil {
 		return nil, err
 	}
-	if err = pool.Ping(ctx); err != nil {
+	if err = waitForPostgres(ctx, pool); err != nil {
 		pool.Close()
 		return nil, err
 	}
@@ -225,4 +226,31 @@ func NewWithOptions(ctx context.Context, dsn string, o PoolOptions) (*Repository
 	}
 	r.marks = newRawMarks(r)
 	return r, nil
+}
+
+// Compose restarts can start the API before Postgres accepts connections.
+// Only retry startup connectivity, never credentials or migration failures.
+func waitForPostgres(ctx context.Context, pool *pgxpool.Pool) error {
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	for {
+		err := pool.Ping(ctx)
+		if err == nil {
+			return nil
+		}
+		var pgErr *pgconn.PgError
+		var netErr net.Error // includes DNS while the Compose service is starting
+		if errors.As(err, &pgErr) {
+			if pgErr.Code != "57P03" {
+				return err
+			}
+		} else if !errors.As(err, &netErr) {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return fmt.Errorf("waiting for postgres: %w: %v", ctx.Err(), err)
+		case <-time.After(time.Second):
+		}
+	}
 }

@@ -146,7 +146,9 @@ func (c *ZLMClient) AddStreamProxy(ctx context.Context, app, stream, targetURL s
 	params.Set("enable_rtmp", "1")
 	params.Set("enable_rtsp", "1")
 	params.Set("enable_fmp4", "1")
-	params.Set("auto_close", "1")
+	// Let the none-reader hook consult activeClips before closing the proxy.
+	params.Set("auto_close", "0")
+	params.Set("mp4_as_player", "1")
 	res, err := c.call(ctx, "/index/api/addStreamProxy", params)
 	if err != nil {
 		return "", err
@@ -304,7 +306,9 @@ func (c *ZLMClient) GetMP4RecordFiles(ctx context.Context, app, stream, period s
 		Paths []string `json:"paths"`
 	}
 	if len(res.Data) > 0 {
-		_ = json.Unmarshal(res.Data, &data)
+		if err := json.Unmarshal(res.Data, &data); err != nil {
+			return nil, fmt.Errorf("解析录像列表失败: %w", err)
+		}
 	}
 	return data.Paths, nil
 }

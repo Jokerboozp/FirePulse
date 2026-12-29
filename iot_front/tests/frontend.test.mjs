@@ -433,7 +433,8 @@ test('AI rule draft cards reconcile persisted snapshots with current rule state'
 test('reverse proxy preserves backend routes and unbuffered AI streaming', async () => {
   const nginx = await readFile(new URL('nginx.conf', root), 'utf8')
   for (const route of ['/api/', '/health/', '/mcp']) assert.ok(nginx.includes(route), `nginx is missing ${route}`)
-  assert.ok(nginx.includes('http://${IOT_API_UPSTREAM}'))
+  assert.ok(nginx.includes('server ${IOT_API_UPSTREAM} resolve;'))
+  assert.ok(nginx.includes('proxy_pass http://firepulse_api;'))
   const dockerfile = await readFile(new URL('Dockerfile', root), 'utf8')
   assert.match(dockerfile, /ENV IOT_API_UPSTREAM=platform-api:8081/)
   assert.match(

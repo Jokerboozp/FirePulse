@@ -28,7 +28,11 @@ func randomHex(size int) string {
 
 func (s *Server) audit(r *http.Request, action, targetType, targetID string, details map[string]any) {
 	c := claims(r)
-	s.engine.RecordAudit(r.Context(), model.AuditLog{TenantID: c.TenantID, Actor: c.Username, Action: action, TargetType: targetType, TargetID: targetID, Details: details, CreatedAt: time.Now().UnixMilli()})
+	// A proxy may close the request as soon as it receives the last byte
+	// of a download. Keep the request scope but finish the audit independently.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 3*time.Second)
+	defer cancel()
+	s.engine.RecordAudit(ctx, model.AuditLog{TenantID: c.TenantID, Actor: c.Username, Action: action, TargetType: targetType, TargetID: targetID, Details: details, CreatedAt: time.Now().UnixMilli()})
 }
 
 // Machine-readable error codes in problem responses. Callers decide by code
