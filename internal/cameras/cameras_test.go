@@ -16,8 +16,11 @@ import (
 
 	"golang.org/x/text/encoding/simplifiedchinese"
 
+	"iot-platform/internal/auth"
 	"iot-platform/internal/cameras/gb28181"
 	"iot-platform/internal/config"
+	"iot-platform/internal/devicescope"
+	"iot-platform/internal/plugin"
 )
 
 func mustCIDR(t *testing.T, s string) *net.IPNet {
@@ -317,5 +320,141 @@ func TestSaveCameraCoordinateValidation(t *testing.T) {
 	}
 	if saved.X == nil || saved.Y == nil || *saved.X != 0.5 || *saved.Y != 0.5 {
 		t.Fatalf("expected coordinates (0.5, 0.5), got (%v, %v)", saved.X, saved.Y)
+	}
+}
+
+func TestCameraModulePluginReadOnlyToolsRespectScope(t *testing.T) {
+	store := NewMemoryStore()
+	svc, err := NewService(config.CameraConfig{
+		AllowedCIDRs: []*net.IPNet{mustCIDR(t, "192.168.0.0/16")},
+	}, "test-jwt-secret-32-chars-minimum-value", store, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	c1, err := svc.SaveCamera(ctx, "t1", SaveCameraInput{Name: "1号楼球机", AccessType: AccessTypeRTSP, StreamURL: "rtsp://192.168.1.10:554/s1", SiteID: "u1", FloorID: "fl-1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = svc.SaveCamera(ctx, "t1", SaveCameraInput{Name: "2号楼球机", AccessType: AccessTypeRTSP, StreamURL: "rtsp://192.168.1.11:554/s1", SiteID: "u2", FloorID: "fl-2"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	reg, ok := svc.ModulePlugin().(plugin.ToolRegistrar)
+	if !ok {
+		t.Fatal("cameraModulePlugin must implement plugin.ToolRegistrar")
+	}
+	tools := reg.ReadOnlyTools()
+	if len(tools) != 2 || tools[0].Name != "query_cameras" {
+		t.Fatalf("unexpected camera read-only tools: %+v", tools)
+	}
+	scopedCtx := auth.ContextWithClaims(ctx, auth.Claims{TenantID: "t1", Username: "u"})
+	scopedCtx = devicescope.With(scopedCtx, devicescope.Scope{Tenant: "t1", Units: map[string]bool{"u1": true}})
+	res, err := tools[0].Invoke(scopedCtx, map[string]any{})
+	if err != nil {
+		t.Fatalf("query_cameras failed: %v", err)
+	}
+	items := res.(map[string]any)["items"].([]map[string]any)
+	if len(items) != 1 || items[0]["id"] != c1.ID {
+		t.Fatalf("expected only unit u1 camera %s, got %+v", c1.ID, items)
+	}
+	candCams, candBindings, err := store.MatchAlarmCandidates(ctx, "t1", "dev-1", "fl-1", "", "u1")
+	if err != nil {
+		t.Fatalf("MatchAlarmCandidates failed: %v", err)
+	}
+	if len(candCams) != 1 || candCams[0].ID != c1.ID || len(candBindings) != 0 {
+		t.Fatalf("expected only floor fl-1 candidate %s, got cams=%+v bindings=%+v", c1.ID, candCams, candBindings)
+	}
+}
+
+func TestStartAlarmClipRecordCoalescesConcurrentRequestsAndAvoidsDirectoryDelete(t *testing.T) {
+	var startCalls, stopCalls, deleteDirCalls atomic.Int32
+	var recording atomic.Bool
+	mp4Fixture := []byte{0x00, 0x00, 0x00, 0x18, 'f', 't', 'y', 'p', 'm', 'p', '4', '2', 0x00, 0x00, 0x00, 0x00, 'm', 'p', '4', '2', 'i', 's', 'o', 'm'}
+
+	zlm := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/index/api/setServerConfig":
+			_, _ = w.Write([]byte(`{"code":0}`))
+		case r.URL.Path == "/index/api/getMediaList":
+			_, _ = w.Write([]byte(`{"code":0,"data":[{"app":"live","stream":"cam"}]}`))
+		case r.URL.Path == "/index/api/startRecord":
+			startCalls.Add(1)
+			recording.Store(true)
+			_, _ = w.Write([]byte(`{"code":0}`))
+		case r.URL.Path == "/index/api/stopRecord":
+			stopCalls.Add(1)
+			_, _ = w.Write([]byte(`{"code":0}`))
+		case r.URL.Path == "/index/api/getMP4RecordFile":
+			if recording.Load() && stopCalls.Load() > 0 {
+				_, _ = w.Write([]byte(`{"code":0,"data":{"paths":["clip_01.mp4"]}}`))
+			} else {
+				_, _ = w.Write([]byte(`{"code":0,"data":{"paths":[]}}`))
+			}
+		case r.URL.Path == "/index/api/deleteRecordDirectory":
+			deleteDirCalls.Add(1)
+			_, _ = w.Write([]byte(`{"code":0}`))
+		case strings.HasPrefix(r.URL.Path, "/record/") && strings.HasSuffix(r.URL.Path, "/clip_01.mp4"):
+			w.Header().Set("Content-Type", "video/mp4")
+			_, _ = w.Write(mp4Fixture)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer zlm.Close()
+
+	store := NewMemoryStore()
+	svc, err := NewService(config.CameraConfig{
+		ZLMURL:       zlm.URL,
+		ZLMSecret:    "strong-test-secret-value-1234",
+		AllowedCIDRs: []*net.IPNet{mustCIDR(t, "192.168.0.0/16")},
+	}, "test-jwt-secret-32-chars-minimum-value", store, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer svc.Close()
+
+	cam, err := svc.SaveCamera(context.Background(), "t1", SaveCameraInput{
+		Name:       "录证球机",
+		AccessType: AccessTypeRTSP,
+		StreamURL:  "rtsp://192.168.1.55:554/stream1",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	gotCh := make(chan []byte, 2)
+	cb := func(_ Camera, data []byte, cbErr error) {
+		if cbErr != nil {
+			t.Errorf("clip callback error: %v", cbErr)
+			return
+		}
+		gotCh <- data
+	}
+	if err := svc.StartAlarmClipRecord(context.Background(), "t1", cam.ID, 1, 1<<20, cb); err != nil {
+		t.Fatalf("first StartAlarmClipRecord failed: %v", err)
+	}
+	if err := svc.StartAlarmClipRecord(context.Background(), "t1", cam.ID, 1, 1<<20, cb); err != nil {
+		t.Fatalf("second StartAlarmClipRecord failed: %v", err)
+	}
+	if svc.HandleZLMStreamNoneReader(context.Background(), appProxy, cam.ID+"_main") {
+		t.Fatal("expected HandleZLMStreamNoneReader to keep stream alive while recording")
+	}
+
+	for i := range 2 {
+		select {
+		case data := <-gotCh:
+			if string(data) != string(mp4Fixture) {
+				t.Fatalf("callback %d received unexpected payload len=%d", i, len(data))
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatalf("timed out waiting for clip callback %d", i)
+		}
+	}
+	if startCalls.Load() != 1 || stopCalls.Load() != 1 {
+		t.Fatalf("expected coalesced single start/stop record, got start=%d stop=%d", startCalls.Load(), stopCalls.Load())
+	}
+	if deleteDirCalls.Load() != 0 {
+		t.Fatalf("deleteRecordDirectory must not be called for single clip cleanup, got %d calls", deleteDirCalls.Load())
 	}
 }

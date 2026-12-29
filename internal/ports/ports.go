@@ -97,9 +97,6 @@ type Archive interface {
 type ObjectDeleter interface {
 	DeleteObject(context.Context, string, string) error
 }
-type KnowledgeDocumentDeleter interface {
-	DeleteKnowledgeDocument(context.Context, string, string, string) error
-}
 
 // RawMessageStore keeps the raw device payload available for parsing and
 // replay. It is separate from Archive, which stores uploaded files such as
@@ -330,14 +327,11 @@ type AIWorkflowRuntime interface {
 	Health(context.Context) error
 }
 
+// AIWorkflowManager exposes dynamic Agent manifest management to the platform
+// administration API. The public runtime contract (AIWorkflowRuntime) remains
+// read-only and only returns enabled plugin metadata.
 type AIWorkflowManager interface {
 	SaveWorkflow(context.Context, AIWorkflowManifest) (AIWorkflowPlugin, error)
-}
-
-// AIWorkflowAdminManager exposes the full manifest catalog and destructive
-// operations to the platform administration API. The public runtime contract
-// intentionally remains read-only and only returns enabled plugin metadata.
-type AIWorkflowAdminManager interface {
 	ListWorkflowManifests(context.Context) ([]AIWorkflowManifest, error)
 	DeleteWorkflow(context.Context, string) error
 }
@@ -473,11 +467,11 @@ type FilteredKnowledgeBase interface {
 	SearchKnowledge(context.Context, KnowledgeSearchRequest) ([]KnowledgeHit, error)
 }
 
-// InspectableKnowledgeBase exposes the stored text slices without exposing
-// the high-dimensional embedding vector itself. It is used by the knowledge
-// management UI to explain how a document was indexed.
-type InspectableKnowledgeBase interface {
+// KnowledgeDocumentManager exposes document-level chunk inspection and deletion
+// without exposing stored embedding vectors.
+type KnowledgeDocumentManager interface {
 	ListKnowledgeChunks(context.Context, string, string) ([]model.KnowledgeChunk, error)
+	DeleteKnowledgeDocument(context.Context, string, string, string) error
 }
 
 // BatchKnowledgeBase indexes every chunk of one document in a single call so

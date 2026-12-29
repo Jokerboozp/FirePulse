@@ -345,5 +345,66 @@ func verifySamples(binPath string, manifest protocolsdk.Manifest) error {
 			}
 		}
 	}
+	for i, op := range manifest.OperationSamples {
+		label := strings.TrimSpace(op.Name)
+		if label == "" {
+			label = fmt.Sprintf("#%d", i+1)
+		}
+		reqBody := map[string]any{
+			"version":   2,
+			"operation": op.Operation,
+			"now":       int64(1700000000000),
+		}
+		if op.Data != "" {
+			reqBody["data"] = op.Data
+		}
+		if len(op.Command) > 0 {
+			reqBody["command"] = op.Command
+		}
+		reqBytes, err := json.Marshal(reqBody)
+		if err != nil {
+			return fmt.Errorf("operationSample %q: marshal request: %w", label, err)
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		cmd := exec.CommandContext(ctx, binPath)
+		cmd.Stdin = bytes.NewReader(append(reqBytes, '\n'))
+		var stdout, stderr bytes.Buffer
+		cmd.Stdout = &stdout
+		cmd.Stderr = &stderr
+		runErr := cmd.Run()
+		cancel()
+
+		var resp struct {
+			Error    string `json:"error"`
+			DeviceID string `json:"deviceId"`
+			Consumed int    `json:"consumed"`
+			Reply    string `json:"reply"`
+		}
+		if parseErr := json.Unmarshal(bytes.TrimSpace(stdout.Bytes()), &resp); parseErr != nil {
+			if runErr != nil {
+				detail := strings.TrimSpace(stderr.String())
+				if detail == "" {
+					detail = strings.TrimSpace(stdout.String())
+				}
+				return fmt.Errorf("operationSample %q (%s): failed: %w (%s)", label, op.Operation, runErr, detail)
+			}
+			return fmt.Errorf("operationSample %q (%s): invalid output: %w", label, op.Operation, parseErr)
+		}
+		if resp.Error != "" {
+			return fmt.Errorf("operationSample %q (%s): returned error: %s", label, op.Operation, resp.Error)
+		}
+		if runErr != nil {
+			return fmt.Errorf("operationSample %q (%s): process failed: %w", label, op.Operation, runErr)
+		}
+		if op.ExpectedDevice != "" && resp.DeviceID != op.ExpectedDevice {
+			return fmt.Errorf("operationSample %q: deviceId got %q, want %q", label, resp.DeviceID, op.ExpectedDevice)
+		}
+		if op.ExpectedConsume > 0 && resp.Consumed != op.ExpectedConsume {
+			return fmt.Errorf("operationSample %q: consumed got %d, want %d", label, resp.Consumed, op.ExpectedConsume)
+		}
+		if op.ExpectedReply != "" && !strings.EqualFold(resp.Reply, op.ExpectedReply) {
+			return fmt.Errorf("operationSample %q: reply got %q, want %q", label, resp.Reply, op.ExpectedReply)
+		}
+	}
 	return nil
 }

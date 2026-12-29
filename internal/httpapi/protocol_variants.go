@@ -3,7 +3,6 @@ package httpapi
 import (
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -11,7 +10,6 @@ import (
 	"strings"
 
 	"iot-platform/internal/model"
-	"iot-platform/internal/protocolworker"
 )
 
 // Store only new files belonging to this attempted immutable release. Native
@@ -57,19 +55,6 @@ func storeProtocolVariants(root, directory string, artifact map[string]any, entr
 		digest := sha256.Sum256(data)
 		variants[platform] = map[string]any{"platform": platform, "path": filepath.ToSlash(relative), "sha256": hex.EncodeToString(digest[:]), "size": len(data), "validation": "UNTESTED", "testCases": 0}
 	}
-	bundle := protocolworker.SampleBundle{Cases: entries["samples/cases.json"], Operations: entries["samples/operations.json"]}
-	data, err := json.Marshal(bundle)
-	if err != nil || len(data) > (2<<20)+1024 {
-		return created, errors.New("invalid protocol sample bundle")
-	}
-	path := filepath.Join(directory, "samples.json")
-	if err = writeExclusiveFile(path, data, 0600); err != nil {
-		return created, err
-	}
-	created = append(created, path)
-	relative, _ := filepath.Rel(root, path)
-	digest := sha256.Sum256(data)
 	artifact["variants"], artifact["validation"] = variants, "PASSED"
-	artifact["samplesPath"], artifact["samplesSha256"] = filepath.ToSlash(relative), hex.EncodeToString(digest[:])
 	return created, nil
 }

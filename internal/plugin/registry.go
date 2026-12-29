@@ -34,6 +34,7 @@ type ToolParam struct {
 // and must never mutate state or control devices.
 type ReadOnlyToolSpec struct {
 	Name        string
+	Scope       string // optional explicit MCP scope; defaults to "mcp:tool:" + Name
 	Description string
 	Parameters  []ToolParam
 	Invoke      func(ctx context.Context, args map[string]any) (any, error)

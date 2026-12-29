@@ -147,14 +147,28 @@ services:
   zlmediakit:
     <<: *service-defaults
     profiles: [video]
+    # 生产环境建议通过 IOT_ZLM_IMAGE 锁定具体发布版本镜像或摘要。
     image: ${IOT_ZLM_IMAGE:-zlmediakit/zlmediakit:master}
+    environment:
+      IOT_ZLM_SECRET: "${IOT_ZLM_SECRET:?请设置 IOT_ZLM_SECRET}"
+    entrypoint:
+      - /bin/sh
+      - -c
+      - |
+        awk -v pat='change-me-zlm-secret' 'BEGIN{rep=ENVIRON["IOT_ZLM_SECRET"]} {out=$$0; res=""; while ((idx=index(out, pat))>0) {res=res substr(out, 1, idx-1) rep; out=substr(out, idx+length(pat))} print res out}' /opt/media/conf/config.ini.tmpl > /opt/media/conf/config.ini
+        exec /opt/media/bin/MediaServer -c /opt/media/conf/config.ini
     ports:
       - "8000:8000/udp"
       - "8000:8000/tcp"
       - "30000-30500:30000-30500/tcp"
       - "30000-30500:30000-30500/udp"
     volumes:
-      - "./deploy/zlmediakit/config.ini:/opt/media/conf/config.ini:ro"
+      - "./deploy/zlmediakit/config.ini:/opt/media/conf/config.ini.tmpl:ro"
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS \"http://127.0.0.1:80/index/api/getServerConfig?secret=$${IOT_ZLM_SECRET}\" >/dev/null || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
 
   protocol-runner:
     restart: unless-stopped

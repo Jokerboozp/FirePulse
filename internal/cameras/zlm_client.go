@@ -317,6 +317,8 @@ func (c *ZLMClient) DownloadMP4Record(ctx context.Context, app, stream, period, 
 	if maxBytes <= 0 {
 		maxBytes = 20 << 20
 	}
+	dlCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
 	target := fmt.Sprintf("%s/record/%s/%s/%s/%s",
 		c.BaseURL,
 		url.PathEscape(app),
@@ -324,7 +326,7 @@ func (c *ZLMClient) DownloadMP4Record(ctx context.Context, app, stream, period, 
 		url.PathEscape(period),
 		url.PathEscape(filename),
 	)
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
+	req, err := http.NewRequestWithContext(dlCtx, http.MethodGet, target, nil)
 	if err != nil {
 		return nil, err
 	}

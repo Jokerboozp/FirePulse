@@ -45,6 +45,7 @@ type RuleAction struct {
 	DeviceID        string `json:"deviceId,omitempty"`
 	WindowMinutes   int64  `json:"windowMinutes,omitempty"`
 	DurationMinutes int64  `json:"durationMinutes,omitempty"`
+	DurationSeconds int64  `json:"durationSeconds,omitempty"`
 }
 
 type AlarmRule struct {

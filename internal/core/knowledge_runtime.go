@@ -439,14 +439,14 @@ func (k *KnowledgeRuntime) SearchKnowledge(ctx context.Context, in ports.Knowled
 	return kb.SearchKnowledge(ctx, in)
 }
 func (k *KnowledgeRuntime) ListKnowledgeChunks(ctx context.Context, t, id string) ([]model.KnowledgeChunk, error) {
-	kb, ok := k.current().(ports.InspectableKnowledgeBase)
+	kb, ok := k.current().(ports.KnowledgeDocumentManager)
 	if !ok {
 		return nil, errors.New("knowledge base does not support chunk inspection")
 	}
 	return kb.ListKnowledgeChunks(ctx, t, id)
 }
 func (k *KnowledgeRuntime) DeleteKnowledgeDocument(ctx context.Context, t, id, w string) error {
-	kb, ok := k.current().(ports.KnowledgeDocumentDeleter)
+	kb, ok := k.current().(ports.KnowledgeDocumentManager)
 	if !ok {
 		return errors.New("knowledge base does not support document deletion")
 	}

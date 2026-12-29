@@ -22,9 +22,10 @@ import (
 )
 
 type fakeDirectory struct {
-	mu     sync.Mutex
-	alarms map[string]model.Alarm
-	users  []Contact
+	mu             sync.Mutex
+	alarms         map[string]model.Alarm
+	users          []Contact
+	contactLookups atomic.Int32
 }
 
 func (d *fakeDirectory) Alarm(_ context.Context, _, id string) (model.Alarm, error) {
@@ -40,6 +41,7 @@ func (d *fakeDirectory) DeviceProduct(context.Context, string, string) (string, 
 	return "smoke-detector", nil
 }
 func (d *fakeDirectory) UserContacts(context.Context, string, string, []string, []string) ([]Contact, error) {
+	d.contactLookups.Add(1)
 	return d.users, nil
 }
 func (d *fakeDirectory) setStatus(id, status string) {
@@ -615,5 +617,33 @@ func TestSMSAndVoiceTemplateChannelAndSnapshotLink(t *testing.T) {
 	}
 	if parsed["device"] != `烟感"1号"` || !strings.Contains(parsed["url"], "/alarms/a-sms") {
 		t.Fatalf("unexpected rendered payload: %+v", parsed)
+	}
+
+	// Smart inspection summary must also resolve mobile recipients for SMS channels
+	// and deduplicate identical audience lookups across policies for the same device.
+	f.dir.users = []Contact{{Name: "值班员", Phone: "13700137000"}}
+	_, _ = f.store.SavePolicy(ctx, Policy{
+		ID: "p-sms-u1", TenantID: "t", Name: "策略1", Enabled: true,
+		Stages: []Stage{{ChannelIDs: []string{"sms-1"}, Users: []string{"ops"}}},
+	})
+	_, _ = f.store.SavePolicy(ctx, Policy{
+		ID: "p-sms-u2", TenantID: "t", Name: "策略2", Enabled: true,
+		Stages: []Stage{{ChannelIDs: []string{"sms-1"}, Users: []string{"ops"}}},
+	})
+	f.dir.contactLookups.Store(0)
+	mu.Lock()
+	gotBodies = nil
+	mu.Unlock()
+	if err := f.svc.SendSummary(ctx, "t", []model.DeviceHealthItem{{DeviceID: "d1", Severity: "HIGH"}}); err != nil {
+		t.Fatalf("SendSummary over SMS failed: %v", err)
+	}
+	mu.Lock()
+	summaryBodies := append([]string(nil), gotBodies...)
+	mu.Unlock()
+	if len(summaryBodies) != 3 {
+		t.Fatalf("expected 3 SMS summary deliveries (2 direct + 1 user), got %d: %v", len(summaryBodies), summaryBodies)
+	}
+	if lookups := f.dir.contactLookups.Load(); lookups != 1 {
+		t.Fatalf("expected cached single UserContacts lookup across matching policies, got %d", lookups)
 	}
 }

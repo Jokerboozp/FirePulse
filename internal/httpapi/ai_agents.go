@@ -62,7 +62,7 @@ func (s *Server) aiWorkflowManifests(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	pagination := parseListPagination(r)
-	manager, ok := s.engine.AIWorkflows.(ports.AIWorkflowAdminManager)
+	manager, ok := s.engine.AIWorkflows.(ports.AIWorkflowManager)
 	if !ok {
 		problem(w, http.StatusServiceUnavailable, "AI runtime does not support plugin management")
 		return
@@ -120,26 +120,24 @@ func (s *Server) upsertAIWorkflow(w http.ResponseWriter, r *http.Request, update
 		return
 	}
 	if update {
-		if catalog, supportsCatalog := s.engine.AIWorkflows.(ports.AIWorkflowAdminManager); supportsCatalog {
-			items, err := catalog.ListWorkflowManifests(r.Context())
-			if err != nil {
-				if s.log != nil {
-					s.log.WarnContext(r.Context(), "check AI workflow before update failed", "workflow", manifest.ID, "error", err)
-				}
-				problem(w, http.StatusBadGateway, "AI 工作流引擎无法读取智能体清单")
-				return
+		items, err := manager.ListWorkflowManifests(r.Context())
+		if err != nil {
+			if s.log != nil {
+				s.log.WarnContext(r.Context(), "check AI workflow before update failed", "workflow", manifest.ID, "error", err)
 			}
-			found := false
-			for _, item := range items {
-				if item.ID == manifest.ID {
-					found = true
-					break
-				}
+			problem(w, http.StatusBadGateway, "AI 工作流引擎无法读取智能体清单")
+			return
+		}
+		found := false
+		for _, item := range items {
+			if item.ID == manifest.ID {
+				found = true
+				break
 			}
-			if !found {
-				problem(w, http.StatusNotFound, "workflow plugin was not found")
-				return
-			}
+		}
+		if !found {
+			problem(w, http.StatusNotFound, "workflow plugin was not found")
+			return
 		}
 	}
 	plugin, err := manager.SaveWorkflow(r.Context(), manifest)
@@ -167,7 +165,7 @@ func (s *Server) deleteAIWorkflow(w http.ResponseWriter, r *http.Request) {
 	if !s.requirePlatformAIConfig(w, r) {
 		return
 	}
-	manager, ok := s.engine.AIWorkflows.(ports.AIWorkflowAdminManager)
+	manager, ok := s.engine.AIWorkflows.(ports.AIWorkflowManager)
 	if !ok {
 		problem(w, http.StatusServiceUnavailable, "AI runtime does not support plugin management")
 		return

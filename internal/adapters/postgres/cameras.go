@@ -330,3 +330,56 @@ func (s cameraStore) ReplaceCameraBindings(ctx context.Context, tenantID, camera
 	}
 	return s.ListCameraBindings(ctx, tenantID, cameraID)
 }
+
+func (s cameraStore) MatchAlarmCandidates(ctx context.Context, tenantID, deviceID, floorID, buildingID, unitID string) ([]cameras.Camera, []cameras.CameraBinding, error) {
+	bRows, err := s.r.pool.Query(ctx, `
+		SELECT `+cameraBindingColumns+`
+		FROM camera_binding
+		WHERE tenant_id = $1 AND (
+			($2 <> '' AND target_type = 'device' AND target_id = $2) OR
+			($3 <> '' AND target_type = 'floor' AND target_id = $3) OR
+			($4 <> '' AND target_type = 'building' AND target_id = $4) OR
+			($5 <> '' AND target_type = 'unit' AND target_id = $5)
+		)
+		ORDER BY priority ASC, id ASC`, tenantID, deviceID, floorID, buildingID, unitID)
+	if err != nil {
+		return nil, nil, err
+	}
+	bindings, err := scanCameraBindings(bRows)
+	if err != nil {
+		return nil, nil, err
+	}
+	seenID := make(map[string]struct{}, len(bindings))
+	camIDs := make([]string, 0, len(bindings))
+	for _, b := range bindings {
+		if _, ok := seenID[b.CameraID]; !ok {
+			seenID[b.CameraID] = struct{}{}
+			camIDs = append(camIDs, b.CameraID)
+		}
+	}
+	if len(camIDs) == 0 && floorID == "" && buildingID == "" {
+		return []cameras.Camera{}, bindings, nil
+	}
+	cRows, err := s.r.pool.Query(ctx, `
+		SELECT `+cameraColumns+`
+		FROM camera
+		WHERE tenant_id = $1 AND enabled = true AND (
+			id = ANY($2) OR
+			($3 <> '' AND floor_id = $3) OR
+			($4 <> '' AND building_id = $4)
+		)
+		ORDER BY updated_at DESC, id ASC`, tenantID, camIDs, floorID, buildingID)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer cRows.Close()
+	cams := []cameras.Camera{}
+	for cRows.Next() {
+		c, err := scanCamera(cRows)
+		if err != nil {
+			return nil, nil, err
+		}
+		cams = append(cams, c)
+	}
+	return cams, bindings, cRows.Err()
+}

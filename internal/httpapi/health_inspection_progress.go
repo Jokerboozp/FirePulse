@@ -275,6 +275,9 @@ func (s *Server) RunScheduledInspectionOnce(ctx context.Context) error {
 	return errors.Join(failures...)
 }
 func (s *Server) runScheduledTenant(ctx context.Context, tenant string) error {
+	if existing, found, err := s.loadHealthInspectionJob(ctx, tenant); err == nil && found && existing.Status == "running" {
+		return nil
+	}
 	identity := ports.AIRunIdentity{
 		TenantID: tenant,
 		Username: "scheduled-inspection",

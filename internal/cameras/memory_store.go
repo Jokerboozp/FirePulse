@@ -287,3 +287,46 @@ func (m *MemoryStore) ReplaceCameraBindings(_ context.Context, tenantID, cameraI
 	m.bindings[cameraID] = copied
 	return copied, nil
 }
+
+func (m *MemoryStore) MatchAlarmCandidates(_ context.Context, tenantID, deviceID, floorID, buildingID, unitID string) ([]Camera, []CameraBinding, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	matchedBindings := make([]CameraBinding, 0)
+	boundCams := map[string]bool{}
+	for _, list := range m.bindings {
+		for _, b := range list {
+			if b.TenantID != tenantID {
+				continue
+			}
+			if (b.TargetType == BindDevice && deviceID != "" && b.TargetID == deviceID) ||
+				(b.TargetType == BindFloor && floorID != "" && b.TargetID == floorID) ||
+				(b.TargetType == BindBuilding && buildingID != "" && b.TargetID == buildingID) ||
+				(b.TargetType == BindUnit && unitID != "" && b.TargetID == unitID) {
+				matchedBindings = append(matchedBindings, b)
+				boundCams[b.CameraID] = true
+			}
+		}
+	}
+	sort.Slice(matchedBindings, func(i, j int) bool {
+		if matchedBindings[i].Priority != matchedBindings[j].Priority {
+			return matchedBindings[i].Priority < matchedBindings[j].Priority
+		}
+		return matchedBindings[i].ID < matchedBindings[j].ID
+	})
+	cams := make([]Camera, 0)
+	for _, cam := range m.cameras {
+		if cam.TenantID != tenantID || !cam.Enabled {
+			continue
+		}
+		if boundCams[cam.ID] || (floorID != "" && cam.FloorID == floorID) || (buildingID != "" && cam.BuildingID == buildingID) {
+			cams = append(cams, cam)
+		}
+	}
+	sort.Slice(cams, func(i, j int) bool {
+		if cams[i].UpdatedAt != cams[j].UpdatedAt {
+			return cams[i].UpdatedAt > cams[j].UpdatedAt
+		}
+		return cams[i].ID < cams[j].ID
+	})
+	return cams, matchedBindings, nil
+}

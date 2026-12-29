@@ -27,6 +27,7 @@ type Deps struct {
 	KB                   ports.KnowledgeBase
 	KnowledgeReindex     *KnowledgeReindexer
 	CaptureAlarmSnapshot func(ctx context.Context, alarm model.Alarm) error
+	RecordAlarmClip      func(ctx context.Context, alarm model.Alarm, seconds int) error
 }
 
 // errInstalledLate reports an Install after the engine started: its background
@@ -50,5 +51,6 @@ func (e *Engine) Install(d Deps) error {
 	e.BusinessRunTimeout, e.ChatRunTimeout = d.BusinessRunTimeout, d.ChatRunTimeout
 	e.KB, e.KnowledgeReindex = d.KB, d.KnowledgeReindex
 	e.CaptureAlarmSnapshot = d.CaptureAlarmSnapshot
+	e.RecordAlarmClip = d.RecordAlarmClip
 	return nil
 }

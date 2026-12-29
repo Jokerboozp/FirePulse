@@ -427,7 +427,8 @@ function handleUIAction(payload) {
       MAINTENANCE_SILENCE: ['info', `规则联动：设备 ${targetLabel} 已进入检修静默（${Number(action.durationMinutes) || 60} 分钟）`],
       SNAPSHOT_EVIDENCE: ['success', '规则联动：已自动留存复盘证据包至告警附件'],
       TRIGGER_AI_DIAGNOSIS: ['info', '规则联动：已自动启动 AI 告警归因分析'],
-      CAPTURE_CAMERA_SNAPSHOT: ['success', '规则联动：已触发关联摄像头自动抓拍留证']
+      CAPTURE_CAMERA_SNAPSHOT: ['success', '规则联动：已触发关联摄像头自动抓拍留证'],
+      RECORD_CAMERA_CLIP: ['success', `规则联动：已触发关联摄像头自动录制 ${Number(action.durationSeconds) || 30} 秒短录像留证`]
     }
     if (notices[type]) {
       UiMessage[notices[type][0]](notices[type][1])

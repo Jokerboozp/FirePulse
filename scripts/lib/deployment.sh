@@ -9,7 +9,8 @@ ensure_deployment_env() {
   tmp="$(mktemp "$file.tmp.XXXXXX")"
   sed -e "s/^IOT_JWT_SECRET=.*/IOT_JWT_SECRET=$(deployment_secret)/" \
       -e "s/^IOT_ADMIN_PASSWORD=.*/IOT_ADMIN_PASSWORD=$(deployment_secret)/" \
-      -e "s/^POSTGRES_PASSWORD=.*/POSTGRES_PASSWORD=$(deployment_secret)/" "$template" > "$tmp"
+      -e "s/^POSTGRES_PASSWORD=.*/POSTGRES_PASSWORD=$(deployment_secret)/" \
+      -e "s/^IOT_ZLM_SECRET=.*/IOT_ZLM_SECRET=$(deployment_secret)/" "$template" > "$tmp"
   ln "$tmp" "$file"
   rm "$tmp"
   echo "已生成配置，请在 $file 查看并保管登录凭据。"
@@ -40,7 +41,7 @@ deployment_options() {
       --target-os) target="${2:?缺少目标系统}"; shift;;
       --with-reranker) profiles+=(--profile reranker);;
       --minimal) profiles=();;
-      --help|-h) echo "用法：$0 [--env-file FILE] [--profile emqx|embedding|reranker|protocol-runner] [--health-timeout SEC]"; exit 0;;
+      --help|-h) echo "用法：$0 [--env-file FILE] [--profile emqx|video|embedding|reranker|protocol-runner] [--health-timeout SEC]"; exit 0;;
       *) echo "未知参数 $1" >&2; exit 2;;
     esac
     shift

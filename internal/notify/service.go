@@ -564,7 +564,14 @@ func (s *Service) SendSummary(ctx context.Context, tenant string, items []model.
 			enabled[c.ID] = c.Type
 		}
 	}
-	type target struct{ channel, email string }
+	type target struct{ channel, recipient string }
+	type contactCacheKey struct {
+		deviceID, users, roles, emails, mobiles string
+	}
+	type cachedContacts struct {
+		emails, mobiles []string
+	}
+	contactCache := map[contactCacheKey]cachedContacts{}
 	totals := map[target]map[string]int{}
 	for _, item := range items {
 		level := strings.ToUpper(item.Severity)
@@ -578,26 +585,55 @@ func (s *Service) SendSummary(ctx context.Context, tenant string, items []model.
 				continue
 			}
 			stage := p.Stages[0]
-			var smtpEmails []string
-			smtpResolved := false
+			var stageEmails, stageMobiles []string
+			contactsResolved := false
+			ensureContacts := func() error {
+				if contactsResolved {
+					return nil
+				}
+				key := contactCacheKey{
+					deviceID: item.DeviceID,
+					users:    strings.Join(stage.Users, "\x00"),
+					roles:    strings.Join(stage.Roles, "\x00"),
+					emails:   strings.Join(stage.Emails, "\x00"),
+					mobiles:  strings.Join(stage.Mobiles, "\x00"),
+				}
+				if hit, ok := contactCache[key]; ok {
+					stageEmails, stageMobiles = hit.emails, hit.mobiles
+					contactsResolved = true
+					return nil
+				}
+				var resolveErr error
+				stageEmails, stageMobiles, _, resolveErr = s.resolveStageContacts(ctx, tenant, item.DeviceID, stage)
+				if resolveErr != nil {
+					return resolveErr
+				}
+				contactCache[key] = cachedContacts{emails: stageEmails, mobiles: stageMobiles}
+				contactsResolved = true
+				return nil
+			}
 			for _, id := range stage.ChannelIDs {
 				kind := enabled[id]
 				if kind == "" {
 					continue
 				}
-				if kind != ChannelSMTP {
-					seen[target{id, ""}] = true
-					continue
-				}
-				if !smtpResolved {
-					smtpEmails, _, _, err = s.resolveStageContacts(ctx, tenant, item.DeviceID, stage)
-					if err != nil {
+				switch kind {
+				case ChannelSMTP:
+					if err = ensureContacts(); err != nil {
 						return err
 					}
-					smtpResolved = true
-				}
-				for _, email := range smtpEmails {
-					seen[target{id, email}] = true
+					for _, email := range stageEmails {
+						seen[target{id, email}] = true
+					}
+				case ChannelSMS, ChannelVoice:
+					if err = ensureContacts(); err != nil {
+						return err
+					}
+					for _, mobile := range stageMobiles {
+						seen[target{id, mobile}] = true
+					}
+				default:
+					seen[target{id, ""}] = true
 				}
 			}
 		}
@@ -641,10 +677,31 @@ func (s *Service) SendSummary(ctx context.Context, tenant string, items []model.
 		if !entry.usable {
 			continue
 		}
-		msg := Message{Title: "【智能巡检预警】", Text: fmt.Sprintf("严重 %d 项，高危 %d 项，中危 %d 项。请登录平台查看智能巡检报告。", n["CRITICAL"], n["HIGH"], n["MEDIUM"]), Event: map[string]any{"event": "inspection_summary", "tenantId": tenant}}
-		msg.Event["counts"] = n
-		if k.email != "" {
-			msg.Emails = []string{k.email}
+		text := fmt.Sprintf("严重 %d 项，高危 %d 项，中危 %d 项。请登录平台查看智能巡检报告。", n["CRITICAL"], n["HIGH"], n["MEDIUM"])
+		link := ""
+		if s.WebURL != "" {
+			link = strings.TrimRight(s.WebURL, "/") + "/inspection"
+		}
+		levelLabel := "高"
+		if n["CRITICAL"] > 0 {
+			levelLabel = "紧急"
+		}
+		msg := Message{
+			Title:      "【智能巡检预警】",
+			Text:       text,
+			Link:       link,
+			AlarmTitle: "智能巡检预警",
+			DeviceName: "全量设备巡检",
+			Level:      levelLabel,
+			Content:    text,
+			Event:      map[string]any{"event": "inspection_summary", "tenantId": tenant, "counts": n},
+		}
+		if k.recipient != "" {
+			if entry.channel.Type == ChannelSMS || entry.channel.Type == ChannelVoice {
+				msg.Mobiles = []string{k.recipient}
+			} else {
+				msg.Emails = []string{k.recipient}
+			}
 		}
 		sendCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
 		err = s.Sender.Send(sendCtx, entry.channel, entry.secret, msg)

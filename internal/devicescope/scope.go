@@ -66,6 +66,27 @@ func (v Scope) Has(id string) bool {
 	return placed && v.Units[unit]
 }
 
+// AllowedFloors returns the set of floor IDs visible to this scope: any floor
+// under an authorized unit, plus any floor containing an authorized device.
+func (v Scope) AllowedFloors(state model.SiteState) map[string]bool {
+	bldgUnit := make(map[string]string, len(state.Buildings))
+	for _, b := range state.Buildings {
+		bldgUnit[b.ID] = b.UnitID
+	}
+	floors := map[string]bool{}
+	for _, fl := range state.Floors {
+		if u := bldgUnit[fl.BuildingID]; u != "" && v.Units[u] {
+			floors[fl.ID] = true
+		}
+	}
+	for _, pt := range state.Points {
+		if pt.FloorID != "" && v.Has(pt.DeviceID) {
+			floors[pt.FloorID] = true
+		}
+	}
+	return floors
+}
+
 // DeviceIDs lists the granted devices, including those placed in granted
 // units, sorted; it is empty for a scope covering all devices.
 func (v Scope) DeviceIDs() []string {

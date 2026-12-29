@@ -1,9 +1,14 @@
 package aiworkflow
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"image"
+	"image/color"
+	"image/jpeg"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -246,7 +251,7 @@ func TestVisualAttachmentProviderGuards(t *testing.T) {
 		t.Fatal("expected visual provider not to match when supportsVision=false")
 	}
 
-	// Enabled when supportsVision is true; keeps at most 2 images <= 512KiB and skips oversized/non-image.
+	// Enabled when supportsVision is true; keeps at most 2 JPEG/PNG images (auto-downscaling >512KiB) and skips non-images.
 	e.Engine.AI = stubVisionRuntime{cfg: ports.AIPluginConfig{Provider: "openai-compatible", Model: "qwen-vl-max", SupportsVision: true}}
 	if !p.Match(plugin.DiagnosisRequest{TenantID: "t1", AlarmID: "a1"}) {
 		t.Fatal("expected visual provider to match when supportsVision=true")
@@ -266,7 +271,79 @@ func TestVisualAttachmentProviderGuards(t *testing.T) {
 		t.Fatal(err)
 	}
 	data, _ := block.Data.(map[string]any)
-	if block.Key != "visualAttachments" || data["imageCount"] != 2 || data["skippedOversized"] != 1 {
+	if block.Key != "visualAttachments" || data["imageCount"] != 2 || data["resizedForVision"] != 1 {
 		t.Fatalf("unexpected visual evidence block: %+v", block)
+	}
+}
+
+type countingEachAlarmRepo struct {
+	ports.Repository
+	eachAlarmCalls atomic.Int32
+}
+
+func (r *countingEachAlarmRepo) EachAlarm(ctx context.Context, filter ports.AlarmFilter, fn func(model.Alarm) error) error {
+	r.eachAlarmCalls.Add(1)
+	return r.Repository.EachAlarm(ctx, filter, fn)
+}
+
+func TestBuildAlarmContextSharesAlarmWindowScans(t *testing.T) {
+	e, repo, _ := newBusinessEngine(t, nil)
+	counter := &countingEachAlarmRepo{Repository: repo}
+	e.Engine.Repo = counter
+	reg := plugin.NewRegistry(nil)
+	RegisterDefaultPlugins(reg, e.Engine)
+	e.Service.Plugins = reg
+
+	ctx := context.Background()
+	now := time.Now().UnixMilli()
+	_ = repo.SaveProduct(ctx, model.Product{ID: "prod-water", TenantID: "t1", Name: "水压", Category: "water_pressure", Status: "ENABLED"})
+	_ = repo.SaveManagedDevice(ctx, model.ManagedDevice{ID: "w1", TenantID: "t1", ProductID: "prod-water", Name: "1号水压", Status: "ENABLED", AccessKey: "ak-w1"})
+	_ = repo.SaveManagedDevice(ctx, model.ManagedDevice{ID: "w2", TenantID: "t1", ProductID: "prod-water", Name: "2号水压", Status: "ENABLED", AccessKey: "ak-w2"})
+	loc := &model.AlarmLocation{UnitID: "u1", BuildingID: "b1", FloorID: "f1", FloorName: "1F"}
+	_, _, _ = repo.UpsertAlarm(ctx, model.Alarm{ID: "a-peer", TenantID: "t1", DeviceID: "w2", AlarmType: "WATER_PRESSURE_LOW", AlarmLevel: "HIGH", Status: "ACTIVE", LastTriggeredAt: now - 60_000, Location: loc})
+	alarm := model.Alarm{ID: "a-cur", TenantID: "t1", DeviceID: "w1", AlarmType: "WATER_PRESSURE_LOW", AlarmLevel: "HIGH", Status: "ACTIVE", LastTriggeredAt: now, Location: loc}
+	_, _, _ = repo.UpsertAlarm(ctx, alarm)
+
+	ac := e.Service.buildAlarmContext(ctx, alarm)
+	// Without shared tenant2h scan, water_system_correlation + spatial_storm_correlation
+	// would invoke EachAlarm twice; with sharing, total EachAlarm calls = 1 (device90d)
+	// + 2 (verifiedRootCauseMemory same_device & same_alarm_type) + 1 (shared tenant2h) = 4.
+	if got := counter.eachAlarmCalls.Load(); got != 4 {
+		t.Fatalf("expected 4 EachAlarm calls with shared tenant2h scan, got %d", got)
+	}
+	blocks, _ := ac.blocks["domainEvidence"].([]plugin.EvidenceBlock)
+	seenKeys := map[string]bool{}
+	for _, b := range blocks {
+		seenKeys[b.Key] = true
+	}
+	if !seenKeys["waterSystemCorrelation"] || !seenKeys["spatialStormCorrelation"] {
+		t.Fatalf("expected both water and spatial evidence blocks, got %+v", seenKeys)
+	}
+}
+
+func BenchmarkPrepareVisionImage(b *testing.B) {
+	img := image.NewYCbCr(image.Rect(0, 0, 1920, 1080), image.YCbCrSubsampleRatio420)
+	for y := 0; y < 1080; y++ {
+		for x := 0; x < 1920; x++ {
+			yi := img.YOffset(x, y)
+			ci := img.COffset(x, y)
+			yv, cb, cr := color.RGBToYCbCr(uint8((x*7+y*13)&255), uint8((x*17+y*3)&255), uint8((x*5+y*29)&255))
+			img.Y[yi], img.Cb[ci], img.Cr[ci] = yv, cb, cr
+		}
+	}
+	var raw bytes.Buffer
+	if err := jpeg.Encode(&raw, img, &jpeg.Options{Quality: 95}); err != nil {
+		b.Fatal(err)
+	}
+	if raw.Len() <= maxVisionImageBytes {
+		b.Fatalf("fixture JPEG too small for downscale benchmark: %d bytes", raw.Len())
+	}
+	payload := raw.Bytes()
+	b.ResetTimer()
+	for range b.N {
+		out, ct, ok := prepareVisionImage(payload, "image/jpeg")
+		if !ok || ct != "image/jpeg" || len(out) > maxVisionImageBytes {
+			b.Fatalf("prepareVisionImage failed: ok=%v ct=%q size=%d", ok, ct, len(out))
+		}
 	}
 }

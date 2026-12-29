@@ -8,6 +8,7 @@ import { can, permissionState } from '../permissions'
 import FloorMarker from '../components/sites/FloorMarker.vue'
 import FloorPointPanel from '../components/sites/FloorPointPanel.vue'
 import { useBlobUrl } from '../composables/useBlobUrl'
+import { useFloorplanViewport } from '../composables/useFloorplanViewport'
 import { useListLoader } from '../composables/useListLoader'
 import { useMediaQuery } from '../composables/useMediaQuery'
 import { useRealtime } from '../composables/useRealtime'
@@ -19,30 +20,15 @@ import CameraPlayer from '../components/CameraPlayer.vue'
 const emit = defineEmits(['navigate'])
 
 const target = takeNavigation()
-const zoom = ref(1)
-const clampZoom = value => Math.min(4, Math.max(1, Math.round(value * 100) / 100))
-function adjustZoom(delta) {
-  zoom.value = clampZoom(zoom.value + delta)
-}
-function resetZoom() {
-  zoom.value = 1
-}
-function onPlanWheel(e) {
-  if (!e.ctrlKey && !e.metaKey) return
-  e.preventDefault()
-  const step = e.deltaY < 0 ? 0.25 : -0.25
-  adjustZoom(step)
-}
-let drag
-function startDrag(e) {
-  if (e.button !== 0 || e.target.closest('button') || e.pointerType === 'touch') return
-  const box = e.currentTarget
-  box.setPointerCapture(e.pointerId)
-  drag = { x: e.clientX + box.scrollLeft, y: e.clientY + box.scrollTop }
-}
-function moveDrag(e) {
-  if (drag && e.currentTarget.hasPointerCapture(e.pointerId)) e.currentTarget.scrollTo(drag.x - e.clientX, drag.y - e.clientY)
-}
+const {
+  zoom,
+  zoomBy: adjustZoom,
+  resetZoom,
+  onWheel: onPlanWheel,
+  startDrag,
+  moveDrag,
+  endDrag
+} = useFloorplanViewport()
 const treeLoading = ref(false)
 const monitorLoading = ref(false)
 const units = ref([])
@@ -422,7 +408,7 @@ onMounted(loadTree)
         class="plan-canvas-wrap"
         @pointerdown="startDrag"
         @pointermove="moveDrag"
-        @lostpointercapture="drag = null"
+        @lostpointercapture="endDrag"
         @wheel="onPlanWheel"
         v-loading="planLoading"
       >

@@ -70,6 +70,10 @@ func (e *Engine) ValidateRuleDraftWithExisting(ctx context.Context, rule model.A
 			}
 		case "TRIGGER_AI_DIAGNOSIS", "CAPTURE_CAMERA_SNAPSHOT":
 			// No extra parameters required; operates on the triggered alarm.
+		case "RECORD_CAMERA_CLIP":
+			if action.DurationSeconds < 0 || action.DurationSeconds > 60 {
+				return nil, nil, fmt.Errorf("RECORD_CAMERA_CLIP action durationSeconds must be between 0 and 60")
+			}
 		case "MAINTENANCE_SILENCE":
 			if len(strings.TrimSpace(action.DeviceID)) > 128 {
 				return nil, nil, fmt.Errorf("MAINTENANCE_SILENCE action deviceId is too long")

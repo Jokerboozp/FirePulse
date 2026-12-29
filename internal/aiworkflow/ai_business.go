@@ -264,16 +264,20 @@ func (e *Service) runAlarmAnalysisWorkflow(ctx context.Context, alarm model.Alar
 			if err != nil {
 				continue
 			}
-			raw, readErr := io.ReadAll(io.LimitReader(rc, maxVisionImageBytes+1))
+			raw, readErr := io.ReadAll(io.LimitReader(rc, model.MaxAlarmAttachmentSize+1))
 			_ = rc.Close()
-			if readErr != nil || len(raw) == 0 || len(raw) > maxVisionImageBytes {
+			if readErr != nil || len(raw) == 0 || int64(len(raw)) > model.MaxAlarmAttachmentSize {
+				continue
+			}
+			prepared, preparedType, ok := prepareVisionImage(raw, att.ContentType)
+			if !ok {
 				continue
 			}
 			visionImages = append(visionImages, ports.AIImageInput{
 				AttachmentID: att.ID,
 				Name:         att.Name,
-				ContentType:  att.ContentType,
-				Base64Data:   base64.StdEncoding.EncodeToString(raw),
+				ContentType:  preparedType,
+				Base64Data:   base64.StdEncoding.EncodeToString(prepared),
 			})
 		}
 		if len(visionImages) > 0 {

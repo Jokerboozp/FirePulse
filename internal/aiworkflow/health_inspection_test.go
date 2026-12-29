@@ -3,7 +3,10 @@ package aiworkflow
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"fmt"
+	"image"
+	"image/png"
 	"strings"
 	"testing"
 	"time"
@@ -11,6 +14,7 @@ import (
 	"iot-platform/internal/core"
 	"iot-platform/internal/model"
 	"iot-platform/internal/plugin"
+	"iot-platform/internal/ports"
 )
 
 func TestHealthInspectionGatewayCascadeAndCriticalElevation(t *testing.T) {
@@ -191,5 +195,91 @@ func TestScopedInspectionPurityComponentPointsAndRepeatedFindingDiff(t *testing.
 	}
 	if len(next.Items) != 1 || len(next.Items[0].RepeatedFindings) != 1 || next.Counts["repeated"] != 1 {
 		t.Fatalf("changing numeric measurement should match as repeated finding: items=%+v counts=%+v", next.Items, next.Counts)
+	}
+}
+
+func TestHealthInspectionSkipsDisabledAndMarksMaintenanceDevices(t *testing.T) {
+	e, repo, _ := newBusinessEngine(t, nil)
+	reg := plugin.NewRegistry(nil)
+	RegisterDefaultPlugins(reg, e.Engine)
+	e.Service.Plugins = reg
+	ctx := context.Background()
+	now := time.Now().UnixMilli()
+
+	_ = repo.SaveProduct(ctx, model.Product{ID: "p-smoke", TenantID: "t1", Name: "烟感", Category: "smoke_detector"})
+	if err := repo.SaveManagedDevice(ctx, model.ManagedDevice{ID: "gw-disabled", TenantID: "t1", ProductID: "p-smoke", Name: "停用网关", DeviceRole: "GATEWAY", Status: "DISABLED", AccessKey: "ak-gw-disabled"}); err != nil {
+		t.Fatal(err)
+	}
+	_ = repo.UpsertDeviceState(ctx, model.DeviceState{TenantID: "t1", ProductID: "p-smoke", DeviceID: "gw-disabled", BusinessStatus: "OFFLINE", LastSeenAt: now - 7200_000})
+	if err := repo.SaveManagedDevice(ctx, model.ManagedDevice{ID: "child-under-disabled", TenantID: "t1", ProductID: "p-smoke", Name: "停用网关子设备", DeviceRole: "CHILD", GatewayID: "gw-disabled", Status: "ENABLED", AccessKey: "ak-child-disabled"}); err != nil {
+		t.Fatal(err)
+	}
+	_ = repo.UpsertDeviceState(ctx, model.DeviceState{TenantID: "t1", ProductID: "p-smoke", DeviceID: "child-under-disabled", BusinessStatus: "OFFLINE", LastSeenAt: now - 7200_000})
+	if err := repo.SaveManagedDevice(ctx, model.ManagedDevice{ID: "dev-maint", TenantID: "t1", ProductID: "p-smoke", Name: "检修中烟感", Status: "ENABLED", AccessKey: "ak-dev-maint", MaintenanceUntil: now + 3600_000}); err != nil {
+		t.Fatal(err)
+	}
+	_ = repo.UpsertDeviceState(ctx, model.DeviceState{TenantID: "t1", ProductID: "p-smoke", DeviceID: "dev-maint", BusinessStatus: "OFFLINE", LastSeenAt: now - 7200_000})
+
+	report, err := e.scanHealth(ctx, plugin.InspectionRequest{TenantID: "t1", Now: now}, nil)
+	if err != nil {
+		t.Fatalf("scanHealth failed: %v", err)
+	}
+	if len(report.Items) != 1 || report.Items[0].DeviceID != "dev-maint" {
+		t.Fatalf("expected disabled gateway/child excluded and only dev-maint remaining, got %+v", report.Items)
+	}
+	if report.Items[0].Severity != "INFO" || report.Counts["attention"] != 0 {
+		t.Fatalf("maintenance device must not be flagged as attention defect: item=%+v counts=%+v", report.Items[0], report.Counts)
+	}
+
+	// Verify >512KB photo is downscaled into <=512KB JPEG instead of dropped.
+	img := image.NewRGBA(image.Rect(0, 0, 1000, 800))
+	_, _ = rand.Read(img.Pix)
+	for i := 3; i < len(img.Pix); i += 4 {
+		img.Pix[i] = 255
+	}
+	var rawBuf bytes.Buffer
+	if err := png.Encode(&rawBuf, img); err != nil {
+		t.Fatal(err)
+	}
+	if rawBuf.Len() <= maxVisionImageBytes {
+		t.Fatalf("fixture png should exceed %d bytes, got %d", maxVisionImageBytes, rawBuf.Len())
+	}
+	prepared, ct, ok := prepareVisionImage(rawBuf.Bytes(), "image/png")
+	if !ok || ct != "image/jpeg" || len(prepared) == 0 || len(prepared) > maxVisionImageBytes {
+		t.Fatalf("expected oversized image downscaled to <=%d JPEG, got ok=%v ct=%s len=%d", maxVisionImageBytes, ok, ct, len(prepared))
+	}
+}
+
+type countingStateRepo struct {
+	ports.Repository
+	stateBatchCalls int
+}
+
+func (r *countingStateRepo) GetDeviceStatesByIDs(ctx context.Context, tenant string, ids []string) (map[string]model.DeviceState, error) {
+	r.stateBatchCalls++
+	return r.Repository.GetDeviceStatesByIDs(ctx, tenant, ids)
+}
+
+func TestInspectionMergesMaintenanceAndActiveStateQueries(t *testing.T) {
+	e, repo, _ := newBusinessEngine(t, nil)
+	counter := &countingStateRepo{Repository: repo}
+	e.Engine.Repo = counter
+	ctx := context.Background()
+	now := time.Now().UnixMilli()
+	_ = repo.SaveProduct(ctx, model.Product{ID: "p1", TenantID: "t1", Name: "烟感", Category: "smoke", Status: "ENABLED"})
+	_ = repo.SaveManagedDevice(ctx, model.ManagedDevice{ID: "d-active", TenantID: "t1", ProductID: "p1", Name: "正常设备", Status: "ENABLED", AccessKey: "ak-act"})
+	_ = repo.SaveManagedDevice(ctx, model.ManagedDevice{ID: "d-maint", TenantID: "t1", ProductID: "p1", Name: "检修设备", Status: "ENABLED", AccessKey: "ak-mnt", MaintenanceUntil: now + 3600_000})
+	_ = repo.UpsertDeviceState(ctx, model.DeviceState{TenantID: "t1", DeviceID: "d-active", ProductID: "p1", BusinessStatus: "ONLINE", LastSeenAt: now - 1000})
+	_ = repo.UpsertDeviceState(ctx, model.DeviceState{TenantID: "t1", DeviceID: "d-maint", ProductID: "p1", BusinessStatus: "OFFLINE", LastSeenAt: now - 1000})
+
+	report, err := e.Service.scanHealth(ctx, plugin.InspectionRequest{TenantID: "t1", Now: now}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(report.Items) != 2 {
+		t.Fatalf("expected 2 items, got %d", len(report.Items))
+	}
+	if counter.stateBatchCalls != 1 {
+		t.Fatalf("expected maintenance + active device states to merge into 1 GetDeviceStatesByIDs call, got %d", counter.stateBatchCalls)
 	}
 }

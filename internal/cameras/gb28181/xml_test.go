@@ -140,3 +140,35 @@ func TestHandleByeRemovesDialog(t *testing.T) {
 		t.Fatal("unrelated stream-2 dialog was removed")
 	}
 }
+
+func TestHandleMessageRecordInfoChecksSourceIP(t *testing.T) {
+	ch := make(chan recordBatch, 2)
+	s := &Server{
+		recordWaiters: map[string]recordWaiter{
+			"42": {remoteIP: "192.168.1.20", ch: ch},
+		},
+	}
+	xmlBody := []byte(`<?xml version="1.0" encoding="UTF-8"?>
+<Response>
+  <CmdType>RecordInfo</CmdType>
+  <SN>42</SN>
+  <DeviceID>34020000001320000001</DeviceID>
+  <SumNum>1</SumNum>
+  <RecordList Num="1"><Item><DeviceID>34020000001320000001</DeviceID><Name>rec1</Name></Item></RecordList>
+</Response>`)
+	spoofed := sip.NewRequest(sip.MESSAGE, sip.Uri{Scheme: "sip", User: "srv", Host: "127.0.0.1"})
+	spoofed.SetSource("10.0.0.99:5060")
+	spoofed.SetBody(xmlBody)
+	s.handleMessage(spoofed, nil)
+	if len(ch) != 0 {
+		t.Fatal("spoofed RecordInfo from mismatched IP should have been ignored")
+	}
+
+	valid := sip.NewRequest(sip.MESSAGE, sip.Uri{Scheme: "sip", User: "srv", Host: "127.0.0.1"})
+	valid.SetSource("192.168.1.20:5060")
+	valid.SetBody(xmlBody)
+	s.handleMessage(valid, nil)
+	if len(ch) != 1 {
+		t.Fatalf("expected 1 RecordInfo batch from matching IP, got %d", len(ch))
+	}
+}

@@ -455,14 +455,7 @@ func (s *stderrTail) String() string {
 // from one process exactly as it answers a fresh process. Publication records
 // the result as the artifact's workerMode; it is never guessed at runtime.
 func (p ExternalParser) ProbeServe(ctx context.Context, config map[string]any, request any) error {
-	if currentExecutor() != nil && !p.Local {
-		return errors.New("probe serve is disabled when remote protocol runner is configured")
-	}
 	artifact, err := externalArtifact(config)
-	if err != nil {
-		return err
-	}
-	path, err := p.artifactPath(artifact)
 	if err != nil {
 		return err
 	}
@@ -477,6 +470,32 @@ func (p ExternalParser) ProbeServe(ctx context.Context, config map[string]any, r
 	delete(plain, "workerMode")
 	single["artifact"] = plain
 	want, err := p.Invoke(ctx, single, request)
+	if err != nil {
+		return err
+	}
+	if currentExecutor() != nil && !p.Local {
+		serveCfg := map[string]any{}
+		for key, value := range config {
+			serveCfg[key] = value
+		}
+		serveArt := map[string]any{}
+		for key, value := range plain {
+			serveArt[key] = value
+		}
+		serveArt["workerMode"] = WorkerModeServe
+		serveCfg["artifact"] = serveArt
+		for attempt := 0; attempt < 2; attempt++ {
+			got, callErr := p.Invoke(ctx, serveCfg, request)
+			if callErr != nil {
+				return callErr
+			}
+			if !sameResponse(want, got) {
+				return errors.New("resident response differs from a fresh worker")
+			}
+		}
+		return nil
+	}
+	path, err := p.artifactPath(artifact)
 	if err != nil {
 		return err
 	}

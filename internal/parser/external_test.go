@@ -282,6 +282,28 @@ func TestProbeServeAcceptsOnlyServingWorkers(t *testing.T) {
 	if err := p.ProbeServe(context.Background(), config, request); err == nil {
 		t.Fatal("a single-shot worker must not be marked resident")
 	}
+
+	// ProbeServe also succeeds when routed through an out-of-process Executor
+	// (protocol-runner), sending workerMode="" once and WorkerModeServe twice.
+	p, config = residentConfig(t, stable, false)
+	var modes []string
+	SetExecutor(stubExecutorFunc(func(_ context.Context, _ func() ([]byte, error), _, mode string, _ time.Duration, _ []byte) ([]byte, error) {
+		modes = append(modes, mode)
+		return []byte(`{"requestId":"1","standardMessage":{"messageType":"PROPERTY_REPORT","properties":{"pid":1}}}`), nil
+	}))
+	defer SetExecutor(nil)
+	if err := p.ProbeServe(context.Background(), config, request); err != nil {
+		t.Fatalf("remote ProbeServe failed: %v", err)
+	}
+	if len(modes) != 3 || modes[0] != "" || modes[1] != WorkerModeServe || modes[2] != WorkerModeServe {
+		t.Fatalf("unexpected remote ProbeServe modes: %v", modes)
+	}
+}
+
+type stubExecutorFunc func(context.Context, func() ([]byte, error), string, string, time.Duration, []byte) ([]byte, error)
+
+func (f stubExecutorFunc) Invoke(ctx context.Context, w func() ([]byte, error), sha, mode string, to time.Duration, in []byte) ([]byte, error) {
+	return f(ctx, w, sha, mode, to, in)
 }
 
 func TestStopResidentWorkersRemovesGroupEntries(t *testing.T) {

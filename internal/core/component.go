@@ -10,7 +10,7 @@ import (
 	"iot-platform/internal/model"
 )
 
-func (e *Engine) applyComponentAlarms(ctx context.Context, msg model.StandardMessage, components []model.ComponentStatus) error {
+func (e *Engine) applyComponentAlarms(ctx context.Context, msg model.StandardMessage, components []model.ComponentStatus, suppressNew bool) error {
 	if len(components) == 0 {
 		return nil
 	}
@@ -34,6 +34,9 @@ func (e *Engine) applyComponentAlarms(ctx context.Context, msg model.StandardMes
 		}
 		sort.Strings(kinds)
 		for _, kind := range kinds {
+			if suppressNew && component.Alarms[kind] {
+				continue
+			}
 			now := e.Clock.Now().UnixMilli()
 			a := model.Alarm{ID: idgen.Prefixed("alarm"), TenantID: msg.TenantID, DeviceID: msg.DeviceID, DeviceName: deviceName,
 				RuleID: fmt.Sprintf("%s%s:component:%x", directAlarmRulePrefix, kind, sha256.Sum256([]byte(component.ID))), TriggerID: msg.MessageID,
@@ -62,11 +65,7 @@ func (e *Engine) applyComponentAlarms(ctx context.Context, msg model.StandardMes
 				if err = e.Bus.Publish(ctx, model.TopicAlarmRaised, saved.ID, payload); err != nil {
 					return err
 				}
-				if e.Realtime != nil {
-					if err = e.Realtime.Publish(ctx, saved.MQTTTopic(event), payload, 1, false); err != nil {
-						return err
-					}
-				}
+				e.publishRealtime(ctx, model.TopicAlarmRaised, saved.MQTTTopic(event), payload)
 			}
 		}
 	}

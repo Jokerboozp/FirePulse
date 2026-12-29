@@ -1062,7 +1062,7 @@ func TestComponentReportLooksUpTheDeviceOnce(t *testing.T) {
 		components[i] = model.ComponentStatus{ID: fmt.Sprintf("loop-%03d", i), Name: "探测器", Alarms: map[string]bool{"FIRE": true, "DEVICE_FAULT": false}}
 	}
 	before := repo.deviceLookups.Load()
-	if err := e.applyComponentAlarms(ctx, model.StandardMessage{MessageID: "m-bulk", TenantID: "t", ProductID: "p", DeviceID: "controller", MessageType: model.StateChange, Timestamp: 1000}, components); err != nil {
+	if err := e.applyComponentAlarms(ctx, model.StandardMessage{MessageID: "m-bulk", TenantID: "t", ProductID: "p", DeviceID: "controller", MessageType: model.StateChange, Timestamp: 1000}, components, false); err != nil {
 		t.Fatal(err)
 	}
 	if lookups := repo.deviceLookups.Load() - before; lookups > 2 {
@@ -1105,5 +1105,94 @@ func TestParseFailureTruncatesLongChineseErrorWithoutBreakingUTF8(t *testing.T) 
 	}
 	if !utf8.ValidString(idx.ParseError) || strings.ContainsRune(idx.ParseError, 0) || utf8.RuneCountInString(idx.ParseError) != 512 {
 		t.Fatalf("invalid truncated ParseError: runes=%d valid=%v", utf8.RuneCountInString(idx.ParseError), utf8.ValidString(idx.ParseError))
+	}
+}
+
+func TestMaintenanceAndDisabledSuppressNewAlarmsAcrossAllPaths(t *testing.T) {
+	ctx := context.Background()
+	repo := memory.NewRepository()
+	e := New(repo, nil, local.NewBus(), local.NewRealtime(), nil, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	now := time.Now().UnixMilli()
+	e.Clock = fixedClock{at: time.UnixMilli(now)}
+
+	_ = repo.SaveRule(ctx, model.AlarmRule{
+		ID: "r-smoke", TenantID: "t1", Name: "烟雾告警", AlarmType: "SMOKE_DETECTED", Level: "CRITICAL", Enabled: true,
+		Conditions: []model.RuleCondition{{Field: "smoke", Operator: "==", Value: true}},
+	})
+
+	// 1) Device in maintenance silence must suppress rule, direct ALARM_REPORT, and new component alarms,
+	// while still allowing recovery of an already open component alarm.
+	if err := repo.SaveManagedDevice(ctx, model.ManagedDevice{
+		ID: "dev-maint", TenantID: "t1", ProductID: "p1", Name: "检修烟感", Status: "ENABLED",
+		AccessKey: "ak-dev-maint", MaintenanceUntil: now + 3600_000,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	send := func(msg model.StandardMessage) {
+		t.Helper()
+		if err := e.handleStandard(ctx, mustJSON(msg)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	send(model.StandardMessage{
+		MessageID: "m-maint-direct", TenantID: "t1", ProductID: "p1", DeviceID: "dev-maint",
+		MessageType: model.AlarmReport, Timestamp: now,
+		Properties: map[string]any{"smoke": true}, Event: map[string]any{"alarmType": "SMOKE_DETECTED"},
+	})
+	send(model.StandardMessage{
+		MessageID: "m-maint-comp", TenantID: "t1", ProductID: "p1", DeviceID: "dev-maint",
+		MessageType: model.StateChange, Timestamp: now + 1000,
+		Event: map[string]any{"components": []model.ComponentStatus{{ID: "c1", Alarms: map[string]bool{"FIRE": true}}}},
+	})
+	if alarms, err := repo.ListAlarms(ctx, ports.AlarmFilter{TenantID: "t1", DeviceID: "dev-maint", Status: "ACTIVE"}); err != nil || len(alarms) != 0 {
+		t.Fatalf("maintenance device must not raise new alarms, got=%+v err=%v", alarms, err)
+	}
+
+	// 2) Disabled device (or child of disabled gateway) must not raise new alarms either.
+	if err := repo.SaveManagedDevice(ctx, model.ManagedDevice{ID: "gw-dis", TenantID: "t1", ProductID: "p1", Name: "停用网关", DeviceRole: "GATEWAY", Status: "DISABLED", AccessKey: "ak-gw-dis"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.SaveManagedDevice(ctx, model.ManagedDevice{ID: "child-dis", TenantID: "t1", ProductID: "p1", Name: "子设备", DeviceRole: "CHILD", GatewayID: "gw-dis", Status: "ENABLED", AccessKey: "ak-child-dis"}); err != nil {
+		t.Fatal(err)
+	}
+	send(model.StandardMessage{
+		MessageID: "m-dis-direct", TenantID: "t1", ProductID: "p1", DeviceID: "child-dis",
+		MessageType: model.AlarmReport, Timestamp: now,
+		Properties: map[string]any{"smoke": true}, Event: map[string]any{"alarmType": "SMOKE_DETECTED"},
+	})
+	if alarms, err := repo.ListAlarms(ctx, ports.AlarmFilter{TenantID: "t1", DeviceID: "child-dis", Status: "ACTIVE"}); err != nil || len(alarms) != 0 {
+		t.Fatalf("child of disabled gateway must not raise alarms, got=%+v err=%v", alarms, err)
+	}
+
+	// 3) RECORD_CAMERA_CLIP rule action validates and invokes RecordAlarmClip hook.
+	clipCh := make(chan int, 1)
+	e.RecordAlarmClip = func(_ context.Context, _ model.Alarm, seconds int) error {
+		clipCh <- seconds
+		return nil
+	}
+	clipRule := model.AlarmRule{
+		ID: "r-clip", TenantID: "t1", Name: "火警自动录像", AlarmType: "FIRE", Level: "CRITICAL", Enabled: true,
+		Conditions: []model.RuleCondition{{Field: "fire", Operator: "==", Value: true}},
+		Actions:    []model.RuleAction{{Type: "RECORD_CAMERA_CLIP", DurationSeconds: 45}},
+	}
+	if _, _, err := e.ValidateRuleDraft(ctx, clipRule); err != nil {
+		t.Fatalf("RECORD_CAMERA_CLIP validation failed: %v", err)
+	}
+	_ = repo.SaveRule(ctx, clipRule)
+	e.RulesChanged("t1")
+	if err := repo.SaveManagedDevice(ctx, model.ManagedDevice{ID: "dev-ok", TenantID: "t1", ProductID: "p1", Name: "正常设备", Status: "ENABLED", AccessKey: "ak-dev-ok"}); err != nil {
+		t.Fatal(err)
+	}
+	send(model.StandardMessage{
+		MessageID: "m-clip", TenantID: "t1", ProductID: "p1", DeviceID: "dev-ok",
+		MessageType: model.PropertyReport, Timestamp: now, Properties: map[string]any{"fire": true},
+	})
+	select {
+	case gotSec := <-clipCh:
+		if gotSec != 45 {
+			t.Fatalf("expected clip duration 45s, got %d", gotSec)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("expected RECORD_CAMERA_CLIP hook to be invoked")
 	}
 }

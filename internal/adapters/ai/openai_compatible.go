@@ -57,10 +57,10 @@ func NewOpenAICompatible(providerID, providerName, baseURL, modelName, apiKey st
 	}, nil
 }
 
-func (o *OpenAICompatible) call(ctx context.Context, system, user string) (string, error) {
+func (o *OpenAICompatible) Chat(ctx context.Context, tenant, question string) (string, error) {
 	msg, err := o.chatModel.Generate(ctx, []*schema.Message{
-		schema.SystemMessage(system),
-		schema.UserMessage(user),
+		schema.SystemMessage("你是消防物联网运维助手。仅依据受控平台数据回答，缺少数据时明确说明，不能直接控制设备。租户：" + tenant),
+		schema.UserMessage(question),
 	})
 	if err != nil {
 		if ctx.Err() != nil {
@@ -75,10 +75,6 @@ func (o *OpenAICompatible) call(ctx context.Context, system, user string) (strin
 		return "", fmt.Errorf("%s returned an empty response", o.providerName)
 	}
 	return msg.Content, nil
-}
-
-func (o *OpenAICompatible) Chat(ctx context.Context, tenant, question string) (string, error) {
-	return o.call(ctx, "你是消防物联网运维助手。仅依据受控平台数据回答，缺少数据时明确说明，不能直接控制设备。租户："+tenant, question)
 }
 
 func (o *OpenAICompatible) Health(ctx context.Context) error {

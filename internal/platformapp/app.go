@@ -143,6 +143,7 @@ func Run() {
 		}
 		camSvc, err := cameras.NewService(cfg.Cameras, cfg.JWTSecret, camStore, log)
 		fatal(log, "initialize cameras module", err)
+		camSvc.SetToolLookups(a.lookupAlarmForCameraTool, a.allowedFloorsForCameraTool)
 		a.cameras = camSvc
 		a.plugins.RegisterModule(camSvc.ModulePlugin())
 		camSvc.Start(a.ctx)
@@ -553,6 +554,7 @@ func (a *app) startAPI() {
 	}
 	if a.cameras != nil && a.cameras.MediaConfigured() {
 		a.deps.CaptureAlarmSnapshot = a.captureAlarmCameraSnapshot
+		a.deps.RecordAlarmClip = a.recordAlarmCameraClip
 	}
 	fatal(log, "install engine dependencies", a.engine.Install(a.deps))
 	a.api = httpapi.NewWithPlugins(cfg, a.engine, a.registry, log, a.plugins)
@@ -579,20 +581,47 @@ func (a *app) startAPI() {
 	fatal(log, "start engine", a.engine.StartWith(a.ctx, components))
 }
 
+func (a *app) resolveAlarmLocation(ctx context.Context, alarm model.Alarm) (floorID, buildingID, unitID string) {
+	if alarm.Location != nil {
+		return alarm.Location.FloorID, alarm.Location.BuildingID, alarm.Location.UnitID
+	}
+	if a.engine.Locator != nil {
+		if loc := a.engine.Locator.AlarmLocation(ctx, alarm.TenantID, alarm.DeviceID, alarm.ComponentID); loc != nil {
+			return loc.FloorID, loc.BuildingID, loc.UnitID
+		}
+	}
+	return "", "", ""
+}
+
+func (a *app) saveAlarmCameraAttachment(ctx context.Context, tenantID, alarmID, prefix, camName, fallbackCamID string, data []byte, contentType, ext, actor string) error {
+	digest := sha256.Sum256(data)
+	cleanName := strings.NewReplacer("/", "_", "\\", "_", ":", "_", " ", "_").Replace(strings.TrimSpace(camName))
+	if cleanName == "" {
+		cleanName = fallbackCamID
+	}
+	att := model.AlarmAttachment{
+		ID:          core.NewAlarmAttachmentID(),
+		Name:        fmt.Sprintf("%s_%s_%s%s", prefix, cleanName, time.Now().Format("20060102_150405"), ext),
+		ContentType: contentType,
+		Size:        int64(len(data)),
+		SHA256:      hex.EncodeToString(digest[:]),
+	}
+	key := model.AlarmAttachmentKey(tenantID, alarmID, att.ID)
+	if _, err := a.archive.PutObject(ctx, model.AlarmAttachmentBucket, key, bytes.NewReader(data), att.Size, contentType); err != nil {
+		return fmt.Errorf("store alarm attachment: %w", err)
+	}
+	if _, err := a.engine.AddAlarmAttachment(ctx, tenantID, alarmID, att, actor); err != nil {
+		a.engine.DeleteObjectLater(ctx, model.AlarmAttachmentBucket, key)
+		return fmt.Errorf("attach alarm record: %w", err)
+	}
+	return nil
+}
+
 func (a *app) captureAlarmCameraSnapshot(ctx context.Context, alarm model.Alarm) error {
 	if a.cameras == nil || !a.cameras.MediaConfigured() || a.archive == nil {
 		return nil
 	}
-	var floorID, buildingID, unitID string
-	if alarm.Location != nil {
-		floorID = alarm.Location.FloorID
-		buildingID = alarm.Location.BuildingID
-		unitID = alarm.Location.UnitID
-	} else if a.engine.Locator != nil {
-		if loc := a.engine.Locator.AlarmLocation(ctx, alarm.TenantID, alarm.DeviceID, alarm.ComponentID); loc != nil {
-			floorID, buildingID, unitID = loc.FloorID, loc.BuildingID, loc.UnitID
-		}
-	}
+	floorID, buildingID, unitID := a.resolveAlarmLocation(ctx, alarm)
 	linked, err := a.cameras.MatchAlarmCameras(ctx, alarm.TenantID, alarm.DeviceID, floorID, buildingID, unitID)
 	if err != nil || len(linked) == 0 {
 		return err
@@ -611,27 +640,63 @@ func (a *app) captureAlarmCameraSnapshot(ctx context.Context, alarm model.Alarm)
 	} else if format != "jpeg" {
 		return fmt.Errorf("unsupported snapshot format %q", format)
 	}
-	digest := sha256.Sum256(data)
-	camName := strings.NewReplacer("/", "_", "\\", "_", ":", "_", " ", "_").Replace(strings.TrimSpace(camMeta.Name))
-	if camName == "" {
-		camName = linked[0].ID
+	return a.saveAlarmCameraAttachment(ctx, alarm.TenantID, alarm.ID, "自动抓拍", camMeta.Name, linked[0].ID, data, contentType, ext, "rule:auto-capture")
+}
+
+func (a *app) recordAlarmCameraClip(ctx context.Context, alarm model.Alarm, seconds int) error {
+	if a.cameras == nil || !a.cameras.MediaConfigured() || a.archive == nil {
+		return nil
 	}
-	att := model.AlarmAttachment{
-		ID:          core.NewAlarmAttachmentID(),
-		Name:        fmt.Sprintf("自动抓拍_%s_%s%s", camName, time.Now().Format("20060102_150405"), ext),
-		ContentType: contentType,
-		Size:        int64(len(data)),
-		SHA256:      hex.EncodeToString(digest[:]),
+	if alarm.Status == "CLOSED" || len(alarm.Attachments) >= model.MaxAlarmAttachments {
+		return nil
 	}
-	key := model.AlarmAttachmentKey(alarm.TenantID, alarm.ID, att.ID)
-	if _, err := a.archive.PutObject(ctx, model.AlarmAttachmentBucket, key, bytes.NewReader(data), att.Size, contentType); err != nil {
+	floorID, buildingID, unitID := a.resolveAlarmLocation(ctx, alarm)
+	linked, err := a.cameras.MatchAlarmCameras(ctx, alarm.TenantID, alarm.DeviceID, floorID, buildingID, unitID)
+	if err != nil || len(linked) == 0 {
 		return err
 	}
-	if _, err := a.engine.AddAlarmAttachment(ctx, alarm.TenantID, alarm.ID, att, "rule:auto-capture"); err != nil {
-		a.engine.DeleteObjectLater(ctx, model.AlarmAttachmentBucket, key)
-		return err
+	tenantID, alarmID, cameraID := alarm.TenantID, alarm.ID, linked[0].ID
+	onComplete := func(camMeta cameras.Camera, data []byte, clipErr error) {
+		if clipErr != nil || len(data) == 0 {
+			if a.log != nil {
+				a.log.Warn("rule auto camera clip finalize failed", "alarmId", alarmID, "cameraId", cameraID, "error", clipErr)
+			}
+			return
+		}
+		if http.DetectContentType(data) != "video/mp4" {
+			if a.log != nil {
+				a.log.Warn("rule auto camera clip produced invalid mp4", "alarmId", alarmID, "cameraId", cameraID, "size", len(data))
+			}
+			return
+		}
+		saveCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		if err := a.saveAlarmCameraAttachment(saveCtx, tenantID, alarmID, "自动录像", camMeta.Name, cameraID, data, "video/mp4", ".mp4", "rule:auto-clip"); err != nil && a.log != nil {
+			a.log.Warn("rule auto camera clip save failed", "alarmId", alarmID, "cameraId", cameraID, "error", err)
+		}
 	}
-	return nil
+	return a.cameras.StartAlarmClipRecord(ctx, tenantID, cameraID, seconds, model.MaxAlarmAttachmentSize, onComplete)
+}
+
+func (a *app) lookupAlarmForCameraTool(ctx context.Context, tenantID, alarmID string) (string, string, string, string, error) {
+	alarm, err := a.engine.Repo.GetAlarm(ctx, tenantID, alarmID)
+	if err != nil {
+		return "", "", "", "", err
+	}
+	floorID, buildingID, unitID := a.resolveAlarmLocation(ctx, alarm)
+	return alarm.DeviceID, floorID, buildingID, unitID, nil
+}
+
+func (a *app) allowedFloorsForCameraTool(ctx context.Context, tenantID string) map[string]bool {
+	scope, ok := devicescope.FromContext(ctx)
+	if !ok || scope.All || scope.Tenant != tenantID || a.engine.Locator == nil {
+		return nil
+	}
+	state, err := a.engine.Locator.Snapshot(ctx, tenantID)
+	if err != nil {
+		return nil
+	}
+	return scope.AllowedFloors(state)
 }
 
 func (a *app) startAccess() {
@@ -709,7 +774,9 @@ func (a *app) startJobs() {
 		if cfg.InspectionScheduleAt != "" {
 			if hour, minute, err := config.ParseDailyHHMM(cfg.InspectionScheduleAt); err == nil {
 				a.log.Info("daily scheduled smart inspection enabled", "dailyAt", cfg.InspectionScheduleAt, "timezone", "Asia/Shanghai")
-				a.runBg(func() { a.runDailyInspectionSchedule(ctx, hour, minute) })
+				engine.RunSingletonLoop(ctx, "smart-inspection-daily", func(leaderCtx context.Context) {
+					a.runDailyInspectionSchedule(leaderCtx, hour, minute)
+				})
 			}
 		} else if cfg.InspectionScheduleInterval > 0 {
 			interval := cfg.InspectionScheduleInterval
@@ -832,6 +899,9 @@ func (a *app) serve() {
 	case <-bgDone:
 	case <-time.After(5 * time.Second):
 		log.Warn("background loops did not finish within shutdown grace window")
+	}
+	if a.cameras != nil {
+		a.cameras.Close()
 	}
 	if err := a.realtime.Close(); err != nil {
 		log.Warn("close realtime publisher", "error", err)

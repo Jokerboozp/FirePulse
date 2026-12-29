@@ -188,7 +188,7 @@ func (s *Server) knowledgeDocumentDetail(w http.ResponseWriter, r *http.Request)
 		s.fail(w, r, err, "")
 		return
 	}
-	inspector, ok := s.engine.KB.(ports.InspectableKnowledgeBase)
+	inspector, ok := s.engine.KB.(ports.KnowledgeDocumentManager)
 	if !ok {
 		problem(w, http.StatusNotImplemented, "the configured knowledge index does not expose stored chunks")
 		return

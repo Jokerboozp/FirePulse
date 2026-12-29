@@ -29,8 +29,9 @@ func TestRegisteredRoutesMatchSnapshot(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if string(current) != doc {
-		t.Fatalf("docs/API.md is out of date; run with IOT_UPDATE_ROUTES=1 if intended\n%s", diffLines(string(current), doc))
+	normalized := strings.ReplaceAll(string(current), "\r\n", "\n")
+	if normalized != doc {
+		t.Fatalf("docs/API.md is out of date; run with IOT_UPDATE_ROUTES=1 if intended\n%s", diffLines(normalized, doc))
 	}
 }
 

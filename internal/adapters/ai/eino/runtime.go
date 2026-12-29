@@ -42,8 +42,8 @@ type Options struct {
 }
 
 // Runtime implements ports.AIWorkflowRuntime, ports.AIWorkflowManager,
-// ports.AIWorkflowAdminManager, ports.AIWorkflowProviderRuntime, and
-// ports.AIWorkflowRunManager directly inside the Go process using CloudWeGo Eino.
+// ports.AIWorkflowProviderRuntime, and ports.AIWorkflowRunManager directly
+// inside the Go process using CloudWeGo Eino.
 type Runtime struct {
 	scenes        map[string]bool
 	engine        *core.Engine
@@ -69,7 +69,6 @@ type Runtime struct {
 var (
 	_ ports.AIWorkflowRuntime         = (*Runtime)(nil)
 	_ ports.AIWorkflowManager         = (*Runtime)(nil)
-	_ ports.AIWorkflowAdminManager    = (*Runtime)(nil)
 	_ ports.AIWorkflowProviderRuntime = (*Runtime)(nil)
 	_ ports.AIWorkflowRunManager      = (*Runtime)(nil)
 )

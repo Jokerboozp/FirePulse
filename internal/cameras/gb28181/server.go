@@ -23,6 +23,7 @@ type Config struct {
 	SIPHost         string
 	SIPPort         int
 	DefaultPassword string
+	RequireAuth     bool
 }
 
 // DeviceAuth resolves a registered GB/T 28181 device's expected password and enabled status.
@@ -75,7 +76,12 @@ type Server struct {
 	nonces        map[string]nonceEntry
 	transports    map[string]string // gbDeviceID -> "UDP" | "TCP"
 	dialogs       map[string]*playDialog
-	recordWaiters map[string]chan recordBatch
+	recordWaiters map[string]recordWaiter
+}
+
+type recordWaiter struct {
+	remoteIP string
+	ch       chan recordBatch
 }
 
 type recordBatch struct {
@@ -132,7 +138,7 @@ func NewServer(cfg Config, cb Callbacks, log *slog.Logger) (*Server, error) {
 		nonces:        map[string]nonceEntry{},
 		transports:    map[string]string{},
 		dialogs:       map[string]*playDialog{},
-		recordWaiters: map[string]chan recordBatch{},
+		recordWaiters: map[string]recordWaiter{},
 	}
 	srv.OnRegister(s.handleRegister)
 	srv.OnMessage(s.handleMessage)
@@ -291,6 +297,11 @@ func (s *Server) handleRegister(req *sip.Request, tx sip.ServerTransaction) {
 	if password == "" {
 		password = s.cfg.DefaultPassword
 	}
+	if password == "" && s.cfg.RequireAuth {
+		s.log.Warn("gb28181 reject passwordless device registration", "deviceId", deviceID)
+		_ = tx.Respond(sip.NewResponseFromRequest(req, sip.StatusForbidden, "SIP Password Required", nil))
+		return
+	}
 
 	if password != "" {
 		sendChallenge := func() {
@@ -351,7 +362,9 @@ func (s *Server) handleRegister(req *sip.Request, tx sip.ServerTransaction) {
 }
 
 func (s *Server) handleMessage(req *sip.Request, tx sip.ServerTransaction) {
-	_ = tx.Respond(sip.NewResponseFromRequest(req, sip.StatusOK, "OK", nil))
+	if tx != nil {
+		_ = tx.Respond(sip.NewResponseFromRequest(req, sip.StatusOK, "OK", nil))
+	}
 	body := req.Body()
 	if len(body) == 0 {
 		return
@@ -383,11 +396,11 @@ func (s *Server) handleMessage(req *sip.Request, tx sip.ServerTransaction) {
 		}
 	case "recordinfo":
 		s.mu.Lock()
-		ch := s.recordWaiters[env.SN]
+		waiter, ok := s.recordWaiters[env.SN]
 		s.mu.Unlock()
-		if ch != nil {
+		if ok && (waiter.remoteIP == "" || waiter.remoteIP == remoteIP) {
 			select {
-			case ch <- recordBatch{sumNum: env.SumNum, items: env.RecordList}:
+			case waiter.ch <- recordBatch{sumNum: env.SumNum, items: env.RecordList}:
 			default:
 			}
 		}
@@ -491,7 +504,7 @@ func (s *Server) QueryRecordInfo(ctx context.Context, gbDeviceID, channelID, rem
 	snKey := strconv.FormatUint(uint64(sn), 10)
 	ch := make(chan recordBatch, 16)
 	s.mu.Lock()
-	s.recordWaiters[snKey] = ch
+	s.recordWaiters[snKey] = recordWaiter{remoteIP: remoteIP, ch: ch}
 	s.mu.Unlock()
 	defer func() {
 		s.mu.Lock()

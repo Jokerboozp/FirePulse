@@ -17,16 +17,53 @@ const attachments = computed(() => props.alarm.attachments || [])
 const editable = computed(() => props.alarm.status !== 'CLOSED')
 const base = computed(() => `/api/v1/alarms/${encodeURIComponent(props.alarm.alarmId)}/attachments`)
 
-async function upload(event) {
-  const file = event.target.files?.[0]
-  event.target.value = ''
-  if (!file) return
-  if (file.size > 20 << 20) {
-    UiMessage.warning('附件不能超过 20 MiB')
-    return
+// 移动端直拍或超大图片（含 iOS HEIC）在上传前尝试经画布缩放并转码为 JPEG，
+// 降低移动端弱网上传耗时并提升云端多模态复核命中率；不支持画布解码时退回原文件。
+async function prepareImageUpload(file, fromCamera) {
+  const type = String(file.type || '').toLowerCase()
+  const isImage = type.startsWith('image/') || /\.(heic|heif|jpg|jpeg|png|webp)$/i.test(file.name || '')
+  const needsTranscode = isImage && (fromCamera || (type !== 'image/jpeg' && type !== 'image/png') || file.size > 1536 * 1024)
+  if (!needsTranscode || typeof document === 'undefined' || typeof Image === 'undefined') return file
+  const objectUrl = URL.createObjectURL(file)
+  try {
+    const img = await new Promise((resolve, reject) => {
+      const el = new Image()
+      el.onload = () => resolve(el)
+      el.onerror = reject
+      el.src = objectUrl
+    })
+    const maxEdge = 1600
+    const scale = Math.min(1, maxEdge / Math.max(img.naturalWidth || 1, img.naturalHeight || 1))
+    const width = Math.max(1, Math.round((img.naturalWidth || 1) * scale))
+    const height = Math.max(1, Math.round((img.naturalHeight || 1) * scale))
+    const canvas = document.createElement('canvas')
+    canvas.width = width
+    canvas.height = height
+    const ctx = canvas.getContext('2d')
+    if (!ctx) return file
+    ctx.drawImage(img, 0, 0, width, height)
+    const blob = await new Promise(resolve => canvas.toBlob(resolve, 'image/jpeg', 0.82))
+    if (!blob || (type === 'image/jpeg' && blob.size >= file.size)) return file
+    const baseName = (file.name || '现场照片').replace(/\.[^./\\]+$/, '')
+    return new File([blob], `${baseName}.jpg`, { type: 'image/jpeg', lastModified: Date.now() })
+  } catch {
+    return file
+  } finally {
+    URL.revokeObjectURL(objectUrl)
   }
+}
+
+async function upload(event, fromCamera = false) {
+  const rawFile = event.target.files?.[0]
+  event.target.value = ''
+  if (!rawFile) return
   uploading.value = true
   try {
+    const file = await prepareImageUpload(rawFile, fromCamera)
+    if (file.size > 20 << 20) {
+      UiMessage.warning('附件不能超过 20 MiB')
+      return
+    }
     const body = new FormData()
     body.append('file', file)
     const updated = await api(base.value, { method: 'POST', body })
@@ -84,8 +121,8 @@ function remove(att) {
         <strong>现场附件</strong>
         <template v-if="editable && attachments.length < 10">
           <div class="attachment-upload-actions">
-            <input ref="cameraInput" type="file" accept="image/*" capture="environment" hidden @change="upload" />
-            <input ref="input" type="file" accept="image/png,image/jpeg,application/pdf,video/mp4" hidden @change="upload" />
+            <input ref="cameraInput" type="file" accept="image/*" capture="environment" hidden @change="event => upload(event, true)" />
+            <input ref="input" type="file" accept="image/png,image/jpeg,application/pdf,video/mp4" hidden @change="event => upload(event, false)" />
             <ui-button
               v-permission="'POST /api/v1/alarms/:id/attachments'"
               plain

@@ -43,6 +43,26 @@ func (e *Engine) SetIdentity(id string) {
 // The holder of lease schedule/<name> runs it; others stand by and take over
 // when the lease expires. Losing the lease cancels a running fn.
 func (e *Engine) RunSingleton(ctx context.Context, name string, interval time.Duration, fn func(context.Context) error) {
+	e.RunSingletonLoop(ctx, name, func(leaderCtx context.Context) {
+		ticker := time.NewTicker(interval)
+		defer ticker.Stop()
+		for {
+			if err := fn(leaderCtx); err != nil && leaderCtx.Err() == nil && e.Log != nil {
+				e.Log.Error("singleton job failed", "job", name, "error", err)
+			}
+			select {
+			case <-leaderCtx.Done():
+				return
+			case <-ticker.C:
+			}
+		}
+	})
+}
+
+// RunSingletonLoop runs a long-lived loop fn on exactly one process of the
+// cluster under lease schedule/<name>, cancelling leaderCtx when the lease is
+// lost or ctx ends.
+func (e *Engine) RunSingletonLoop(ctx context.Context, name string, fn func(context.Context)) {
 	ttl, renew := singletonTTL, singletonRenew
 	go func() {
 		resource := "schedule/" + name
@@ -59,18 +79,7 @@ func (e *Engine) RunSingleton(ctx context.Context, name string, interval time.Du
 			done := make(chan struct{})
 			go func() {
 				defer close(done)
-				ticker := time.NewTicker(interval)
-				defer ticker.Stop()
-				for {
-					if err := fn(leaderCtx); err != nil && leaderCtx.Err() == nil && e.Log != nil {
-						e.Log.Error("singleton job failed", "job", name, "error", err)
-					}
-					select {
-					case <-leaderCtx.Done():
-						return
-					case <-ticker.C:
-					}
-				}
+				fn(leaderCtx)
 			}()
 			// Renew until the lease is lost; a changed token means another
 			// process took over after an expiry, so this one must stop.

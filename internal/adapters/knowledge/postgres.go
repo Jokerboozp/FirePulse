@@ -66,9 +66,8 @@ var (
 	_ ports.KnowledgeBase            = (*Postgres)(nil)
 	_ ports.FilteredKnowledgeBase    = (*Postgres)(nil)
 	_ ports.BatchKnowledgeBase       = (*Postgres)(nil)
-	_ ports.InspectableKnowledgeBase = (*Postgres)(nil)
+	_ ports.KnowledgeDocumentManager = (*Postgres)(nil)
 	_ ports.RebuildableKnowledgeBase = (*Postgres)(nil)
-	_ ports.KnowledgeDocumentDeleter = (*Postgres)(nil)
 )
 
 func NewPostgres(pool *pgxpool.Pool, embedder ports.Embedder, options PostgresOptions) *Postgres {
@@ -104,9 +103,6 @@ func (p *Postgres) EmbeddingModel() string {
 func (p *Postgres) configured() error {
 	if p.pool == nil {
 		return errors.New("knowledge PostgreSQL pool is not configured")
-	}
-	if p.embedder == nil {
-		return errors.New("knowledge embedding API is not configured")
 	}
 	// pgvector HNSW supports up to 2000 dimensions for single precision vectors.
 	if p.options.Dimensions < 1 || p.options.Dimensions > 2000 {
@@ -162,12 +158,25 @@ func (p *Postgres) indexBatch(ctx context.Context, inputs []ports.KnowledgeIndex
 		seen[input.ChunkID] = true
 		texts[i] = string(input.Content)
 	}
-	vectors, err := p.embedder.Embed(ctx, texts, ports.EmbedDocument)
-	if err != nil {
-		return fmt.Errorf("knowledge embedding: %w", err)
-	}
-	if err = validateVectors(vectors, len(inputs), p.options.Dimensions); err != nil {
-		return err
+	var vectors [][]float32
+	if p.embedder != nil {
+		var embedErr error
+		vectors, embedErr = p.embedder.Embed(ctx, texts, ports.EmbedDocument)
+		if embedErr == nil {
+			embedErr = validateVectors(vectors, len(inputs), p.options.Dimensions)
+		}
+		if embedErr != nil {
+			p.mu.Lock()
+			rebuilding := p.pending != ""
+			p.mu.Unlock()
+			// Explicit vector index rebuilds must fail loudly; regular document
+			// uploads fall back to text-only (NULL embedding) when the optional
+			// embedding service is absent so pg_bigm keyword search still works.
+			if rebuilding || ctx.Err() != nil {
+				return fmt.Errorf("knowledge embedding: %w", embedErr)
+			}
+			vectors = nil
+		}
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -212,8 +221,12 @@ func (p *Postgres) indexBatch(ctx context.Context, inputs []ports.KnowledgeIndex
 		if start < 0 || end-start != count || input.OverlapChars < 0 || input.OverlapChars > count {
 			return errors.New("knowledge chunk has invalid character positions")
 		}
+		var vec any
+		if len(vectors) > i {
+			vec = vectorLiteral(vectors[i])
+		}
 		batch.Queue(upsertChunkSQL,
-			versionID, input.TenantID, input.WorkflowID, input.DocumentID, input.ChunkID, strings.TrimSpace(input.ProductID), strings.TrimSpace(input.Category), normalizedValues(input.Tags), max(input.ChunkIndex, 1), start, end, count, input.OverlapChars, texts[i], p.options.Dimensions, vectorLiteral(vectors[i]))
+			versionID, input.TenantID, input.WorkflowID, input.DocumentID, input.ChunkID, strings.TrimSpace(input.ProductID), strings.TrimSpace(input.Category), normalizedValues(input.Tags), max(input.ChunkIndex, 1), start, end, count, input.OverlapChars, texts[i], p.options.Dimensions, vec)
 	}
 	br := tx.SendBatch(ctx, batch)
 	for range inputs {
@@ -269,7 +282,7 @@ func (p *Postgres) createVersion(ctx context.Context, tx pgx.Tx, status string) 
 	}
 	// A partial expression index keeps every model and dimension isolated.
 	name := pgx.Identifier{"ai_knowledge_hnsw_" + strings.ReplaceAll(id, "-", "")}.Sanitize()
-	query := fmt.Sprintf(`CREATE INDEX %s ON ai_knowledge_chunk USING hnsw ((embedding::public.vector(%d)) public.vector_cosine_ops) WHERE version_id='%s'`, name, p.options.Dimensions, id)
+	query := fmt.Sprintf(`CREATE INDEX %s ON ai_knowledge_chunk USING hnsw ((embedding::public.vector(%d)) public.vector_cosine_ops) WHERE version_id='%s' AND embedding IS NOT NULL`, name, p.options.Dimensions, id)
 	if _, err = tx.Exec(ctx, query); err != nil {
 		return "", fmt.Errorf("create knowledge cosine index: %w", err)
 	}
@@ -673,6 +686,9 @@ func (p *Postgres) SearchKnowledge(ctx context.Context, input ports.KnowledgeSea
 
 	// A slow or failing vector service must not stall or fail every AI run;
 	// retrieval then continues on pg_bigm full-text search alone.
+	if p.embedder == nil {
+		return p.keywordSearch(ctx, input.Question, where, args, poolLimit, limit, input.MinScore, useBigm)
+	}
 	embedCtx, cancel := context.WithTimeout(ctx, queryEmbeddingTimeout)
 	vectors, err := p.embedder.Embed(embedCtx, []string{input.Question}, ports.EmbedQuery)
 	cancel()
@@ -886,7 +902,7 @@ WITH semantic_hits AS (
 	       greatest(0, least(1, 1 - (%s)))::float8 AS sem_score,
 	       row_number() OVER (ORDER BY %s) AS rn
 	FROM ai_knowledge_chunk
-	WHERE %s
+	WHERE %s AND embedding IS NOT NULL
 	ORDER BY %s
 	LIMIT $7
 ),
@@ -1017,7 +1033,7 @@ func (p *Postgres) ListKnowledgeChunks(ctx context.Context, tenant, documentID s
 	if version == "" {
 		return []model.KnowledgeChunk{}, nil
 	}
-	rows, err := p.pool.Query(ctx, `SELECT document_id,chunk_id,chunk_index,start_char,end_char,character_count,overlap_chars,content FROM ai_knowledge_chunk WHERE version_id=$1 AND tenant_id=$2 AND ($3='' OR document_id=$3) AND EXISTS(SELECT 1 FROM ai_knowledge_doc d WHERE d.id=ai_knowledge_chunk.document_id AND d.tenant_id=ai_knowledge_chunk.tenant_id AND d.workflow_id=ai_knowledge_chunk.workflow_id AND d.status<>'DELETING') ORDER BY document_id,chunk_index,chunk_id`, version, tenant, documentID)
+	rows, err := p.pool.Query(ctx, `SELECT document_id,chunk_id,chunk_index,start_char,end_char,character_count,overlap_chars,content,(embedding IS NOT NULL) FROM ai_knowledge_chunk WHERE version_id=$1 AND tenant_id=$2 AND ($3='' OR document_id=$3) AND EXISTS(SELECT 1 FROM ai_knowledge_doc d WHERE d.id=ai_knowledge_chunk.document_id AND d.tenant_id=ai_knowledge_chunk.tenant_id AND d.workflow_id=ai_knowledge_chunk.workflow_id AND d.status<>'DELETING') ORDER BY document_id,chunk_index,chunk_id`, version, tenant, documentID)
 	if err != nil {
 		return nil, err
 	}
@@ -1025,10 +1041,9 @@ func (p *Postgres) ListKnowledgeChunks(ctx context.Context, tenant, documentID s
 	out := []model.KnowledgeChunk{}
 	for rows.Next() {
 		var chunk model.KnowledgeChunk
-		if err = rows.Scan(&chunk.DocumentID, &chunk.ChunkID, &chunk.Index, &chunk.StartChar, &chunk.EndChar, &chunk.CharacterCount, &chunk.OverlapChars, &chunk.Content); err != nil {
+		if err = rows.Scan(&chunk.DocumentID, &chunk.ChunkID, &chunk.Index, &chunk.StartChar, &chunk.EndChar, &chunk.CharacterCount, &chunk.OverlapChars, &chunk.Content, &chunk.Vectorized); err != nil {
 			return nil, err
 		}
-		chunk.Vectorized = true
 		out = append(out, chunk)
 	}
 	return out, rows.Err()

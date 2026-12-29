@@ -30,10 +30,11 @@ const (
 	ScopeQuerySimilarAlarms   = "mcp:tool:query_similar_alarms"
 	ScopeQueryKnowledgeBase   = "mcp:tool:query_knowledge_base"
 	ScopeCreateRuleDraft      = "mcp:tool:create_rule_draft"
+	ScopeQueryCameras         = "mcp:tool:query_cameras"
 )
 
 func MCPToolScopes() []string {
-	return []string{ScopeQuerySystemOverview, ScopeQueryDeviceLatest, ScopeQueryAlarmList, ScopeQueryAlarmDetail, ScopeQueryPropertyHistory, ScopeQuerySimilarAlarms, ScopeQueryKnowledgeBase, ScopeCreateRuleDraft}
+	return []string{ScopeQuerySystemOverview, ScopeQueryDeviceLatest, ScopeQueryAlarmList, ScopeQueryAlarmDetail, ScopeQueryPropertyHistory, ScopeQuerySimilarAlarms, ScopeQueryKnowledgeBase, ScopeCreateRuleDraft, ScopeQueryCameras}
 }
 
 func ContextWithClaims(ctx context.Context, claims Claims) context.Context {

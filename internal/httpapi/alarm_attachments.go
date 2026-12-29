@@ -2,6 +2,7 @@ package httpapi
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -100,7 +101,7 @@ func (s *Server) loadAttachableAlarm(w http.ResponseWriter, r *http.Request, ten
 	return alarm, true
 }
 
-func (s *Server) persistAlarmAttachment(w http.ResponseWriter, r *http.Request, c auth.Claims, alarmID, name string, data []byte, contentType, ext, logMsg, errMsg string, extraLogArgs ...any) {
+func (s *Server) saveAlarmAttachmentBytes(ctx context.Context, tenantID, alarmID, actor, name string, data []byte, contentType, ext string) (model.Alarm, model.AlarmAttachment, bool, error) {
 	digest := sha256.Sum256(data)
 	att := model.AlarmAttachment{
 		ID:          core.NewAlarmAttachmentID(),
@@ -109,17 +110,28 @@ func (s *Server) persistAlarmAttachment(w http.ResponseWriter, r *http.Request, 
 		Size:        int64(len(data)),
 		SHA256:      hex.EncodeToString(digest[:]),
 	}
-	key := model.AlarmAttachmentKey(c.TenantID, alarmID, att.ID)
-	if _, err := s.engine.Archive.PutObject(r.Context(), model.AlarmAttachmentBucket, key, bytes.NewReader(data), att.Size, contentType); err != nil {
-		args := append([]any{"alarmId", alarmID}, extraLogArgs...)
-		args = append(args, "error", err)
-		s.log.ErrorContext(r.Context(), logMsg, args...)
-		problem(w, 502, errMsg)
-		return
+	key := model.AlarmAttachmentKey(tenantID, alarmID, att.ID)
+	if _, err := s.engine.Archive.PutObject(ctx, model.AlarmAttachmentBucket, key, bytes.NewReader(data), att.Size, contentType); err != nil {
+		return model.Alarm{}, att, true, err
 	}
-	alarm, err := s.engine.AddAlarmAttachment(r.Context(), c.TenantID, alarmID, att, c.Username)
+	alarm, err := s.engine.AddAlarmAttachment(ctx, tenantID, alarmID, att, actor)
 	if err != nil {
-		s.engine.DeleteObjectLater(r.Context(), model.AlarmAttachmentBucket, key)
+		s.engine.DeleteObjectLater(ctx, model.AlarmAttachmentBucket, key)
+		return model.Alarm{}, att, false, err
+	}
+	return alarm, att, false, nil
+}
+
+func (s *Server) persistAlarmAttachment(w http.ResponseWriter, r *http.Request, c auth.Claims, alarmID, name string, data []byte, contentType, ext, logMsg, errMsg string, extraLogArgs ...any) {
+	alarm, _, storageErr, err := s.saveAlarmAttachmentBytes(r.Context(), c.TenantID, alarmID, c.Username, name, data, contentType, ext)
+	if err != nil {
+		if storageErr {
+			args := append([]any{"alarmId", alarmID}, extraLogArgs...)
+			args = append(args, "error", err)
+			s.log.ErrorContext(r.Context(), logMsg, args...)
+			problem(w, 502, errMsg)
+			return
+		}
 		s.attachmentProblem(w, r, err)
 		return
 	}

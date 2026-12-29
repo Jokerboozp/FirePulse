@@ -108,6 +108,15 @@ func (e *Service) buildAlarmContext(ctx context.Context, alarm model.Alarm) alar
 		domainEvidence []plugin.EvidenceBlock
 		providers      []model.PluginResult
 	)
+	scanCache := &diagnosisScanCache{
+		repo:           e.engine.Repo,
+		loadCtx:        ctx,
+		tenantID:       alarm.TenantID,
+		deviceID:       alarm.DeviceID,
+		excludeAlarmID: alarm.ID,
+		now:            diagnosisNow(alarm.LastTriggeredAt),
+	}
+	ctx = withDiagnosisScanCache(ctx, scanCache)
 	var wg sync.WaitGroup
 	wg.Add(1)
 	go func() {
@@ -178,6 +187,81 @@ func (e *Service) buildAlarmContext(ctx context.Context, alarm model.Alarm) alar
 
 type diagnosisProductKey struct{}
 type diagnosisAlarmKey struct{}
+type diagnosisScanCacheKey struct{}
+
+type alarmWindowSnapshot struct {
+	once      sync.Once
+	alarms    []model.Alarm
+	truncated bool
+	err       error
+}
+
+// diagnosisScanCache shares bounded alarm-window scans across alarmDispositionHistory
+// and DiagnosisProviders running concurrently within one buildAlarmContext call.
+type diagnosisScanCache struct {
+	repo           ports.Repository
+	loadCtx        context.Context
+	tenantID       string
+	deviceID       string
+	excludeAlarmID string
+	now            int64
+	shareTenant2h  bool
+
+	device90d alarmWindowSnapshot
+	tenant2h  alarmWindowSnapshot
+}
+
+func withDiagnosisScanCache(ctx context.Context, cache *diagnosisScanCache) context.Context {
+	if cache == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, diagnosisScanCacheKey{}, cache)
+}
+
+func diagnosisScanCacheFrom(ctx context.Context) *diagnosisScanCache {
+	c, _ := ctx.Value(diagnosisScanCacheKey{}).(*diagnosisScanCache)
+	return c
+}
+
+func (c *diagnosisScanCache) matchesDevice(tenantID, deviceID, alarmID string, now int64) bool {
+	return c != nil && c.tenantID == tenantID && c.deviceID == deviceID && c.excludeAlarmID == alarmID && c.now == now
+}
+
+func (c *diagnosisScanCache) matchesTenant2h(tenantID, alarmID string, now int64) bool {
+	return c != nil && c.shareTenant2h && c.tenantID == tenantID && c.excludeAlarmID == alarmID && c.now == now
+}
+
+func (c *diagnosisScanCache) loadWindow(slot *alarmWindowSnapshot, filter ports.AlarmFilter) ([]model.Alarm, bool, error) {
+	slot.once.Do(func() {
+		fetchCtx, cancel := context.WithTimeout(c.loadCtx, 5*time.Second)
+		defer cancel()
+		var list []model.Alarm
+		truncated, err := scanAlarmWindow(fetchCtx, c.repo, filter, c.excludeAlarmID, alarmContextHistoryScan, func(a model.Alarm) bool {
+			list = append(list, a)
+			return true
+		})
+		slot.alarms, slot.truncated, slot.err = list, truncated, err
+	})
+	return slot.alarms, slot.truncated, slot.err
+}
+
+func (c *diagnosisScanCache) deviceWindow90d(ctx context.Context) ([]model.Alarm, bool, error) {
+	since := time.UnixMilli(c.now).Add(-alarmContextHistoryWindow).UnixMilli()
+	alarms, truncated, err := c.loadWindow(&c.device90d, ports.AlarmFilter{TenantID: c.tenantID, DeviceID: c.deviceID, Start: since, End: c.now})
+	if err == nil && ctx.Err() != nil {
+		return nil, false, ctx.Err()
+	}
+	return alarms, truncated, err
+}
+
+func (c *diagnosisScanCache) tenantWindow2h(ctx context.Context) ([]model.Alarm, bool, error) {
+	since := c.now - alarmContextSiteWindowMs
+	alarms, truncated, err := c.loadWindow(&c.tenant2h, ports.AlarmFilter{TenantID: c.tenantID, Start: since, End: c.now})
+	if err == nil && ctx.Err() != nil {
+		return nil, false, ctx.Err()
+	}
+	return alarms, truncated, err
+}
 
 func withDiagnosisProduct(ctx context.Context, product *model.Product) context.Context {
 	if product == nil {
@@ -231,10 +315,20 @@ func (e *Service) collectDomainEvidence(ctx context.Context, alarm model.Alarm, 
 		req.Metadata = product.Metadata
 	}
 	matched := make([]plugin.DiagnosisProvider, 0, len(providers))
+	hasWater, hasSpatial := false, false
 	for _, provider := range providers {
 		if provider.Match(req) {
 			matched = append(matched, provider)
+			switch provider.ID() {
+			case "water_system_correlation":
+				hasWater = true
+			case "spatial_storm_correlation":
+				hasSpatial = true
+			}
 		}
+	}
+	if cache := diagnosisScanCacheFrom(ctx); cache != nil && hasWater && hasSpatial {
+		cache.shareTenant2h = true
 	}
 	statuses := make([]model.PluginResult, len(matched))
 	results := make([]plugin.EvidenceBlock, len(matched))
@@ -462,10 +556,11 @@ var errAlarmScanLimit = errors.New("alarm scan limit")
 // alarmDispositionHistory counts how this device's earlier alarms of the same
 // type were verified on site in the last 90 days.
 func (e *Service) alarmDispositionHistory(ctx context.Context, alarm model.Alarm) map[string]any {
-	since := time.UnixMilli(alarm.LastTriggeredAt).Add(-alarmContextHistoryWindow).UnixMilli()
 	results := map[string]int{}
 	total, verified := 0, 0
-	truncated, err := scanAlarmWindow(ctx, e.engine.Repo, ports.AlarmFilter{TenantID: alarm.TenantID, DeviceID: alarm.DeviceID, Start: since, End: alarm.LastTriggeredAt}, alarm.ID, alarmContextHistoryScan, func(a model.Alarm) bool {
+	var truncated bool
+	var err error
+	visit := func(a model.Alarm) bool {
 		if a.AlarmType != alarm.AlarmType {
 			return true
 		}
@@ -475,7 +570,20 @@ func (e *Service) alarmDispositionHistory(ctx context.Context, alarm model.Alarm
 			results[a.Disposition.Result]++
 		}
 		return true
-	})
+	}
+	now := diagnosisNow(alarm.LastTriggeredAt)
+	if cache := diagnosisScanCacheFrom(ctx); cache.matchesDevice(alarm.TenantID, alarm.DeviceID, alarm.ID, now) {
+		var alarms []model.Alarm
+		alarms, truncated, err = cache.deviceWindow90d(ctx)
+		if err == nil {
+			for _, a := range alarms {
+				visit(a)
+			}
+		}
+	} else {
+		since := time.UnixMilli(alarm.LastTriggeredAt).Add(-alarmContextHistoryWindow).UnixMilli()
+		truncated, err = scanAlarmWindow(ctx, e.engine.Repo, ports.AlarmFilter{TenantID: alarm.TenantID, DeviceID: alarm.DeviceID, Start: since, End: alarm.LastTriggeredAt}, alarm.ID, alarmContextHistoryScan, visit)
+	}
 	if err != nil {
 		return nil
 	}

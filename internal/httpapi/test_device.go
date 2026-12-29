@@ -29,11 +29,10 @@ func (s *Server) provisionTestDevice(w http.ResponseWriter, r *http.Request) {
 	tenantID := claims(r).TenantID
 	scope := testDeviceScope(tenantID)
 	now := time.Now().UnixMilli()
-	protocolID := "protocol_test_device_" + scope
 	productID := "product_test_device_" + scope
 	deviceID := "device_test_device_" + scope
 
-	pkg, packageCreated, err := s.ensureTestProtocolPackage(r.Context(), tenantID, protocolID, in.Reset, now)
+	pkg, packageCreated, err := s.ensureTestStandardProtocol(r.Context(), tenantID, now)
 	if err != nil {
 		s.fail(w, r, err, "")
 		return
@@ -86,38 +85,35 @@ func testDeviceScope(tenantID string) string {
 	return hex.EncodeToString(sum[:4])
 }
 
-func testProtocolPackage(tenantID, id string, now int64) model.ProtocolPackage {
-	return model.ProtocolPackage{
-		ID:            id,
+func (s *Server) ensureTestStandardProtocol(ctx context.Context, tenantID string, now int64) (model.ProtocolPackage, bool, error) {
+	_, err := s.engine.Repo.GetProtocolRelease(ctx, tenantID, parser.StandardProtocolID, "1.0.0")
+	created := err != nil
+	if err := s.onboarding.EnsureStandardRelease(ctx, tenantID); err != nil {
+		return model.ProtocolPackage{}, false, err
+	}
+	release, err := s.engine.Repo.GetProtocolRelease(ctx, tenantID, parser.StandardProtocolID, "1.0.0")
+	if err != nil {
+		return model.ProtocolPackage{}, false, err
+	}
+	createdAt := release.CreatedAt
+	if createdAt == 0 {
+		createdAt = now
+	}
+	pkg := model.ProtocolPackage{
+		ID:            onboarding.StandardPackageID,
 		TenantID:      tenantID,
-		Name:          "测试设备标准 JSON 协议",
-		Version:       "1.0.0",
-		Protocol:      parser.StandardProtocolID,
-		Transport:     "HTTP",
-		PayloadFormat: "json",
-		ParserType:    parser.StandardParserName,
-		Status:        "PUBLISHED",
-		Description:   "系统生成的标准协议包，用于验证报文、解析、规则和告警链路。",
-		CreatedAt:     now,
+		Name:          "平台标准 JSON 协议",
+		Version:       release.Version,
+		Protocol:      release.ProtocolID,
+		Transport:     release.Transport,
+		PayloadFormat: release.PayloadFormat,
+		ParserType:    release.ParserType,
+		Status:        release.Status,
+		Description:   "系统内置标准 JSON 协议版本，用于验证报文、解析、规则和告警链路。",
+		CreatedAt:     createdAt,
 		UpdatedAt:     now,
 	}
-}
-
-func (s *Server) ensureTestProtocolPackage(ctx context.Context, tenantID, id string, reset bool, now int64) (model.ProtocolPackage, bool, error) {
-	pkg, err := s.engine.Repo.GetProtocolPackage(ctx, tenantID, id)
-	if err != nil {
-		pkg = testProtocolPackage(tenantID, id, now)
-		return pkg, true, s.engine.Repo.SaveProtocolPackage(ctx, pkg)
-	}
-	if reset || pkg.Status != "PUBLISHED" || pkg.ParserType != parser.StandardParserName || pkg.Protocol != parser.StandardProtocolID || pkg.PayloadFormat != "json" {
-		createdAt := pkg.CreatedAt
-		pkg = testProtocolPackage(tenantID, id, now)
-		pkg.CreatedAt = createdAt
-		if err := s.engine.Repo.SaveProtocolPackage(ctx, pkg); err != nil {
-			return model.ProtocolPackage{}, false, err
-		}
-	}
-	return pkg, false, nil
+	return pkg, created, nil
 }
 
 func testProduct(tenantID, id, protocolID string, now int64) model.Product {
@@ -142,11 +138,14 @@ func testProduct(tenantID, id, protocolID string, now int64) model.Product {
 
 func (s *Server) ensureTestProduct(ctx context.Context, tenantID, id, protocolID string, reset bool, now int64) (model.Product, bool, error) {
 	product, err := s.engine.Repo.GetProduct(ctx, tenantID, id)
+	created := false
 	if err != nil {
 		product = testProduct(tenantID, id, protocolID, now)
-		return product, true, s.engine.Repo.SaveProduct(ctx, product)
-	}
-	if reset || product.ProtocolPackageID != protocolID || product.Status != "ENABLED" {
+		if err := s.engine.Repo.SaveProduct(ctx, product); err != nil {
+			return model.Product{}, false, err
+		}
+		created = true
+	} else if reset || product.ProtocolPackageID != protocolID || product.Status != "ENABLED" {
 		createdAt := product.CreatedAt
 		product = testProduct(tenantID, id, protocolID, now)
 		product.CreatedAt = createdAt
@@ -154,7 +153,18 @@ func (s *Server) ensureTestProduct(ctx context.Context, tenantID, id, protocolID
 			return model.Product{}, false, err
 		}
 	}
-	return product, false, nil
+	if binding, bErr := s.engine.Repo.GetProductProtocolBinding(ctx, tenantID, product.ID); bErr != nil || binding.ProtocolID != parser.StandardProtocolID || binding.Version != "1.0.0" {
+		if err := s.engine.Repo.SaveProductProtocolBinding(ctx, model.ProductProtocolBinding{
+			TenantID:   tenantID,
+			ProductID:  product.ID,
+			ProtocolID: parser.StandardProtocolID,
+			Version:    "1.0.0",
+			UpdatedAt:  now,
+		}); err != nil {
+			return model.Product{}, false, err
+		}
+	}
+	return product, created, nil
 }
 
 func testManagedDevice(tenantID, id, productID string, now int64) model.ManagedDevice {

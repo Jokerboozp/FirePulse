@@ -41,16 +41,6 @@ func (e *Engine) durationSatisfied(ctx context.Context, rule model.AlarmRule, ms
 	return now-since >= rule.DurationSeconds, nil
 }
 
-// deviceInMaintenance reports whether the device is currently within a
-// configured maintenance/silence window.
-func (e *Engine) deviceInMaintenance(ctx context.Context, tenantID, deviceID string, nowMs int64) bool {
-	if deviceID == "" {
-		return false
-	}
-	device, err := e.Repo.GetManagedDevice(ctx, tenantID, deviceID)
-	return err == nil && device.MaintenanceUntil > nowMs
-}
-
 // ruleInCooldown reports whether a recently recovered or closed alarm for the
 // same rule and device is still within CooldownSeconds.
 func (e *Engine) ruleInCooldown(ctx context.Context, rule model.AlarmRule, deviceID string, nowMs int64) bool {
@@ -116,6 +106,28 @@ func (e *Engine) raiseRuleAlarm(ctx context.Context, rule model.AlarmRule, msg m
 			reportChanged = saved.TriggerCount > 1
 		}
 	}
+	// If the rule requests a camera snapshot, kick it off before publishing
+	// alarm events and wait briefly (up to 3s) so immediate notifications and
+	// auto multimodal AI diagnosis can include the freshly captured frame
+	// without stalling the ingest pipeline when a camera is unreachable.
+	var snapDone <-chan struct{}
+	if reportChanged && e.CaptureAlarmSnapshot != nil {
+		for _, action := range rule.Actions {
+			if strings.EqualFold(strings.TrimSpace(action.Type), "CAPTURE_CAMERA_SNAPSHOT") {
+				snapDone = e.captureCameraSnapshotByRule(rule, saved)
+				break
+			}
+		}
+	}
+	if snapDone != nil {
+		timer := time.NewTimer(3 * time.Second)
+		select {
+		case <-snapDone:
+		case <-timer.C:
+		case <-ctx.Done():
+		}
+		timer.Stop()
+	}
 	if created {
 		e.publishNewAlarm(ctx, saved)
 	}
@@ -124,7 +136,7 @@ func (e *Engine) raiseRuleAlarm(ctx context.Context, rule model.AlarmRule, msg m
 	// message must still execute the rule actions. Exact duplicate messages
 	// keep the same trigger ID and trigger count and must not execute actions twice.
 	if reportChanged {
-		e.executeRuleActions(ctx, rule, saved, msg, now)
+		e.executeRuleActions(ctx, rule, saved, msg, now, snapDone != nil)
 	}
 	return saved, created, nil
 }
@@ -136,7 +148,7 @@ func (e *Engine) publishNewAlarm(ctx context.Context, saved model.Alarm) {
 	e.publishEvent(ctx, model.TopicAlarmRaised, saved.ID, saved.MQTTTopic("raised"), mustJSON(saved))
 }
 
-func (e *Engine) executeRuleActions(ctx context.Context, rule model.AlarmRule, saved model.Alarm, msg model.StandardMessage, now int64) {
+func (e *Engine) executeRuleActions(ctx context.Context, rule model.AlarmRule, saved model.Alarm, msg model.StandardMessage, now int64, snapshotStarted bool) {
 	for _, action := range rule.Actions {
 		actType := strings.ToUpper(strings.TrimSpace(action.Type))
 		targetDeviceID := strings.TrimSpace(action.DeviceID)
@@ -156,7 +168,11 @@ func (e *Engine) executeRuleActions(ctx context.Context, rule model.AlarmRule, s
 		case "SNAPSHOT_EVIDENCE":
 			e.snapshotEvidenceByRule(ctx, rule, saved, targetDeviceID, action.WindowMinutes, now)
 		case "CAPTURE_CAMERA_SNAPSHOT":
-			e.captureCameraSnapshotByRule(rule, saved)
+			if !snapshotStarted {
+				e.captureCameraSnapshotByRule(rule, saved)
+			}
+		case "RECORD_CAMERA_CLIP":
+			e.recordCameraClipByRule(rule, saved, int(action.DurationSeconds))
 		case "LOCATE_FLOORPLAN":
 			loc := saved.Location
 			if targetDeviceID != "" && targetDeviceID != msg.DeviceID {
@@ -356,15 +372,49 @@ func (e *Engine) snapshotEvidenceByRule(ctx context.Context, rule model.AlarmRul
 	}
 }
 
-func (e *Engine) captureCameraSnapshotByRule(rule model.AlarmRule, saved model.Alarm) {
+func (e *Engine) captureCameraSnapshotByRule(rule model.AlarmRule, saved model.Alarm) <-chan struct{} {
 	if e.CaptureAlarmSnapshot == nil || saved.ID == "" {
+		return nil
+	}
+	if len(saved.Attachments) >= model.MaxAlarmAttachments {
+		return nil
+	}
+	key := saved.TenantID + "\x00" + saved.ID
+	if _, loaded := e.snapshotInflight.LoadOrStore(key, struct{}{}); loaded {
+		return nil
+	}
+	baseCtx := e.runCtx
+	if baseCtx == nil {
+		baseCtx = context.Background()
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		defer e.snapshotInflight.Delete(key)
+		snapCtx, cancel := context.WithTimeout(baseCtx, 12*time.Second)
+		defer cancel()
+		if err := e.CaptureAlarmSnapshot(snapCtx, saved); err != nil && e.Log != nil {
+			e.Log.Warn("rule action capture camera snapshot failed", "tenantId", saved.TenantID, "alarmId", saved.ID, "ruleId", rule.ID, "err", err)
+		}
+	}()
+	return done
+}
+
+func (e *Engine) recordCameraClipByRule(rule model.AlarmRule, saved model.Alarm, seconds int) {
+	if e.RecordAlarmClip == nil || saved.ID == "" {
 		return
 	}
 	if len(saved.Attachments) >= model.MaxAlarmAttachments {
 		return
 	}
+	if seconds <= 0 {
+		seconds = 30
+	}
+	if seconds > 60 {
+		seconds = 60
+	}
 	key := saved.TenantID + "\x00" + saved.ID
-	if _, loaded := e.snapshotInflight.LoadOrStore(key, struct{}{}); loaded {
+	if _, loaded := e.clipInflight.LoadOrStore(key, struct{}{}); loaded {
 		return
 	}
 	baseCtx := e.runCtx
@@ -372,11 +422,11 @@ func (e *Engine) captureCameraSnapshotByRule(rule model.AlarmRule, saved model.A
 		baseCtx = context.Background()
 	}
 	go func() {
-		defer e.snapshotInflight.Delete(key)
-		snapCtx, cancel := context.WithTimeout(baseCtx, 12*time.Second)
+		defer e.clipInflight.Delete(key)
+		clipCtx, cancel := context.WithTimeout(baseCtx, 15*time.Second)
 		defer cancel()
-		if err := e.CaptureAlarmSnapshot(snapCtx, saved); err != nil && e.Log != nil {
-			e.Log.Warn("rule action capture camera snapshot failed", "tenantId", saved.TenantID, "alarmId", saved.ID, "ruleId", rule.ID, "err", err)
+		if err := e.RecordAlarmClip(clipCtx, saved, seconds); err != nil && e.Log != nil {
+			e.Log.Warn("rule action record camera clip failed", "tenantId", saved.TenantID, "alarmId", saved.ID, "ruleId", rule.ID, "err", err)
 		}
 	}()
 }

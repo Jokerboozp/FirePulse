@@ -37,12 +37,15 @@ const providerForm = reactive({
 })
 const loader = useListLoader(loading)
 
-const capabilities = [
-  { title: '智能告警研判', description: '告警详情中的风险分析、原因判断和人工处置建议。', page: 'alarms', label: '告警中心' },
-  { title: '智能助手对话', description: '通过受控工具查询设备、告警、趋势和运维知识。', page: 'ai', label: '智能助手' },
+const allCapabilities = [
+  { title: '智能告警研判', description: '告警详情中的风险分析、原因判断和人工处置建议。', page: 'alarms', label: '告警中心', requiresDiagnosis: true },
+  { title: '智能助手对话', description: '通过受控工具查询设备、告警、趋势和运维知识。', page: 'ai', label: '智能助手', requiresDiagnosis: true },
   { title: '智能巡检', description: '生成设备健康巡检结论，并标记数据局限和优先处理设备。', page: 'inspection', label: '智能巡检' },
-  { title: '告警规则草稿', description: '根据自然语言生成待人工复核的自动化规则草稿。', page: 'rules', label: '告警规则' }
+  { title: '告警规则草稿', description: '根据自然语言生成待人工复核的自动化规则草稿。', page: 'rules', label: '告警规则', requiresDiagnosis: true }
 ]
+const capabilities = computed(() =>
+  allCapabilities.filter(item => can('menu:' + item.page) && (!item.requiresDiagnosis || can('menu:ai')))
+)
 
 const isAdmin = computed(() => can(['PUT /api/v1/ai/providers/config', 'POST /api/v1/ai/providers/test']))
 const selectedProviderOption = computed(() => providerOptions.find(item => item.id === providerForm.provider) || providerOptions[0])
@@ -268,7 +271,7 @@ onMounted(() => {
                     <div>
                       <strong>启用云端多模态视觉复核（Supports Vision）</strong>
                       <p class="provider-field-hint">
-                        开启后，当告警存在现场抓拍附件（单张 ≤ 512KB，最多 2 张）时将随研判一并提交给模型做图文辅助核实；DeepSeek
+                        开启后，当告警存在现场抓拍或拍照附件（最多 2 张；超过 512KB 时服务端自动缩略压缩后提交，原图不受影响）时将随研判一并提交给模型做图文辅助核实；DeepSeek
                         等纯文本模型请保持关闭，仅在配置 Qwen-VL / GPT-4o / Gemini 等多模态模型时开启。
                       </p>
                     </div>

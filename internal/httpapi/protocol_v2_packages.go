@@ -382,7 +382,7 @@ func validateSDKSamples(ctx context.Context, root string, artifact map[string]an
 	if count == 0 {
 		return 0, errors.New("protocol package must declare at least one passing sample")
 	}
-	if probeRaw != nil && !parser.HasRemoteExecutor() {
+	if probeRaw != nil {
 		runner := parser.ExternalParser{Root: root}
 		if runner.ProbeServe(ctx, release.Config, parser.DecodeRequest(*probeRaw)) == nil {
 			artifact["workerMode"] = parser.WorkerModeServe

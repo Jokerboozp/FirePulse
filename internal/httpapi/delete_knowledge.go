@@ -25,7 +25,7 @@ func (s *Server) deleteKnowledgeDocument(w http.ResponseWriter, r *http.Request)
 		s.fail(w, r, err, "could not load document")
 		return
 	}
-	index, indexed := s.engine.KB.(ports.KnowledgeDocumentDeleter)
+	index, indexed := s.engine.KB.(ports.KnowledgeDocumentManager)
 	objects, stored := s.engine.Archive.(ports.ObjectDeleter)
 	if !indexed || !stored {
 		problem(w, http.StatusNotImplemented, "knowledge storage does not support deletion")

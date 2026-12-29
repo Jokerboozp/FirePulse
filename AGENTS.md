@@ -53,7 +53,7 @@
 | **云端 AI 与知识库** | `internal/aiworkflow/`、`internal/adapters/ai/eino/`、`internal/aitools/`、`internal/aiprompt/`、`internal/aioutput/`、`internal/mcpserver/`、`internal/adapters/knowledge/`、`internal/adapters/embedding/` | 可插拔告警归因（`DiagnosisProvider`）、两段式智能巡检（`InspectionChecker`）、知识库 RAG 与只读受控 AI 工具 |
 | **协议包 SDK 与运行态** | `pkg/protocolsdk/`、`cmd/proto-pack/`、`internal/parser/`、`internal/protocolworker/`、`internal/protocolruntime/`、`internal/protocolrunner/`、`internal/onboarding/`、`internal/connector/` | 类 JetLinks Go 协议包 SDK、本地打包、内置标准协议包、常驻 Worker 池、TCP/UDP 监听与可选隔离运行器 |
 | **存储与传输适配** | `internal/adapters/postgres/`、`internal/adapters/local/`、`internal/adapters/memory/`、`internal/adapters/mqtt/`、`internal/durablequeue/`、`internal/retention/` | 默认 PostgreSQL(pgvector + pg_bigm + PG Bus) + 本地文件卷；可选 MQTT(EMQX) 接入 |
-| **前端与部署** | `iot_front/`、`scripts/`、`compose*.yaml`、`deploy/` | Vue 3 + Vite + TypeScript（Naive UI / Tailwind / Lucide），按 `/api/v1/capabilities` 动态裁剪导航，保留原始报文与模拟测试独立菜单 |
+| **前端与部署** | `iot_front/`、`scripts/`、`compose*.yaml`、`deploy/` | Vue 3 + Vite + TypeScript（Reka UI / 自研轻量 `src/ui` / Tailwind / Lucide），按 `/api/v1/capabilities` 动态裁剪导航，保留原始报文与模拟测试独立菜单 |
 
 修改业务时沿“页面 / API → 业务逻辑 → 依赖接口 → 存储或外部适配器”追踪完整链路。多个页面出现同类症状，优先查共享 API、公共状态和仓储实现。
 
@@ -96,7 +96,7 @@
 ## 8. 前端交互
 
 - MQTT、HTTP、TCP、UDP、pgvector、Embedding、DeepSeek、OpenAI、JSON、操作系统及 CPU 架构等专业名称保留通用写法，必要时附中文说明；状态、按钮和业务说明使用中文。
-- 保持中文、简洁、清爽、低噪声；复用现有 Naive UI / Tailwind / Lucide 组件与样式，不堆叠重复入口。
+- 保持中文、简洁、清爽、低噪声；复用现有 Reka UI / 自研轻量 `src/ui` / Tailwind / Lucide 组件与样式，不堆叠重复入口。
 - 导航与业务模块按 `/api/v1/capabilities` 动态裁剪：未启用的插件不展示对应菜单、按钮和路由；**保留原始报文（`raw`）和模拟测试（`integration`）独立菜单**。
 - 页面内容区、弹窗正文独立滚动；检查窄屏导航、表格溢出及固定列遮挡。全局告警展示设备名称、内容、类型、时间、等级。
 - 存储与逻辑保留标准状态代码，界面显示中文含义；AI 风险等级兼容大小写。

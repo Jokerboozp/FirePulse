@@ -9,6 +9,7 @@ import { aiProviderOptions as providerOptions, errorMessage, providerLabel } fro
 import { createClientId } from '../src/clientId.js'
 import { computed, nextTick, reactive, ref, toRef, watch } from 'vue'
 import { alarmNavigation, alarmQuery } from '../src/alarmNavigation.js'
+import * as rulePresets from '../src/rulePresets.js'
 import {
   compactCount,
   dashboardDistributions,
@@ -24,6 +25,7 @@ const root = new URL('../src/views/', import.meta.url)
 function pageContext(overrides) {
   return vm.createContext({
     ref, reactive, computed, watch, toRef, nextTick,
+    ...rulePresets,
     usePageState: () => ({ restored: false }),
     useUnsavedGuard: () => () => {},
     trackDialogForm: () => ({ dirty: () => false, reset() {}, clear() {} }),

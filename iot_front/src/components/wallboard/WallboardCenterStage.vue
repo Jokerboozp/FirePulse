@@ -19,6 +19,7 @@ import {
 } from '@lucide/vue'
 import { api, formatTime, isAbort } from '../../api'
 import { useBlobUrl } from '../../composables/useBlobUrl'
+import { useFloorplanViewport } from '../../composables/useFloorplanViewport'
 import { useListLoader } from '../../composables/useListLoader'
 import { alarmType } from '../../labels'
 import { can } from '../../permissions'
@@ -46,7 +47,7 @@ const monitorLoader = useListLoader()
 const { url: plan, loading: planLoading, load: loadPlanBlob, release: releasePlan } = useBlobUrl()
 const planError = ref(false)
 const ratio = ref(1)
-const zoom = ref(1)
+const { zoom, zoomBy, onWheel, startDrag, moveDrag, endDrag } = useFloorplanViewport({ requireZoomForDrag: true })
 const listMode = ref(false)
 const pointId = ref('')
 const cameraId = ref('')
@@ -66,7 +67,6 @@ const focusedPoint = computed(() => {
   return points.value.find(p => p.topAlarm?.alarmId === a.alarmId)
 })
 const showPlan = computed(() => plan.value && !listMode.value)
-let drag = null
 
 async function loadMonitor() {
   const id = floorId.value
@@ -155,25 +155,6 @@ function toggleList() {
   pointId.value = ''
 }
 
-function zoomBy(delta) {
-  zoom.value = Math.min(4, Math.max(1, zoom.value + delta))
-}
-function onWheel(event) {
-  if (!event.ctrlKey && !event.metaKey) return
-  event.preventDefault()
-  zoomBy(event.deltaY > 0 ? -0.25 : 0.25)
-}
-function startDrag(event) {
-  if (zoom.value === 1 || event.button !== 0 || event.pointerType === 'touch' || event.target.closest('button')) return
-  const box = event.currentTarget
-  box.setPointerCapture(event.pointerId)
-  drag = { x: event.clientX + box.scrollLeft, y: event.clientY + box.scrollTop }
-}
-function moveDrag(event) {
-  if (drag && event.currentTarget.hasPointerCapture(event.pointerId)) {
-    event.currentTarget.scrollTo(drag.x - event.clientX, drag.y - event.clientY)
-  }
-}
 async function inspectPoint(point) {
   if (point.topAlarm?.alarmId) {
     emit('select', point.topAlarm.alarmId)
@@ -262,7 +243,7 @@ function toggleCamera(id) {
           :class="{ zoomed: zoom > 1 }"
           @pointerdown="startDrag"
           @pointermove="moveDrag"
-          @lostpointercapture="drag = null"
+          @lostpointercapture="endDrag"
           @wheel="onWheel"
           @click.self="pointId = ''"
         >

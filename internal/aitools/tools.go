@@ -847,13 +847,27 @@ func alarmPage(ctx context.Context, engine *core.Engine, filter ports.AlarmFilte
 		filter.Start = time.Now().Add(-90 * 24 * time.Hour).UnixMilli()
 	}
 	filter.Limit, filter.Offset = limit, offset
-	items, err := engine.Repo.ListAlarms(ctx, filter)
-	if err != nil {
-		return nil, err
+	var (
+		items             []model.Alarm
+		total             int
+		listErr, countErr error
+		wg                sync.WaitGroup
+	)
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		items, listErr = engine.Repo.ListAlarms(ctx, filter)
+	}()
+	go func() {
+		defer wg.Done()
+		total, countErr = engine.Repo.CountAlarms(ctx, filter)
+	}()
+	wg.Wait()
+	if listErr != nil {
+		return nil, listErr
 	}
-	total, err := engine.Repo.CountAlarms(ctx, filter)
-	if err != nil {
-		return nil, err
+	if countErr != nil {
+		return nil, countErr
 	}
 	next := offset + len(items)
 	if next >= total {
@@ -970,7 +984,11 @@ func InvokePluginReadOnlyTool(ctx context.Context, engine *core.Engine, opts Opt
 	if args == nil {
 		args = map[string]any{}
 	}
-	if _, err := tenantForTool(ctx, spec.Name, opts.StrictScope); err != nil {
+	scope := strings.TrimSpace(spec.Scope)
+	if scope == "" {
+		scope = spec.Name
+	}
+	if _, err := tenantForTool(ctx, scope, opts.StrictScope); err != nil {
 		recordAudit(ctx, engine, spec.Name, args, nil, err)
 		return nil, err
 	}

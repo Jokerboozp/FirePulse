@@ -277,11 +277,11 @@ CREATE TABLE IF NOT EXISTS ai_knowledge_chunk (
   start_char integer NOT NULL, end_char integer NOT NULL, character_count integer NOT NULL,
   overlap_chars integer NOT NULL DEFAULT 0, content text NOT NULL,
   dimensions integer NOT NULL,
-  embedding public.vector NOT NULL,
+  embedding public.vector,
   PRIMARY KEY (version_id, tenant_id, workflow_id, document_id, chunk_id),
   CHECK (start_char >= 0 AND end_char > start_char AND end_char-start_char=character_count),
   CHECK (overlap_chars >= 0 AND overlap_chars <= character_count),
-  CHECK (public.vector_dims(embedding)=dimensions)
+  CHECK (embedding IS NULL OR public.vector_dims(embedding)=dimensions)
 );
 CREATE INDEX IF NOT EXISTS ai_knowledge_chunk_scope ON ai_knowledge_chunk(version_id,tenant_id,workflow_id,lower(product_id),lower(category));
 CREATE INDEX IF NOT EXISTS ai_knowledge_chunk_document ON ai_knowledge_chunk(tenant_id,document_id);

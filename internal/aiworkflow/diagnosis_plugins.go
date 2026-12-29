@@ -1,10 +1,15 @@
 package aiworkflow
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"image"
+	"image/color"
+	"image/jpeg"
+	_ "image/png"
 	"math"
 	"strings"
 	"time"
@@ -44,21 +49,127 @@ func engineSupportsVision(engine *core.Engine) bool {
 	return false
 }
 
-func selectVisionAttachments(attachments []model.AlarmAttachment) (selected []model.AlarmAttachment, skippedOversized int) {
-	// Pick up to the 2 most recent JPEG/PNG attachments within 512 KiB.
+func selectVisionAttachments(attachments []model.AlarmAttachment) (selected []model.AlarmAttachment, resizedCount int) {
+	// Pick up to the 2 most recent JPEG/PNG attachments; images larger than
+	// maxVisionImageBytes are automatically downscaled in memory before LLM submission.
 	for i := len(attachments) - 1; i >= 0 && len(selected) < maxVisionAttachments; i-- {
 		att := attachments[i]
 		ct := strings.ToLower(strings.TrimSpace(att.ContentType))
 		if ct != "image/jpeg" && ct != "image/png" {
 			continue
 		}
-		if att.Size <= 0 || att.Size > maxVisionImageBytes {
-			skippedOversized++
+		if att.Size <= 0 || att.Size > model.MaxAlarmAttachmentSize {
 			continue
+		}
+		if att.Size > maxVisionImageBytes {
+			resizedCount++
 		}
 		selected = append(selected, att)
 	}
-	return selected, skippedOversized
+	return selected, resizedCount
+}
+
+// prepareVisionImage ensures a JPEG/PNG image fits within maxVisionImageBytes
+// for cloud multimodal LLM input without modifying the original archived file.
+func prepareVisionImage(raw []byte, contentType string) ([]byte, string, bool) {
+	if len(raw) == 0 {
+		return nil, "", false
+	}
+	if len(raw) <= maxVisionImageBytes {
+		return raw, contentType, true
+	}
+	src, _, err := image.Decode(bytes.NewReader(raw))
+	if err != nil {
+		return nil, "", false
+	}
+	bounds := src.Bounds()
+	srcW, srcH := bounds.Dx(), bounds.Dy()
+	if srcW <= 0 || srcH <= 0 {
+		return nil, "", false
+	}
+	type step struct {
+		maxEdge int
+		quality int
+	}
+	steps := []step{{1280, 80}, {960, 72}, {720, 62}, {512, 52}}
+	for _, st := range steps {
+		dstW, dstH := srcW, srcH
+		if max(srcW, srcH) > st.maxEdge {
+			if srcW >= srcH {
+				dstW = st.maxEdge
+				dstH = max(1, srcH*st.maxEdge/srcW)
+			} else {
+				dstH = st.maxEdge
+				dstW = max(1, srcW*st.maxEdge/srcH)
+			}
+		}
+		img := src
+		if dstW != srcW || dstH != srcH {
+			img = resizeRGBA(src, dstW, dstH)
+		}
+		var buf bytes.Buffer
+		if err := jpeg.Encode(&buf, img, &jpeg.Options{Quality: st.quality}); err != nil {
+			return nil, "", false
+		}
+		if buf.Len() <= maxVisionImageBytes {
+			return buf.Bytes(), "image/jpeg", true
+		}
+	}
+	return nil, "", false
+}
+
+func resizeRGBA(src image.Image, dstW, dstH int) *image.RGBA {
+	bounds := src.Bounds()
+	srcW, srcH := bounds.Dx(), bounds.Dy()
+	dst := image.NewRGBA(image.Rect(0, 0, dstW, dstH))
+	switch s := src.(type) {
+	case *image.YCbCr:
+		for y := 0; y < dstH; y++ {
+			sy := bounds.Min.Y + y*srcH/dstH
+			dstRow := y * dst.Stride
+			for x := 0; x < dstW; x++ {
+				sx := bounds.Min.X + x*srcW/dstW
+				yi := s.YOffset(sx, sy)
+				ci := s.COffset(sx, sy)
+				r, g, b := color.YCbCrToRGB(s.Y[yi], s.Cb[ci], s.Cr[ci])
+				di := dstRow + x*4
+				dst.Pix[di], dst.Pix[di+1], dst.Pix[di+2], dst.Pix[di+3] = r, g, b, 255
+			}
+		}
+		return dst
+	case *image.RGBA:
+		for y := 0; y < dstH; y++ {
+			sy := bounds.Min.Y + y*srcH/dstH
+			dstRow := y * dst.Stride
+			for x := 0; x < dstW; x++ {
+				sx := bounds.Min.X + x*srcW/dstW
+				si := s.PixOffset(sx, sy)
+				di := dstRow + x*4
+				copy(dst.Pix[di:di+4], s.Pix[si:si+4])
+			}
+		}
+		return dst
+	case *image.NRGBA:
+		for y := 0; y < dstH; y++ {
+			sy := bounds.Min.Y + y*srcH/dstH
+			dstRow := y * dst.Stride
+			for x := 0; x < dstW; x++ {
+				sx := bounds.Min.X + x*srcW/dstW
+				si := s.PixOffset(sx, sy)
+				di := dstRow + x*4
+				copy(dst.Pix[di:di+4], s.Pix[si:si+4])
+			}
+		}
+		return dst
+	}
+	for y := 0; y < dstH; y++ {
+		sy := bounds.Min.Y + y*srcH/dstH
+		for x := 0; x < dstW; x++ {
+			sx := bounds.Min.X + x*srcW/dstW
+			dst.Set(x, y, src.At(sx, sy))
+		}
+	}
+	return dst
 }
 
 func (p *visualAttachmentProvider) Collect(ctx context.Context, req plugin.DiagnosisRequest) (plugin.EvidenceBlock, error) {
@@ -72,7 +183,7 @@ func (p *visualAttachmentProvider) Collect(ctx context.Context, req plugin.Diagn
 			return plugin.EvidenceBlock{}, err
 		}
 	}
-	selected, skipped := selectVisionAttachments(alarm.Attachments)
+	selected, resizedCount := selectVisionAttachments(alarm.Attachments)
 	if len(selected) == 0 {
 		return plugin.EvidenceBlock{}, nil
 	}
@@ -93,8 +204,8 @@ func (p *visualAttachmentProvider) Collect(ctx context.Context, req plugin.Diagn
 		"maxSizeBytes":  maxVisionImageBytes,
 		"hint":          "已随本轮研判提交现场抓拍图用于云端多模态辅助核实（明火、浓烟、施工扬尘或正常环境），结果仅供人工复核参考",
 	}
-	if skipped > 0 {
-		data["skippedOversized"] = skipped
+	if resizedCount > 0 {
+		data["resizedForVision"] = resizedCount
 	}
 	return plugin.EvidenceBlock{
 		Key:   "visualAttachments",
@@ -334,7 +445,10 @@ func (p *smokeFalseAlarmProvider) Collect(ctx context.Context, req plugin.Diagno
 	now := diagnosisNow(req.TriggeredAt)
 	since30d := now - int64(30*24*time.Hour/time.Millisecond)
 	total30d, false30d, real30d := 0, 0, 0
-	_, err := scanAlarmWindow(ctx, p.engine.Repo, ports.AlarmFilter{TenantID: req.TenantID, DeviceID: req.DeviceID, Start: since30d, End: now}, req.AlarmID, alarmContextHistoryScan, func(a model.Alarm) bool {
+	visit := func(a model.Alarm) bool {
+		if a.LastTriggeredAt < since30d || a.LastTriggeredAt > now {
+			return true
+		}
 		total30d++
 		if a.Disposition != nil {
 			switch a.Disposition.Result {
@@ -345,7 +459,19 @@ func (p *smokeFalseAlarmProvider) Collect(ctx context.Context, req plugin.Diagno
 			}
 		}
 		return true
-	})
+	}
+	var err error
+	if cache := diagnosisScanCacheFrom(ctx); cache.matchesDevice(req.TenantID, req.DeviceID, req.AlarmID, now) {
+		var alarms []model.Alarm
+		alarms, _, err = cache.deviceWindow90d(ctx)
+		if err == nil {
+			for _, a := range alarms {
+				visit(a)
+			}
+		}
+	} else {
+		_, err = scanAlarmWindow(ctx, p.engine.Repo, ports.AlarmFilter{TenantID: req.TenantID, DeviceID: req.DeviceID, Start: since30d, End: now}, req.AlarmID, alarmContextHistoryScan, visit)
+	}
 	if err != nil {
 		return plugin.EvidenceBlock{}, err
 	}
@@ -384,7 +510,7 @@ func (p *waterSystemCorrelationProvider) Collect(ctx context.Context, req plugin
 	since2h := now - 2*60*60*1000
 	var peerAlarms []map[string]any
 	sameBuildingCount, peerCount := 0, 0
-	_, err := scanAlarmWindow(ctx, p.engine.Repo, ports.AlarmFilter{TenantID: req.TenantID, Start: since2h, End: now}, req.AlarmID, alarmContextHistoryScan, func(a model.Alarm) bool {
+	visit := func(a model.Alarm) bool {
 		if a.DeviceID == req.DeviceID {
 			return true
 		}
@@ -414,7 +540,19 @@ func (p *waterSystemCorrelationProvider) Collect(ctx context.Context, req plugin
 			}
 		}
 		return true
-	})
+	}
+	var err error
+	if cache := diagnosisScanCacheFrom(ctx); cache.matchesTenant2h(req.TenantID, req.AlarmID, now) {
+		var alarms []model.Alarm
+		alarms, _, err = cache.tenantWindow2h(ctx)
+		if err == nil {
+			for _, a := range alarms {
+				visit(a)
+			}
+		}
+	} else {
+		_, err = scanAlarmWindow(ctx, p.engine.Repo, ports.AlarmFilter{TenantID: req.TenantID, Start: since2h, End: now}, req.AlarmID, alarmContextHistoryScan, visit)
+	}
 	if err != nil {
 		return plugin.EvidenceBlock{}, err
 	}
@@ -521,8 +659,8 @@ func (p *spatialStormCorrelationProvider) Collect(ctx context.Context, req plugi
 	alarmTypes := map[string]int{}
 	sameFloorCount := 0
 	sameBuildingCount := 0
-	_, err := scanAlarmWindow(ctx, p.engine.Repo, ports.AlarmFilter{TenantID: req.TenantID, Start: since10m, End: now}, req.AlarmID, alarmContextHistoryScan, func(a model.Alarm) bool {
-		if a.Location == nil {
+	visit := func(a model.Alarm) bool {
+		if a.LastTriggeredAt < since10m || a.LastTriggeredAt > now || a.Location == nil {
 			return true
 		}
 		if req.BuildingID != "" && a.Location.BuildingID != req.BuildingID {
@@ -551,7 +689,19 @@ func (p *spatialStormCorrelationProvider) Collect(ctx context.Context, req plugi
 			})
 		}
 		return true
-	})
+	}
+	var err error
+	if cache := diagnosisScanCacheFrom(ctx); cache.matchesTenant2h(req.TenantID, req.AlarmID, now) {
+		var alarms []model.Alarm
+		alarms, _, err = cache.tenantWindow2h(ctx)
+		if err == nil {
+			for _, a := range alarms {
+				visit(a)
+			}
+		}
+	} else {
+		_, err = scanAlarmWindow(ctx, p.engine.Repo, ports.AlarmFilter{TenantID: req.TenantID, Start: since10m, End: now}, req.AlarmID, alarmContextHistoryScan, visit)
+	}
 	if err != nil {
 		return plugin.EvidenceBlock{}, err
 	}

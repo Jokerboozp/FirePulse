@@ -13,6 +13,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"iot-platform/internal/model"
@@ -134,6 +135,7 @@ func (e *Service) scanHealth(ctx context.Context, req plugin.InspectionRequest, 
 	items := []model.DeviceHealthItem{}
 	alarmCount := 0
 	seen := map[string]bool{}
+	gatewayStatus := map[string]string{}
 	deviceRole := map[string]string{}
 	deviceGateway := map[string]string{}
 	highFindingCount := map[string]int{}
@@ -146,32 +148,60 @@ func (e *Service) scanHealth(ctx context.Context, req plugin.InspectionRequest, 
 		if len(devices) == 0 {
 			break
 		}
-		productIDs := make([]string, 0, len(devices))
-		seenProduct := make(map[string]struct{}, len(devices))
-		for _, d := range devices {
-			if d.ProductID == "" {
-				continue
-			}
-			if _, ok := seenProduct[d.ProductID]; !ok {
-				seenProduct[d.ProductID] = struct{}{}
-				productIDs = append(productIDs, d.ProductID)
-			}
-		}
-		products, err := e.engine.Repo.GetProductsByIDs(ctx, tenantID, productIDs)
+		e.preloadMissingGateways(ctx, tenantID, devices, gatewayStatus)
+		products, err := e.loadPageProducts(ctx, tenantID, devices)
 		if err != nil {
 			return report, err
 		}
 		ids := make([]string, 0, len(devices))
 		req.Page = make([]plugin.InspectionDevice, 0, len(devices))
+		var maintenanceDevices []plugin.InspectionDevice
 		for _, d := range devices {
+			if seen[d.ID] {
+				continue
+			}
+			// Intentionally disabled devices (or children under a disabled gateway)
+			// always report OFFLINE and must not be flagged as inspection defects.
+			if strings.EqualFold(d.Status, "DISABLED") || (d.GatewayID != "" && gatewayStatus[strings.TrimSpace(d.GatewayID)] == "DISABLED") {
+				seen[d.ID] = true
+				continue
+			}
 			loc, locOK := matchDevicePoint(devicePoints[d.ID])
 			prod := products[d.ProductID]
-			if seen[d.ID] || !locOK || req.DeviceCategory != "" && !strings.EqualFold(req.DeviceCategory, prod.Category) {
+			if !locOK || req.DeviceCategory != "" && !strings.EqualFold(req.DeviceCategory, prod.Category) {
 				continue
 			}
 			seen[d.ID] = true
+			if d.MaintenanceUntil > now {
+				maintenanceDevices = append(maintenanceDevices, plugin.InspectionDevice{Device: d, Product: prod, BuildingID: loc.BuildingID})
+				continue
+			}
 			ids = append(ids, d.ID)
 			req.Page = append(req.Page, plugin.InspectionDevice{Device: d, Product: prod, BuildingID: loc.BuildingID})
+		}
+		allStateIDs := make([]string, 0, len(ids)+len(maintenanceDevices))
+		allStateIDs = append(allStateIDs, ids...)
+		for _, m := range maintenanceDevices {
+			allStateIDs = append(allStateIDs, m.Device.ID)
+		}
+		if len(allStateIDs) == 0 {
+			if len(devices) < inspectionPageSize {
+				break
+			}
+			continue
+		}
+		states, samples, signals, sampleErr, err := e.loadInspectionPageData(ctx, tenantID, allStateIDs, ids, now, telemetry, communication, len(req.Checkers) == 0)
+		if err != nil {
+			return report, err
+		}
+		for _, m := range maintenanceDevices {
+			d := m.Device
+			item := neutralHealthItem(d.ID, d.Name, d.ProductID, states[d.ID], activeAlarms[d.ID])
+			item.BuildingID = m.BuildingID
+			item.DeviceCategory = m.Product.Category
+			item.GatewayID = strings.TrimSpace(d.GatewayID)
+			item.Findings = []string{"设备处于检修静默期，本次巡检暂不计入异常"}
+			items = append(items, item)
 		}
 		if len(ids) == 0 {
 			if len(devices) < inspectionPageSize {
@@ -179,22 +209,7 @@ func (e *Service) scanHealth(ctx context.Context, req plugin.InspectionRequest, 
 			}
 			continue
 		}
-		states, err := e.engine.Repo.GetDeviceStatesByIDs(ctx, tenantID, ids)
-		if err != nil {
-			return report, err
-		}
-		samples, sampleErr := e.engine.Repo.InspectionSamples(ctx, tenantID, ids, now, telemetry, communication)
-		signals := map[string][]model.DeviceSignal{}
-		if e.engine.DeviceSignals != nil && len(req.Checkers) == 0 {
-			list, err := e.engine.DeviceSignals.ListDeviceSignals(ctx, tenantID, ids, 5000)
-			if err != nil {
-				return report, err
-			}
-			for _, s := range list {
-				signals[s.DeviceID] = append(signals[s.DeviceID], s)
-			}
-		}
-		index := map[string]int{}
+		index := make(map[string]int, len(req.Page))
 		for i := range req.Page {
 			entry := &req.Page[i]
 			d := entry.Device
@@ -215,63 +230,8 @@ func (e *Service) scanHealth(ctx context.Context, req plugin.InspectionRequest, 
 			index[d.ID] = len(items)
 			items = append(items, item)
 		}
-		for i, c := range checkers {
-			result := &report.Checks[i]
-			var findings []plugin.InspectionFinding
-			var checkErr error
-			if sampleErr != nil && (c.ID() == "offline_comm" || c.ID() == "sensor_stuck" || c.ID() == "degradation_trend") {
-				checkErr = sampleErr
-			} else {
-				findings, checkErr = c.Check(ctx, req)
-			}
-			if checkErr != nil {
-				if ctx.Err() != nil {
-					return report, ctx.Err()
-				}
-				if result.Status != "failed" {
-					result.Status = "failed"
-					result.Error = "检查执行失败，部分设备未覆盖"
-					if errors.Is(checkErr, context.DeadlineExceeded) {
-						result.Error = "检查超时，部分设备未覆盖"
-					}
-					if sampleErr != nil && c.ID() != "alarm_noise" {
-						result.Error = "遥测或通信记录读取失败"
-					}
-					report.Warnings = append(report.Warnings, c.Name()+"："+result.Error)
-				}
-				continue
-			}
-			for _, f := range findings {
-				idx, ok := index[f.DeviceID]
-				if !ok {
-					continue
-				}
-				item := &items[idx]
-				result.Count++
-				if f.DeviceName == "" {
-					f.DeviceName = item.DeviceName
-				}
-				f.BuildingID = item.BuildingID
-				f.DeviceCategory = item.DeviceCategory
-				f.ProductID = item.ProductID
-				if collect != nil {
-					*collect = append(*collect, f)
-				}
-				if item.Severity == "INFO" {
-					item.Findings = nil
-				}
-				if f.Severity == "HIGH" || f.Severity == "CRITICAL" {
-					highFindingCount[f.DeviceID]++
-					if f.Category != "offline_comm" {
-						nonOfflineHighCount[f.DeviceID]++
-					}
-				}
-				if inspectionSeverityRank[f.Severity] < inspectionSeverityRank[item.Severity] {
-					item.Severity = f.Severity
-				}
-				item.Findings = append(item.Findings, fmt.Sprintf("[%s] %s", c.ID(), f.Summary))
-				item.Evidence = append(item.Evidence, map[string]any{"checkerId": c.ID(), "category": f.Category, "data": f.Evidence})
-			}
+		if err := runInspectionCheckers(ctx, checkers, req, &report, items, index, sampleErr, collect, highFindingCount, nonOfflineHighCount); err != nil {
+			return report, err
 		}
 		if len(devices) < inspectionPageSize {
 			break
@@ -666,4 +626,182 @@ func buildInspectionPrompt(now int64, report model.DeviceHealthReport) (string, 
 		next := limit / 2
 		limit = next
 	}
+}
+
+func (e *Service) preloadMissingGateways(ctx context.Context, tenantID string, devices []model.ManagedDevice, gatewayStatus map[string]string) {
+	for _, d := range devices {
+		if strings.EqualFold(d.DeviceRole, "GATEWAY") {
+			gatewayStatus[d.ID] = strings.ToUpper(strings.TrimSpace(d.Status))
+		}
+	}
+	missingGateways := []string{}
+	seenMissingGW := map[string]struct{}{}
+	for _, d := range devices {
+		gwID := strings.TrimSpace(d.GatewayID)
+		if gwID == "" {
+			continue
+		}
+		if _, ok := gatewayStatus[gwID]; ok {
+			continue
+		}
+		if _, dup := seenMissingGW[gwID]; dup {
+			continue
+		}
+		seenMissingGW[gwID] = struct{}{}
+		missingGateways = append(missingGateways, gwID)
+	}
+	if len(missingGateways) == 0 {
+		return
+	}
+	for _, gwID := range missingGateways {
+		gatewayStatus[gwID] = ""
+	}
+	if gws, _, gwErr := e.engine.Repo.ListManagedDevicesFiltered(ctx, ports.DeviceFilter{
+		TenantID:        tenantID,
+		RestrictDevices: true,
+		DeviceIDs:       missingGateways,
+	}, len(missingGateways), 0); gwErr == nil {
+		for _, gw := range gws {
+			gatewayStatus[gw.ID] = strings.ToUpper(strings.TrimSpace(gw.Status))
+		}
+	}
+}
+
+func (e *Service) loadPageProducts(ctx context.Context, tenantID string, devices []model.ManagedDevice) (map[string]model.Product, error) {
+	productIDs := make([]string, 0, len(devices))
+	seenProduct := make(map[string]struct{}, len(devices))
+	for _, d := range devices {
+		if d.ProductID == "" {
+			continue
+		}
+		if _, ok := seenProduct[d.ProductID]; !ok {
+			seenProduct[d.ProductID] = struct{}{}
+			productIDs = append(productIDs, d.ProductID)
+		}
+	}
+	return e.engine.Repo.GetProductsByIDs(ctx, tenantID, productIDs)
+}
+
+func (e *Service) loadInspectionPageData(
+	ctx context.Context,
+	tenantID string,
+	allStateIDs, activeIDs []string,
+	now int64,
+	telemetry, communication, loadSignals bool,
+) (map[string]model.DeviceState, map[string]model.InspectionSamples, map[string][]model.DeviceSignal, error, error) {
+	var (
+		states     map[string]model.DeviceState
+		samples    map[string]model.InspectionSamples
+		signals    = map[string][]model.DeviceSignal{}
+		stateErr   error
+		sampleErr  error
+		signalsErr error
+		wg         sync.WaitGroup
+	)
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		states, stateErr = e.engine.Repo.GetDeviceStatesByIDs(ctx, tenantID, allStateIDs)
+	}()
+	if len(activeIDs) > 0 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			samples, sampleErr = e.engine.Repo.InspectionSamples(ctx, tenantID, activeIDs, now, telemetry, communication)
+		}()
+		if e.engine.DeviceSignals != nil && loadSignals {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				list, err := e.engine.DeviceSignals.ListDeviceSignals(ctx, tenantID, activeIDs, 5000)
+				if err != nil {
+					signalsErr = err
+					return
+				}
+				for _, s := range list {
+					signals[s.DeviceID] = append(signals[s.DeviceID], s)
+				}
+			}()
+		}
+	}
+	wg.Wait()
+	if stateErr != nil {
+		return nil, nil, nil, nil, stateErr
+	}
+	if signalsErr != nil {
+		return nil, nil, nil, nil, signalsErr
+	}
+	return states, samples, signals, sampleErr, nil
+}
+
+func runInspectionCheckers(
+	ctx context.Context,
+	checkers []plugin.InspectionChecker,
+	req plugin.InspectionRequest,
+	report *model.DeviceHealthReport,
+	items []model.DeviceHealthItem,
+	index map[string]int,
+	sampleErr error,
+	collect *[]plugin.InspectionFinding,
+	highFindingCount, nonOfflineHighCount map[string]int,
+) error {
+	for i, c := range checkers {
+		result := &report.Checks[i]
+		var findings []plugin.InspectionFinding
+		var checkErr error
+		if sampleErr != nil && (c.ID() == "offline_comm" || c.ID() == "sensor_stuck" || c.ID() == "degradation_trend") {
+			checkErr = sampleErr
+		} else {
+			findings, checkErr = c.Check(ctx, req)
+		}
+		if checkErr != nil {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			if result.Status != "failed" {
+				result.Status = "failed"
+				result.Error = "检查执行失败，部分设备未覆盖"
+				if errors.Is(checkErr, context.DeadlineExceeded) {
+					result.Error = "检查超时，部分设备未覆盖"
+				}
+				if sampleErr != nil && c.ID() != "alarm_noise" {
+					result.Error = "遥测或通信记录读取失败"
+				}
+				report.Warnings = append(report.Warnings, c.Name()+"："+result.Error)
+			}
+			continue
+		}
+		for _, f := range findings {
+			idx, ok := index[f.DeviceID]
+			if !ok {
+				continue
+			}
+			item := &items[idx]
+			result.Count++
+			if f.DeviceName == "" {
+				f.DeviceName = item.DeviceName
+			}
+			f.BuildingID = item.BuildingID
+			f.DeviceCategory = item.DeviceCategory
+			f.ProductID = item.ProductID
+			if collect != nil {
+				*collect = append(*collect, f)
+			}
+			if item.Severity == "INFO" {
+				item.Findings = nil
+			}
+			if f.Severity == "HIGH" || f.Severity == "CRITICAL" {
+				highFindingCount[f.DeviceID]++
+				if f.Category != "offline_comm" {
+					nonOfflineHighCount[f.DeviceID]++
+				}
+			}
+			if inspectionSeverityRank[f.Severity] < inspectionSeverityRank[item.Severity] {
+				item.Severity = f.Severity
+			}
+			item.Findings = append(item.Findings, fmt.Sprintf("[%s] %s", c.ID(), f.Summary))
+			item.Evidence = append(item.Evidence, map[string]any{"checkerId": c.ID(), "category": f.Category, "data": f.Evidence})
+		}
+	}
+	return nil
 }

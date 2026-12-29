@@ -178,6 +178,7 @@ type Store interface {
 
 	ListCameraBindings(ctx context.Context, tenantID, cameraID string) ([]CameraBinding, error)
 	ListTenantBindings(ctx context.Context, tenantID string) ([]CameraBinding, error)
+	MatchAlarmCandidates(ctx context.Context, tenantID, deviceID, floorID, buildingID, unitID string) ([]Camera, []CameraBinding, error)
 	ReplaceCameraBindings(ctx context.Context, tenantID, cameraID string, bindings []CameraBinding) ([]CameraBinding, error)
 }
 

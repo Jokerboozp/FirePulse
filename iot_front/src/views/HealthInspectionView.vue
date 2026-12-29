@@ -35,9 +35,15 @@ const report = ref(loadHealthInspection(inspectionStorage, inspectionIdentity())
 const progress = ref(null)
 const loading = ref(false)
 const downloading = ref(false)
-const scope = ref({ siteId: '', buildingId: '' })
+const scope = ref({ siteId: '', buildingId: '', deviceCategory: '', checkers: [] })
 const sites = ref({ units: [], buildings: [] })
 const buildings = computed(() => (sites.value.buildings || []).filter(b => !scope.value.siteId || b.unitId === scope.value.siteId))
+const categoryOptions = Object.entries(categories).map(([value, label]) => ({ value, label }))
+const checkerOptions = computed(() => {
+  const list = sessionStore.capabilities?.inspectionCheckers
+  if (!Array.isArray(list)) return []
+  return list.filter(item => item && item.enabled !== false && item.id)
+})
 const history = ref([])
 const historyLoading = ref(false)
 const unitNameById = computed(() => new Map((sites.value.units || []).map(u => [u.id, u.name])))
@@ -169,9 +175,17 @@ async function run() {
   stopProgressPolling()
   const token = viewToken
   try {
+    const payload = resume
+      ? {}
+      : {
+          ...(scope.value.siteId ? { siteId: scope.value.siteId } : {}),
+          ...(scope.value.buildingId ? { buildingId: scope.value.buildingId } : {}),
+          ...(scope.value.deviceCategory ? { deviceCategory: scope.value.deviceCategory } : {}),
+          ...(scope.value.checkers?.length ? { checkers: scope.value.checkers } : {})
+        }
     const job = await api('/api/v1/ai/health-inspection/run' + (resume ? '?resumeJobId=' + encodeURIComponent(resume) : ''), {
       method: 'POST',
-      body: JSON.stringify(resume ? {} : scope.value)
+      body: JSON.stringify(payload)
     })
     handleProgress(job, token)
   } catch (exception) {
@@ -267,6 +281,19 @@ onBeforeUnmount(() => {
               <ui-option v-for="b in buildings" :key="b.id" :label="b.name" :value="b.id" />
             </ui-select>
           </template>
+          <ui-select v-model="scope.deviceCategory" clearable filterable placeholder="全部消防品类">
+            <ui-option v-for="item in categoryOptions" :key="item.value" :label="item.label" :value="item.value" />
+          </ui-select>
+          <ui-select
+            v-if="checkerOptions.length"
+            v-model="scope.checkers"
+            multiple
+            clearable
+            collapse-tags
+            placeholder="全部巡检项"
+          >
+            <ui-option v-for="item in checkerOptions" :key="item.id" :label="item.name || item.id" :value="item.id" />
+          </ui-select>
           <ui-tag v-if="scheduleSummary" type="info" size="small">{{ scheduleSummary }}</ui-tag>
         </div>
         <div class="inspection-toolbar-actions">

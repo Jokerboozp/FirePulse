@@ -464,10 +464,8 @@ func TestProtocolVariantsRelativeEntrypointImpactPaginationAndIngressHexRaw(t *t
 		foreign = "linux-amd64"
 	}
 	entries := map[string][]byte{
-		"bin/native-worker":       []byte("native-bin"),
-		"bin/foreign-worker":      []byte("foreign-bin"),
-		"samples/cases.json":      []byte(`[]`),
-		"samples/operations.json": []byte(`[]`),
+		"bin/native-worker":  []byte("native-bin"),
+		"bin/foreign-worker": []byte("foreign-bin"),
 	}
 	artifact := map[string]any{}
 	manifest := protocolPackageManifestV2{

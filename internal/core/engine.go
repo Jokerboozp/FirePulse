@@ -73,7 +73,11 @@ type Engine struct {
 	// CaptureAlarmSnapshot, when wired by the cameras plugin, captures a live
 	// frame from the highest-priority linked camera and attaches it to the alarm.
 	CaptureAlarmSnapshot func(ctx context.Context, alarm model.Alarm) error
-	snapshotInflight     sync.Map
+	// RecordAlarmClip, when wired by the cameras plugin, records a short MP4
+	// clip from the highest-priority linked camera and attaches it to the alarm.
+	RecordAlarmClip  func(ctx context.Context, alarm model.Alarm, seconds int) error
+	snapshotInflight sync.Map
+	clipInflight     sync.Map
 }
 
 func New(repo ports.Repository, archive ports.Archive, bus ports.EventBus, realtime ports.RealtimePublisher, parsers *parser.Registry, log *slog.Logger) *Engine {
@@ -438,8 +442,9 @@ func (e *Engine) handleStandard(ctx context.Context, b []byte) error {
 	checkedOpenAlarm := false
 	hasOpenAlarm := false
 	nowMs := e.Clock.Now().UnixMilli()
-	inMaintenance := false
-	checkedMaintenance := false
+	managedDev, deviceDisabled, _ := e.loadManagedDeviceDisabled(ctx, msg.TenantID, msg.DeviceID)
+	inMaintenance := managedDev.MaintenanceUntil > nowMs
+	suppressNewAlarms := deviceDisabled || inMaintenance
 	for _, rule := range rules {
 		// Rules of other products can neither raise nor recover this device's
 		// alarms; skip their per-message queries.
@@ -453,11 +458,7 @@ func (e *Engine) handleStandard(ctx context.Context, b []byte) error {
 				}
 				continue
 			}
-			if !checkedMaintenance {
-				inMaintenance = e.deviceInMaintenance(ctx, msg.TenantID, msg.DeviceID, nowMs)
-				checkedMaintenance = true
-			}
-			if inMaintenance {
+			if suppressNewAlarms {
 				if err := e.clearDuration(ctx, rule, msg); err != nil {
 					return err
 				}
@@ -507,13 +508,13 @@ func (e *Engine) handleStandard(ctx context.Context, b []byte) error {
 	}
 	// An ALARM_REPORT is already an assertion made by the device. Rules can
 	// classify it and trigger actions when they match, but a missing rule must
-	// never discard a device-originated alarm.
+	// never discard a device-originated alarm (unless disabled or in maintenance).
 	if len(components) > 0 {
-		if err := e.applyComponentAlarms(ctx, msg, components); err != nil {
+		if err := e.applyComponentAlarms(ctx, msg, components, suppressNewAlarms); err != nil {
 			return err
 		}
 	}
-	if len(components) == 0 && msg.MessageType == model.AlarmReport && !ruleAlarmHandled {
+	if len(components) == 0 && msg.MessageType == model.AlarmReport && !ruleAlarmHandled && !suppressNewAlarms {
 		if err := e.raiseDirectAlarm(ctx, msg); err != nil {
 			return err
 		}

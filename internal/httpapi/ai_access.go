@@ -28,10 +28,13 @@ func workflowScopes(ctx context.Context) []string {
 		auth.ScopeQuerySimilarAlarms:   allowsRoute(p, "GET", "/api/v1/alarms"),
 		auth.ScopeQueryKnowledgeBase:   p["menu:knowledge"],
 		auth.ScopeCreateRuleDraft:      allowsRoute(p, "POST", "/api/v1/ai/rule-draft"),
+		auth.ScopeQueryCameras:         p["menu:cameras"] || p["menu:floorplan"] || p["menu:alarms"],
 	}
 	out := []string{}
 	for _, scope := range auth.MCPToolScopes() {
-		if scope == auth.ScopeQueryKnowledgeBase && !reg.Enabled("knowledge") || scope == auth.ScopeCreateRuleDraft && !reg.Enabled("ai-diagnosis") {
+		if scope == auth.ScopeQueryKnowledgeBase && !reg.Enabled("knowledge") ||
+			scope == auth.ScopeCreateRuleDraft && !reg.Enabled("ai-diagnosis") ||
+			scope == auth.ScopeQueryCameras && !reg.Enabled("cameras") {
 			continue
 		}
 		if !managed || required[scope] {
