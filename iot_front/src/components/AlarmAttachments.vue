@@ -1,8 +1,9 @@
 <script setup>
 // 告警附件：现场照片（PNG / JPEG）、处置文档（PDF）与短视频（MP4），每条告警最多 10 个、单个 20 MiB。
 // 告警关闭后附件只读；文件只在用户点击时下载。
-import { computed, onBeforeUnmount, ref } from 'vue'
-import { api, apiBlob, download, formatTime, notifyError } from '../api'
+import { computed, ref } from 'vue'
+import { api, download, formatTime, notifyError } from '../api'
+import { useBlobUrl } from '../composables/useBlobUrl'
 import { confirmDelete } from '../deleteAction'
 import { UiMessage } from '../ui/feedback.js'
 import { Camera, Download, FileText, Trash2, Upload } from '@lucide/vue'
@@ -77,29 +78,23 @@ async function upload(event, fromCamera = false) {
 }
 
 // 图片与短视频在页内预览：关闭预览或离开页面时立即释放 Blob 地址，不留在新标签页里。
-const preview = ref({ visible: false, url: '', name: '', contentType: '', loading: false })
-let previewRequest = 0
+const { url: previewUrl, loading: previewLoading, load: loadPreviewBlob, release: releasePreviewBlob } = useBlobUrl()
+const preview = ref({ visible: false, name: '', contentType: '' })
 function releasePreview() {
-  previewRequest++
-  if (preview.value.url) URL.revokeObjectURL(preview.value.url)
-  preview.value = { visible: false, url: '', name: '', contentType: '', loading: false }
+  releasePreviewBlob()
+  preview.value = { visible: false, name: '', contentType: '' }
 }
 const canPreview = att => att?.contentType?.startsWith('image/') || att?.contentType === 'video/mp4'
 async function view(att) {
   releasePreview()
-  const request = previewRequest
-  preview.value = { visible: true, url: '', name: att.name, contentType: att.contentType || '', loading: true }
+  preview.value = { visible: true, name: att.name, contentType: att.contentType || '' }
   try {
-    const blob = await apiBlob(`${base.value}/${encodeURIComponent(att.id)}?inline=1`)
-    if (request !== previewRequest) return
-    preview.value = { ...preview.value, url: URL.createObjectURL(blob), loading: false }
+    await loadPreviewBlob(`${base.value}/${encodeURIComponent(att.id)}?inline=1`, att.id)
   } catch (error) {
-    if (request !== previewRequest) return
     releasePreview()
     notifyError(error)
   }
 }
-onBeforeUnmount(releasePreview)
 
 function save(att) {
   download(`${base.value}/${encodeURIComponent(att.id)}`, att.name).catch(notifyError)
@@ -174,9 +169,9 @@ function remove(att) {
       width="min(960px, 94vw)"
       @update:model-value="value => !value && releasePreview()"
     >
-      <div v-loading="preview.loading" class="attachment-preview">
-        <video v-if="preview.url && preview.contentType === 'video/mp4'" :src="preview.url" controls autoplay playsinline />
-        <img v-else-if="preview.url" :src="preview.url" :alt="preview.name" />
+      <div v-loading="previewLoading" class="attachment-preview">
+        <video v-if="previewUrl && preview.contentType === 'video/mp4'" :src="previewUrl" controls autoplay playsinline />
+        <img v-else-if="previewUrl" :src="previewUrl" :alt="preview.name" />
       </div>
     </ui-dialog>
   </ui-card>

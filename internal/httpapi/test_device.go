@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"fmt"
 	"net/http"
 	"time"
 
@@ -39,10 +38,6 @@ func (s *Server) provisionTestDevice(w http.ResponseWriter, r *http.Request) {
 	}
 	product, productCreated, err := s.ensureTestProduct(r.Context(), tenantID, productID, pkg.ID, in.Reset, now)
 	if err != nil {
-		s.fail(w, r, err, "")
-		return
-	}
-	if _, err := s.removeLegacyTestAlarmRule(r.Context(), tenantID, "rule_test_device_"+scope, product.ID); err != nil {
 		s.fail(w, r, err, "")
 		return
 	}
@@ -221,31 +216,6 @@ func (s *Server) ensureTestManagedDevice(ctx context.Context, tenantID, id, prod
 		return model.ManagedDevice{}, false, model.DeviceCredential{}, err
 	}
 	return device, created, credential, nil
-}
-
-func (s *Server) removeLegacyTestAlarmRule(ctx context.Context, tenantID, id, productID string) (bool, error) {
-	rules, err := s.engine.Repo.ListRules(ctx, tenantID)
-	if err != nil {
-		return false, err
-	}
-	for _, rule := range rules {
-		if rule.ID != id || rule.ProductID != productID || rule.Name != "测试设备高温烟雾报警" || rule.AlarmType != "FIRE_RISK" || rule.Level != "HIGH" || rule.Match != "all" || !rule.Enabled || len(rule.Actions) != 0 || len(rule.Conditions) != 2 {
-			continue
-		}
-		if !legacyTestCondition(rule.Conditions[0], "temperature", ">", "80") || !legacyTestCondition(rule.Conditions[1], "smoke", "eq", "true") || len(rule.Recovery) != 2 || !legacyTestCondition(rule.Recovery[0], "temperature", "<=", "80") || !legacyTestCondition(rule.Recovery[1], "smoke", "eq", "false") {
-			continue
-		}
-		if err := s.engine.Repo.DeleteRule(ctx, tenantID, id); err != nil {
-			return false, err
-		}
-		s.engine.RulesChanged(tenantID)
-		return true, nil
-	}
-	return false, nil
-}
-
-func legacyTestCondition(condition model.RuleCondition, field, operator, value string) bool {
-	return condition.Field == field && condition.Operator == operator && fmt.Sprint(condition.Value) == value
 }
 
 func testDeviceTemplates() map[string]any {

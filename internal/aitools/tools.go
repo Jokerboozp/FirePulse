@@ -161,11 +161,32 @@ func QueryDevices(ctx context.Context, engine *core.Engine, opts Options, in Dev
 	limit := BoundedLimit(in.Limit, 20, 50)
 	auditIn := map[string]any{"q": q, "status": status, "productId": productID, "category": category, "siteId": siteID, "buildingId": buildingID, "limit": limit}
 
-	products, err := engine.Repo.ListProducts(ctx, tenant)
-	if err != nil {
-		recordAudit(ctx, engine, ToolQueryDevices, auditIn, nil, err)
-		return nil, err
+	var (
+		products  []model.Product
+		prodErr   error
+		siteState model.SiteState
+		siteErr   error
+		wg        sync.WaitGroup
+	)
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		products, prodErr = engine.Repo.ListProducts(ctx, tenant)
+	}()
+	go func() {
+		defer wg.Done()
+		siteState, siteErr = engine.Repo.LoadSiteState(ctx, tenant)
+	}()
+	wg.Wait()
+	if prodErr != nil {
+		recordAudit(ctx, engine, ToolQueryDevices, auditIn, nil, prodErr)
+		return nil, prodErr
 	}
+	if siteErr != nil && (siteID != "" || buildingID != "") {
+		recordAudit(ctx, engine, ToolQueryDevices, auditIn, nil, siteErr)
+		return nil, siteErr
+	}
+
 	productByID := make(map[string]model.Product, len(products))
 	for _, p := range products {
 		productByID[p.ID] = p
@@ -193,12 +214,6 @@ func QueryDevices(ctx context.Context, engine *core.Engine, opts Options, in Dev
 		}
 		filter.ProductIDs = matched
 	}
-
-	siteState, siteErr := engine.Repo.LoadSiteState(ctx, tenant)
-	if siteErr != nil && (siteID != "" || buildingID != "") {
-		recordAudit(ctx, engine, ToolQueryDevices, auditIn, nil, siteErr)
-		return nil, siteErr
-	}
 	unitNames := make(map[string]string, len(siteState.Units))
 	for _, u := range siteState.Units {
 		unitNames[u.ID] = u.Name
@@ -225,31 +240,24 @@ func QueryDevices(ctx context.Context, engine *core.Engine, opts Options, in Dev
 		}
 	}
 
-	var devices []model.ManagedDevice
-	var total int
 	if siteID != "" || buildingID != "" {
 		if len(siteAllowed) == 0 {
-			devices = []model.ManagedDevice{}
-		} else {
-			allowedIDs := make([]string, 0, len(siteAllowed))
-			for id := range siteAllowed {
-				allowedIDs = append(allowedIDs, id)
-			}
-			slices.Sort(allowedIDs)
-			filter.RestrictDevices = true
-			filter.DeviceIDs = allowedIDs
-			devices, total, err = engine.Repo.ListManagedDevicesFiltered(ctx, filter, limit, 0)
-			if err != nil {
-				recordAudit(ctx, engine, ToolQueryDevices, auditIn, nil, err)
-				return nil, err
-			}
+			out := map[string]any{"items": []map[string]any{}, "total": 0, "limit": limit}
+			recordAudit(ctx, engine, ToolQueryDevices, auditIn, out, nil)
+			return out, nil
 		}
-	} else {
-		devices, total, err = engine.Repo.ListManagedDevicesFiltered(ctx, filter, limit, 0)
-		if err != nil {
-			recordAudit(ctx, engine, ToolQueryDevices, auditIn, nil, err)
-			return nil, err
+		allowedIDs := make([]string, 0, len(siteAllowed))
+		for id := range siteAllowed {
+			allowedIDs = append(allowedIDs, id)
 		}
+		slices.Sort(allowedIDs)
+		filter.RestrictDevices = true
+		filter.DeviceIDs = allowedIDs
+	}
+	devices, total, err := engine.Repo.ListManagedDevicesFiltered(ctx, filter, limit, 0)
+	if err != nil {
+		recordAudit(ctx, engine, ToolQueryDevices, auditIn, nil, err)
+		return nil, err
 	}
 
 	ids := make([]string, 0, len(devices))
@@ -681,158 +689,6 @@ func CreateRuleDraft(ctx context.Context, engine *core.Engine, opts Options, in 
 	return output, nil
 }
 
-func BuildSystemOverview(ctx context.Context, engine *core.Engine, tenant string) (map[string]any, error) {
-	claims, _ := auth.ClaimsFromContext(ctx)
-	can := func(menu string) bool {
-		if !claims.ManagedUser {
-			return true
-		}
-		for _, permission := range claims.Permissions {
-			if permission == "menu:"+menu {
-				return true
-			}
-		}
-		return false
-	}
-	var (
-		products         []model.Product
-		protocols        []model.ProtocolPackage
-		devices          = model.NewDeviceOverview()
-		alarms           = model.NewAlarmOverview()
-		rules            []model.AlarmRule
-		knowledgeSummary model.KnowledgeSummary
-		errMu            sync.Mutex
-		firstErr         error
-		wg               sync.WaitGroup
-	)
-	recordErr := func(err error) {
-		if err == nil {
-			return
-		}
-		errMu.Lock()
-		if firstErr == nil {
-			firstErr = err
-		}
-		errMu.Unlock()
-	}
-	run := func(fn func() error) {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			recordErr(fn())
-		}()
-	}
-	if can("products") {
-		run(func() error {
-			var err error
-			products, err = engine.Repo.ListProducts(ctx, tenant)
-			return err
-		})
-	}
-	if can("protocols") {
-		run(func() error {
-			var err error
-			protocols, err = engine.Repo.ListProtocolPackages(ctx, tenant)
-			return err
-		})
-	}
-	if can("devices") {
-		run(func() error {
-			var err error
-			devices, err = engine.Repo.DeviceOverviewCounts(ctx, tenant, false, nil)
-			return err
-		})
-	}
-	if can("alarms") {
-		since24h := time.Now().Add(-24 * time.Hour).UnixMilli()
-		run(func() error {
-			var err error
-			alarms, err = engine.Repo.AlarmOverviewCounts(ctx, ports.AlarmFilter{TenantID: tenant}, since24h)
-			return err
-		})
-	}
-	if can("rules") {
-		run(func() error {
-			var err error
-			rules, err = engine.Repo.ListRules(ctx, tenant)
-			return err
-		})
-	}
-	if can("knowledge") {
-		run(func() error {
-			var err error
-			knowledgeSummary, err = engine.Repo.KnowledgeDocSummary(ctx, tenant)
-			return err
-		})
-	}
-
-	componentTargets := []struct {
-		name   string
-		target healthChecker
-	}{
-		{"repository", engine.Repo},
-		{"archive", engine.Archive},
-		{"eventBus", engine.Bus},
-		{"realtime", engine.Realtime},
-		{"knowledge", engine.KB},
-		{"aiWorkflow", engine.AIWorkflows},
-	}
-	componentResults := make([]string, len(componentTargets))
-	for i, target := range componentTargets {
-		wg.Add(1)
-		go func(idx int, t healthChecker) {
-			defer wg.Done()
-			componentResults[idx] = componentHealth(ctx, t)
-		}(i, target.target)
-	}
-	wg.Wait()
-	if firstErr != nil {
-		return nil, firstErr
-	}
-
-	productStatus, productCategory := map[string]int{}, map[string]int{}
-	for _, item := range products {
-		increment(productStatus, item.Status)
-		increment(productCategory, item.Category)
-	}
-	protocolStatus := map[string]int{}
-	for _, item := range protocols {
-		increment(protocolStatus, item.Status)
-	}
-	ruleEnabled := 0
-	for _, item := range rules {
-		if item.Enabled {
-			ruleEnabled++
-		}
-	}
-
-	components := make(map[string]string, len(componentTargets))
-	for i, target := range componentTargets {
-		components[target.name] = componentResults[i]
-	}
-	status := "RUNNING"
-	for name, value := range components {
-		if name != "knowledge" && name != "aiWorkflow" && value != "HEALTHY" {
-			status = "DEGRADED"
-		}
-	}
-	result := map[string]any{
-		"tenantId": tenant, "generatedAt": time.Now().UnixMilli(), "systemStatus": status, "components": components,
-		"products":         map[string]any{"total": len(products), "byStatus": productStatus, "byCategory": productCategory},
-		"protocolPackages": map[string]any{"total": len(protocols), "byStatus": protocolStatus},
-		"devices":          map[string]any{"total": devices.Total, "byStatus": devices.ByStatus, "byRole": devices.ByRole, "autoRegistered": devices.AutoRegistered, "reported": devices.Reported, "neverReported": max(0, devices.Total-devices.Reported), "discoveredUnregistered": devices.DiscoveredUnregistered, "connectionStatus": devices.ConnectionStatus, "dataStatus": devices.DataStatus, "businessStatus": devices.BusinessStatus, "latestSeenAt": devices.LatestSeenAt},
-		"alarms":           map[string]any{"total": alarms.Total, "active": alarms.Active, "highRiskActive": alarms.HighRiskActive, "triggeredLast24h": alarms.Recent, "byStatus": alarms.ByStatus, "byLevel": alarms.ByLevel, "bySource": alarms.BySource},
-		"rules":            map[string]any{"total": len(rules), "enabled": ruleEnabled, "disabled": len(rules) - ruleEnabled},
-		"knowledge":        map[string]any{"documents": knowledgeSummary.Documents, "indexed": knowledgeSummary.Indexed, "chunks": knowledgeSummary.Chunks},
-	}
-	for field, menu := range map[string]string{"products": "products", "protocolPackages": "protocols", "devices": "devices", "alarms": "alarms", "rules": "rules", "knowledge": "knowledge"} {
-		if !can(menu) {
-			delete(result, field)
-		}
-	}
-	return result, nil
-}
-
 const (
 	alarmPageLimit = 20
 	alarmPageMax   = 50
@@ -874,28 +730,6 @@ func alarmPage(ctx context.Context, engine *core.Engine, filter ports.AlarmFilte
 		next = -1
 	}
 	return map[string]any{"items": items, "total": total, "nextOffset": next}, nil
-}
-
-type healthChecker interface{ Health(context.Context) error }
-
-func componentHealth(ctx context.Context, component healthChecker) string {
-	if component == nil {
-		return "DISABLED"
-	}
-	healthCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
-	defer cancel()
-	if err := component.Health(healthCtx); err != nil {
-		return "UNAVAILABLE"
-	}
-	return "HEALTHY"
-}
-
-func increment(counts map[string]int, value string) {
-	value = strings.TrimSpace(value)
-	if value == "" {
-		value = "UNKNOWN"
-	}
-	counts[value]++
 }
 
 func tenantForTool(ctx context.Context, scope string, strict bool) (string, error) {

@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -9,6 +10,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"iot-platform/internal/model"
@@ -20,16 +22,38 @@ import (
 
 var protocolSegmentV2 = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`)
 
+func (s *Server) loadProtocolRelease(ctx context.Context, tenant, protocolID, version string) (model.ProtocolRelease, error) {
+	if protocolID == parser.StandardProtocolID && version == "1.0.0" {
+		_ = s.onboarding.EnsureStandardRelease(ctx, tenant)
+	}
+	return s.engine.Repo.GetProtocolRelease(ctx, tenant, protocolID, version)
+}
+
 func (s *Server) protocolDefinitionsV2(w http.ResponseWriter, r *http.Request) {
 	tenant := claims(r).TenantID
-	definitions, err := s.engine.Repo.ListProtocolDefinitions(r.Context(), tenant)
-	if err != nil {
-		s.fail(w, r, err, "")
+	var (
+		definitions []model.ProtocolDefinition
+		releases    []model.ProtocolRelease
+		defErr      error
+		relErr      error
+		wg          sync.WaitGroup
+	)
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		definitions, defErr = s.engine.Repo.ListProtocolDefinitions(r.Context(), tenant)
+	}()
+	go func() {
+		defer wg.Done()
+		releases, relErr = s.engine.Repo.ListProtocolReleases(r.Context(), tenant, "")
+	}()
+	wg.Wait()
+	if defErr != nil {
+		s.fail(w, r, defErr, "")
 		return
 	}
-	releases, err := s.engine.Repo.ListProtocolReleases(r.Context(), tenant, "")
-	if err != nil {
-		s.fail(w, r, err, "")
+	if relErr != nil {
+		s.fail(w, r, relErr, "")
 		return
 	}
 	byProtocol := map[string][]model.ProtocolRelease{}
@@ -167,20 +191,36 @@ func (s *Server) productProtocolBindingImpact(w http.ResponseWriter, r *http.Req
 		problem(w, 422, "protocolId and version are required")
 		return
 	}
-	product, err := s.engine.Repo.GetProduct(ctx, tenant, productID)
-	if err != nil {
+	var (
+		product        model.Product
+		target         model.ProtocolRelease
+		currentBinding model.ProductProtocolBinding
+		prodErr        error
+		relErr         error
+		wg             sync.WaitGroup
+	)
+	wg.Add(3)
+	go func() {
+		defer wg.Done()
+		product, prodErr = s.engine.Repo.GetProduct(ctx, tenant, productID)
+	}()
+	go func() {
+		defer wg.Done()
+		target, relErr = s.loadProtocolRelease(ctx, tenant, protocolID, version)
+	}()
+	go func() {
+		defer wg.Done()
+		currentBinding, _ = s.engine.Repo.GetProductProtocolBinding(ctx, tenant, productID)
+	}()
+	wg.Wait()
+	if prodErr != nil {
 		problem(w, 404, "product not found")
 		return
 	}
-	if protocolID == parser.StandardProtocolID && version == "1.0.0" {
-		_ = s.onboarding.EnsureStandardRelease(ctx, tenant)
-	}
-	target, err := s.engine.Repo.GetProtocolRelease(ctx, tenant, protocolID, version)
-	if err != nil {
+	if relErr != nil {
 		problem(w, 404, "protocol release not found")
 		return
 	}
-	currentBinding, _ := s.engine.Repo.GetProductProtocolBinding(ctx, tenant, productID)
 
 	// Affected devices & online/offline breakdown (respecting caller's device scope).
 	const pageSize = 500
@@ -369,10 +409,7 @@ func (s *Server) regressProtocolReleaseV2(w http.ResponseWriter, r *http.Request
 	if in.Limit > 20 {
 		in.Limit = 20
 	}
-	if protocolID == parser.StandardProtocolID && version == "1.0.0" {
-		_ = s.onboarding.EnsureStandardRelease(ctx, tenant)
-	}
-	target, err := s.engine.Repo.GetProtocolRelease(ctx, tenant, protocolID, version)
+	target, err := s.loadProtocolRelease(ctx, tenant, protocolID, version)
 	if err != nil {
 		problem(w, 404, "protocol release not found")
 		return
@@ -409,58 +446,78 @@ func (s *Server) regressProtocolReleaseV2(w http.ResponseWriter, r *http.Request
 		ChangedKeys  []string       `json:"changedKeys,omitempty"`
 		Error        string         `json:"error,omitempty"`
 	}
-	items := make([]regressItem, 0, len(indices))
+	items := make([]regressItem, len(indices))
+	if len(indices) > 0 {
+		workers := min(4, len(indices))
+		jobs := make(chan int, len(indices))
+		for i := range indices {
+			jobs <- i
+		}
+		close(jobs)
+		var wg sync.WaitGroup
+		wg.Add(workers)
+		for range workers {
+			go func() {
+				defer wg.Done()
+				for i := range jobs {
+					idx := indices[i]
+					raw, gErr := s.engine.GetRaw(ctx, idx)
+					if gErr != nil {
+						items[i] = regressItem{RawMessageID: idx.MessageID, DeviceID: idx.DeviceID, ReceivedAt: idx.ReceivedAt, Status: "failed", Error: "原始报文读取失败"}
+						continue
+					}
+					targetMsg, tErr := s.engine.Parsers.ParseVersionWithConfigContext(ctx, target.ParserType, "", target.Config, raw)
+					if tErr != nil {
+						items[i] = regressItem{RawMessageID: idx.MessageID, DeviceID: idx.DeviceID, ReceivedAt: idx.ReceivedAt, Status: "failed", Error: tErr.Error()}
+						continue
+					}
+					entry := regressItem{
+						RawMessageID: idx.MessageID,
+						DeviceID:     idx.DeviceID,
+						ReceivedAt:   idx.ReceivedAt,
+						Status:       "passed",
+						MessageType:  string(targetMsg.MessageType),
+						Properties:   targetMsg.Properties,
+					}
+					if baseline != nil {
+						if baseMsg, bErr := s.engine.Parsers.ParseVersionWithConfigContext(ctx, baseline.ParserType, "", baseline.Config, raw); bErr == nil {
+							for k, tv := range targetMsg.Properties {
+								bv, ok := baseMsg.Properties[k]
+								if !ok {
+									entry.AddedKeys = append(entry.AddedKeys, k)
+								} else if fmt.Sprint(bv) != fmt.Sprint(tv) {
+									entry.ChangedKeys = append(entry.ChangedKeys, k)
+								}
+							}
+							for k := range baseMsg.Properties {
+								if _, ok := targetMsg.Properties[k]; !ok {
+									entry.RemovedKeys = append(entry.RemovedKeys, k)
+								}
+							}
+							slices.Sort(entry.AddedKeys)
+							slices.Sort(entry.RemovedKeys)
+							slices.Sort(entry.ChangedKeys)
+							if baseMsg.MessageType != targetMsg.MessageType || len(entry.AddedKeys)+len(entry.RemovedKeys)+len(entry.ChangedKeys) > 0 {
+								entry.Status = "changed"
+							}
+						}
+					}
+					items[i] = entry
+				}
+			}()
+		}
+		wg.Wait()
+	}
 	passed, changed, failed := 0, 0, 0
-	for _, idx := range indices {
-		raw, gErr := s.engine.GetRaw(ctx, idx)
-		if gErr != nil {
+	for _, entry := range items {
+		switch entry.Status {
+		case "failed":
 			failed++
-			items = append(items, regressItem{RawMessageID: idx.MessageID, DeviceID: idx.DeviceID, ReceivedAt: idx.ReceivedAt, Status: "failed", Error: "原始报文读取失败"})
-			continue
-		}
-		targetMsg, tErr := s.engine.Parsers.ParseVersionWithConfigContext(ctx, target.ParserType, "", target.Config, raw)
-		if tErr != nil {
-			failed++
-			items = append(items, regressItem{RawMessageID: idx.MessageID, DeviceID: idx.DeviceID, ReceivedAt: idx.ReceivedAt, Status: "failed", Error: tErr.Error()})
-			continue
-		}
-		entry := regressItem{
-			RawMessageID: idx.MessageID,
-			DeviceID:     idx.DeviceID,
-			ReceivedAt:   idx.ReceivedAt,
-			Status:       "passed",
-			MessageType:  string(targetMsg.MessageType),
-			Properties:   targetMsg.Properties,
-		}
-		if baseline != nil {
-			if baseMsg, bErr := s.engine.Parsers.ParseVersionWithConfigContext(ctx, baseline.ParserType, "", baseline.Config, raw); bErr == nil {
-				for k, tv := range targetMsg.Properties {
-					bv, ok := baseMsg.Properties[k]
-					if !ok {
-						entry.AddedKeys = append(entry.AddedKeys, k)
-					} else if fmt.Sprint(bv) != fmt.Sprint(tv) {
-						entry.ChangedKeys = append(entry.ChangedKeys, k)
-					}
-				}
-				for k := range baseMsg.Properties {
-					if _, ok := targetMsg.Properties[k]; !ok {
-						entry.RemovedKeys = append(entry.RemovedKeys, k)
-					}
-				}
-				slices.Sort(entry.AddedKeys)
-				slices.Sort(entry.RemovedKeys)
-				slices.Sort(entry.ChangedKeys)
-				if baseMsg.MessageType != targetMsg.MessageType || len(entry.AddedKeys)+len(entry.RemovedKeys)+len(entry.ChangedKeys) > 0 {
-					entry.Status = "changed"
-				}
-			}
-		}
-		if entry.Status == "changed" {
+		case "changed":
 			changed++
-		} else {
+		default:
 			passed++
 		}
-		items = append(items, entry)
 	}
 	write(w, 200, map[string]any{
 		"protocolId": protocolID,

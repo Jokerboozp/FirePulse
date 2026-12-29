@@ -744,27 +744,6 @@ func TestTestDeviceUsesConfiguredAlarmRuleWithoutCreatingFixtureRule(t *testing.
 	if err != nil {
 		t.Fatal(err)
 	}
-	scope := testDeviceScope("tenant_test_device")
-	if err := repo.SaveRule(ctx, model.AlarmRule{
-		ID:        "rule_test_device_" + scope,
-		TenantID:  "tenant_test_device",
-		ProductID: "product_test_device_" + scope,
-		Name:      "测试设备高温烟雾报警",
-		AlarmType: "FIRE_RISK",
-		Level:     "HIGH",
-		Match:     "all",
-		Conditions: []model.RuleCondition{
-			{Field: "temperature", Operator: ">", Value: 80},
-			{Field: "smoke", Operator: "eq", Value: true},
-		},
-		Recovery: []model.RuleCondition{
-			{Field: "temperature", Operator: "<=", Value: 80},
-			{Field: "smoke", Operator: "eq", Value: false},
-		},
-		Enabled: true,
-	}); err != nil {
-		t.Fatal(err)
-	}
 	realtime := local.NewRealtime()
 	engine := core.New(devicescope.Wrap(repo), archive, local.NewBus(), realtime, parser.NewRegistry(parser.StandardParser{}), slog.New(slog.NewTextHandler(io.Discard, nil)))
 	if err := engine.Start(ctx); err != nil {
