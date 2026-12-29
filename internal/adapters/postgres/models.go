@@ -184,7 +184,7 @@ type deviceRegistryRow struct {
 	ID         string          `gorm:"column:id;type:text;primaryKey;not null"`
 	ProductID  string          `gorm:"column:product_id;type:text;not null;index:device_registry_product_idx,priority:2"`
 	Status     string          `gorm:"column:status;type:text;not null"`
-	AccessKey  string          `gorm:"column:access_key;type:text;not null"`
+	AccessKey  string          `gorm:"column:access_key;type:text;not null;unique"`
 	SecretHash string          `gorm:"column:secret_hash;type:text;not null"`
 	Body       json.RawMessage `gorm:"column:body;type:jsonb;not null"`
 	UpdatedAt  time.Time       `gorm:"column:updated_at;type:timestamptz;not null;default:now()"`
@@ -732,7 +732,7 @@ func (aiConversationMessageRow) TableName() string { return "ai_conversation_mes
 type gbDeviceRow struct {
 	ID              string `gorm:"column:id;type:text;primaryKey"`
 	TenantID        string `gorm:"column:tenant_id;type:text;not null;index:gb_device_tenant_idx,priority:1"`
-	GBDeviceID      string `gorm:"column:gb_device_id;type:text;not null"`
+	GBDeviceID      string `gorm:"column:gb_device_id;type:text;not null;unique"`
 	Name            string `gorm:"column:name;type:text;not null"`
 	Vendor          string `gorm:"column:vendor;type:text;not null;default:''"`
 	Transport       string `gorm:"column:transport;type:text;not null;default:'tcp_passive'"`

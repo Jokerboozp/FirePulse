@@ -168,12 +168,16 @@ func TestGormModelsDisableAutoUnixSecondsForInt64Timestamps(t *testing.T) {
 				}
 			}
 		}
-		if s.Table == "device_registry" || s.Table == "gb_device" {
-			if f := s.LookUpField("access_key"); f != nil && f.Unique {
-				t.Errorf("%s.access_key must not declare duplicate GORM unique tag", s.Table)
+		// 数据库 DDL 在这两个单列上声明了 UNIQUE 约束，模型须保留 unique 标签，
+		// 否则 GORM AutoMigrate 会尝试执行 DROP CONSTRAINT uni_<table>_<col> 导致启动失败。
+		if s.Table == "device_registry" {
+			if f := s.LookUpField("access_key"); f == nil || !f.Unique {
+				t.Errorf("%s.access_key 必须保留 unique 标签以匹配数据库 UNIQUE 约束", s.Table)
 			}
-			if f := s.LookUpField("gb_device_id"); f != nil && f.Unique {
-				t.Errorf("%s.gb_device_id must not declare duplicate GORM unique tag", s.Table)
+		}
+		if s.Table == "gb_device" {
+			if f := s.LookUpField("gb_device_id"); f == nil || !f.Unique {
+				t.Errorf("%s.gb_device_id 必须保留 unique 标签以匹配数据库 UNIQUE 约束", s.Table)
 			}
 		}
 	}
