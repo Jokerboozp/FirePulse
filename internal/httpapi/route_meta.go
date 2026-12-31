@@ -95,7 +95,7 @@ var routeMenuContains = [][2]string{
 	{"/replays", "raw"},
 	{"/alarms", "alarms"},
 	{"/cameras", "cameras"},
-	{"/rules", "rules"},
+	{"/rules", "rules"}, {"/rule-flows", "rules"},
 	{"/dashboard", "dashboard"},
 }
 

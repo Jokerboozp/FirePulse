@@ -1,0 +1,8 @@
+<clickhouse>
+  <remote_servers>
+    <firepulse_cluster>
+      <shard><replica><host>ch1</host><port>9000</port><user>iot</user><password from_env="CLICKHOUSE_PASSWORD"/></replica></shard>
+      <shard><replica><host>ch2</host><port>9000</port><user>iot</user><password from_env="CLICKHOUSE_PASSWORD"/></replica></shard>
+    </firepulse_cluster>
+  </remote_servers>
+</clickhouse>

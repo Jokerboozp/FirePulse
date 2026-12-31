@@ -10,6 +10,7 @@ import (
 
 	"iot-platform/internal/model"
 	"iot-platform/internal/parser"
+	"iot-platform/internal/ports"
 )
 
 const Runtime = "go-protocol-v2"
@@ -17,6 +18,7 @@ const MaxFrameBytes = 64 << 10
 const MaxStateBytes = 64 << 10
 
 type Request struct {
+	Payload   []byte            `json:"payload,omitempty"`
 	DeviceID  string            `json:"deviceId,omitempty"`
 	Version   int               `json:"version"`
 	Operation string            `json:"operation"`
@@ -56,6 +58,9 @@ func HasCapability(release model.ProtocolRelease, capability string) bool {
 }
 
 func Call(ctx context.Context, root string, release model.ProtocolRelease, request Request) (Response, error) {
+	return CallWithArchive(ctx, root, release, request, nil)
+}
+func CallWithArchive(ctx context.Context, root string, release model.ProtocolRelease, request Request, archive ports.Archive) (Response, error) {
 	var result Response
 	if release.ParserType != parser.GoProtocolParserName || release.Artifact["runtime"] != Runtime {
 		return result, errors.New("接入操作需要 go-protocol-v2 协议包")
@@ -70,12 +75,15 @@ func Call(ctx context.Context, root string, release model.ProtocolRelease, reque
 	var data []byte
 	var err error
 	if request.Operation == "ingress" {
-		data, err = hex.DecodeString(request.Data)
+		data = request.Payload
+		if len(data) == 0 {
+			data, err = hex.DecodeString(request.Data)
+		}
 		if err != nil || len(data) == 0 || len(data) > MaxFrameBytes {
 			return result, errors.New("接入缓冲必须是 1 字节至 64 KiB 的十六进制数据")
 		}
 	}
-	output, err := (parser.ExternalParser{Root: root}).Invoke(ctx, release.Config, request)
+	output, err := (parser.ExternalParser{Root: root, Archive: archive}).Invoke(ctx, release.Config, request)
 	if err != nil {
 		return result, err
 	}

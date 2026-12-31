@@ -17,6 +17,13 @@
 
 规则列表 `GET /api/v1/rules` 在分页前按 `keyword` 匹配名称、ID、描述或告警类型，按 `status=enabled|disabled` 筛选。新增时同租户已有相同 ID 返回 409，更新使用 PUT。AI 保存的规则使用新 ID，草稿默认禁用，仅支持 `OPEN_PAGE` 动作，须人工复核后启用。
 
+### 可视化流编排（`rule-flow`）
+
+在「告警规则」页面可切换至可视化 DAG 流编排画布（按需懒加载 `@vue-flow/core`），需完整租户设备范围的管理员权限，可通过 `IOT_ENABLED_PLUGINS=-rule-flow` 完整关闭。
+
+- **4 组 14 类节点**：触发（`trigger.telemetry`、`trigger.device_state`、`trigger.alarm_event` 含未接警超时、`trigger.cron`）、逻辑与空间（`logic.filter`、`logic.switch`、`logic.window` 持续/冷却/累计/跳变、`logic.spatial_check` 同楼层/同建筑跨设备复合确认）、流程控制（`flow.delay` 持久化延时与唤醒复检、`flow.transform` 安全字段映射）、联动输出（`action.alarm` 触发/恢复、`action.camera` 抓拍/录像、`action.device_cmd` 受控下行指令、`action.northbound` 通知/AI 归因/MQTT/Kafka/受 `netguard` 保护的 HTTPS Webhook）。
+- **编译期快慢切分与安全护栏**：保存时 Kahn 拓扑排序拒绝环路、限制节点 ≤32 / 连线 ≤64 / 深度 ≤16；Stage-1 纯内存节点在微秒级热路径执行并直通告警快路径，Stage-2 异步动作与延时交由持久化任务队列执行。内置跨流跳数熔断（`MaxHops=3`）、无副作用历史报文单步亮灯试运行（`POST /api/v1/rule-flows/dry-run`），以及 Eino AI 自然语言生成禁用态草稿（禁止生成设备控制与外部请求）。
+
 ## 视频联动
 
 启用 `cameras` 后，平台可通过 GB/T 28181 SIP 注册设备、同步目录、点播通道、控制 PTZ 和查询历史录像。也可接入 RTSP、RTMP、HLS 和 HTTP-FLV。实时监看支持多宫格、主子码流切换和 WebRTC 降级到 WS-FLV。

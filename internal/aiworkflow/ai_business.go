@@ -457,3 +457,11 @@ func aiModelName(client ports.AIClient) string {
 	}
 	return "unavailable"
 }
+
+// DraftFlow uses the read-only assistant without action tools. The caller
+// validates the graph and assigns its identity, origin and disabled state.
+func (e *Service) DraftFlow(ctx context.Context, t, text string) (string, error) {
+	prompt := `只输出一份 JSON 消防联动流，根对象含 name,nodes,edges。节点为 {id,type,config}，边为 {id,source,sourcePort,target}。ID 用英文数字。禁止生成任何设备控制或外部请求。节点可用 trigger.telemetry(out,可填productId)、logic.filter(true/false,expression 如 temperature >= 55)、logic.spatial_check(matched/unmatched,condition,scope=SAME_FLOOR,withinSeconds,minMatchedDevices,excludeTriggerDevice)、flow.delay(out,durationSeconds 1-86400,recheck)、action.alarm(out,level,alarmType,titleTemplate)、action.camera(out,mode=SNAPSHOT或CLIP)。最多32节点，必须无环，摄像头必须跟随告警。需求如下：` + text
+	result, err := e.runBusinessWorkflow(ctx, t, WorkflowOpsReport, "flow-draft-v1", prompt, "", nil, 4096, nil)
+	return result.Answer, err
+}

@@ -15,6 +15,7 @@ import (
 
 	"iot-platform/internal/model"
 	"iot-platform/internal/parser"
+	"iot-platform/internal/ports"
 	"iot-platform/internal/protocolworker"
 )
 
@@ -137,6 +138,16 @@ type commandResult struct {
 	err   error
 }
 
+func (l *Listeners) SetArchive(a ports.Archive) {
+	l.call = func(ctx context.Context, root string, rel model.ProtocolRelease, q protocolworker.Request) (protocolworker.Response, error) {
+		return protocolworker.CallWithArchive(ctx, root, rel, q, a)
+	}
+}
+func (l *Listeners) SetWorkers(n int) {
+	if n > 0 {
+		l.workers = make(chan struct{}, n)
+	}
+}
 func NewListeners(repo Store, root string, ingest IngestFunc, log *slog.Logger) *Listeners {
 	return &Listeners{repo: repo, root: root, ingest: ingest, log: log, call: protocolworker.Call, workers: make(chan struct{}, 32), hosts: make(map[string]*protocolListener), failures: make(map[string]string)}
 }
@@ -564,4 +575,24 @@ func checkedProtocolDevice(device model.ManagedDevice, p model.DeviceAccessProfi
 		return device, errors.New("protocol device is disabled or belongs to another product")
 	}
 	return device, nil
+}
+
+// ActiveDevices snapshots identified sessions without holding any locks during external I/O.
+func (r *Listeners) ActiveDevices() []string {
+	r.mu.Lock()
+	hosts := make([]*protocolListener, 0, len(r.hosts))
+	for _, h := range r.hosts {
+		hosts = append(hosts, h)
+	}
+	r.mu.Unlock()
+	var keys []string
+	for _, h := range hosts {
+		p := h.snapshot()
+		h.mu.Lock()
+		for id := range h.identified {
+			keys = append(keys, model.DeviceKey(p.TenantID, id))
+		}
+		h.mu.Unlock()
+	}
+	return keys
 }

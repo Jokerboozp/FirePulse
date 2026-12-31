@@ -1,0 +1,106 @@
+name: firepulse-distributed
+x-ch: &ch
+  image: clickhouse/clickhouse-server:25.8
+  environment:
+    CLICKHOUSE_DB: firepulse
+    CLICKHOUSE_USER: iot
+    CLICKHOUSE_PASSWORD: ${FP_PASSWORD:?set FP_PASSWORD}
+  healthcheck:
+    test: ["CMD-SHELL","clickhouse-client -u iot --password \"$$CLICKHOUSE_PASSWORD\" -q 'SELECT 1'"]
+    interval: 5s
+    retries: 30
+x-env: &env
+  IOT_DATA_PLANE: distributed
+  IOT_DEV_MODE: "true"
+  IOT_JWT_SECRET: ${FP_JWT:?set FP_JWT}
+  IOT_ADMIN_PASSWORD: ${FP_PASSWORD}
+  IOT_POSTGRES_DSN: postgres://iot:${FP_PASSWORD}@postgres:5432/iot?sslmode=disable
+  IOT_KAFKA_BROKERS: redpanda:9092
+  IOT_CLICKHOUSE_CLUSTER: firepulse_cluster
+  IOT_CLICKHOUSE_ADDRS: ch1:9000,ch2:9000
+  IOT_CLICKHOUSE_PASSWORD: ${FP_PASSWORD}
+  IOT_CH_BATCH_INTERVAL: 500ms
+  IOT_S3_ENDPOINT: rustfs:9000
+  IOT_S3_USE_SSL: "false"
+  IOT_S3_ACCESS_KEY: firepulse
+  IOT_S3_SECRET_KEY: ${FP_PASSWORD}
+  IOT_REDIS_ADDR: redis:6379
+  IOT_MQTT_BROKER: tcp://emqx:1883
+x-role: &role
+  image: firepulse-distributed:local
+  build: .
+  restart: unless-stopped
+  depends_on:
+    postgres: {condition: service_healthy}
+    ch1: {condition: service_healthy}
+    ch2: {condition: service_healthy}
+    topics: {condition: service_completed_successfully}
+    redis: {condition: service_started}
+    rustfs: {condition: service_started}
+    emqx: {condition: service_started}
+services:
+  postgres:
+    image: iot-platform-postgres:17-pgvector-0.8.1
+    build: ./deploy/postgres
+    environment: {POSTGRES_DB: iot, POSTGRES_USER: iot, POSTGRES_PASSWORD: "${FP_PASSWORD}"}
+    volumes: ["pg:/var/lib/postgresql/data"]
+    healthcheck:
+      test: ["CMD","pg_isready","-U","iot"]
+      interval: 3s
+      retries: 30
+  redpanda:
+    image: redpandadata/redpanda:v25.2.4
+    command: [redpanda,start,--mode,dev-container,--smp,"1",--memory,1G,--kafka-addr,0.0.0.0:9092,--advertise-kafka-addr,redpanda:9092]
+    volumes: ["stream:/var/lib/redpanda/data"]
+    healthcheck:
+      test: ["CMD-SHELL","rpk cluster health | grep -q 'Healthy:.*true'"]
+      interval: 5s
+      retries: 30
+  topics:
+    image: redpandadata/redpanda:v25.2.4
+    depends_on:
+      redpanda: {condition: service_healthy}
+    entrypoint: ["/bin/bash","-ec"]
+    command:
+      - |
+        for spec in fp.raw.ingest:${IOT_KAFKA_RAW_PARTITIONS:-64}:172800000 fp.flow.jobs:${IOT_KAFKA_FLOW_PARTITIONS:-16}:172800000 fp.cmd.downlink:16:172800000 fp.alarm.events:16:172800000 fp.dlq:8:1209600000; do
+          IFS=: read -r name partitions retention <<< "$$spec"
+          rpk topic describe "$$name" -X brokers=redpanda:9092 >/dev/null 2>&1 || rpk topic create "$$name" -p "$$partitions" -c retention.ms="$$retention" -X brokers=redpanda:9092
+        done
+  ch1:
+    <<: *ch
+    volumes: ["ch1:/var/lib/clickhouse", "./deploy/clickhouse/firepulse.xml:/etc/clickhouse-server/config.d/firepulse.xml:ro"]
+  ch2:
+    <<: *ch
+    volumes: ["ch2:/var/lib/clickhouse", "./deploy/clickhouse/firepulse.xml:/etc/clickhouse-server/config.d/firepulse.xml:ro"]
+  rustfs:
+    image: rustfs/rustfs:latest
+    environment:
+      RUSTFS_ACCESS_KEY: firepulse
+      RUSTFS_SECRET_KEY: ${FP_PASSWORD}
+      RUSTFS_VOLUMES: /data
+    volumes: ["objects:/data"]
+  redis:
+    image: redis:7-alpine
+    command: [redis-server,--appendonly,"yes"]
+    volumes: ["cache:/data"]
+  emqx:
+    image: emqx/emqx:5.8.6
+  api:
+    <<: *role
+    environment: {<<: *env, IOT_PROCESS_ROLE: api}
+    ports: ["127.0.0.1:18081:8081"]
+  ingestor:
+    <<: *role
+    environment: {<<: *env, IOT_PROCESS_ROLE: ingestor}
+    ports: ["127.0.0.1:18082:8081"]
+  processor:
+    <<: *role
+    environment: {<<: *env, IOT_PROCESS_ROLE: processor}
+volumes:
+  pg:
+  stream:
+  ch1:
+  ch2:
+  objects:
+  cache:

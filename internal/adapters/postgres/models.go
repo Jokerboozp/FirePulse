@@ -803,7 +803,7 @@ func (schemaMigrationRow) TableName() string { return "schema_migration" }
 // 以及含生成列的表（site_record）继续由 PostgreSQL 原生 DDL 管理，以确保既有按月分区与持久化生成列不被破坏。
 func autoMigrateModels() []any {
 	return []any{
-		&iotProductRow{},
+		&ruleFlowRow{}, &ruleFlowTimerRow{}, &ruleFlowTraceRow{}, &iotProductRow{},
 		&protocolPackageRow{},
 		&deviceRegistryRow{},
 		&deviceCredentialRevocationRow{},
@@ -857,3 +857,34 @@ func autoMigrateModels() []any {
 		&schemaMigrationRow{},
 	}
 }
+
+type ruleFlowRow struct {
+	TenantID string `gorm:"primaryKey"`
+	ID       string `gorm:"primaryKey"`
+	Revision int    `gorm:"not null"`
+	Body     []byte `gorm:"type:jsonb;not null"`
+}
+
+func (ruleFlowRow) TableName() string { return "rule_flow" }
+
+type ruleFlowTimerRow struct {
+	ID       string `gorm:"primaryKey"`
+	TenantID string `gorm:"not null"`
+	FlowID   string `gorm:"not null"`
+	DueAt    int64  `gorm:"not null"`
+	Attempts int    `gorm:"not null;default:0"`
+	Body     []byte `gorm:"type:jsonb;not null"`
+}
+
+func (ruleFlowTimerRow) TableName() string { return "rule_flow_timer" }
+
+type ruleFlowTraceRow struct {
+	ID       int64  `gorm:"primaryKey;autoIncrement"`
+	TenantID string `gorm:"not null"`
+	FlowID   string `gorm:"not null"`
+	DeviceID string `gorm:"not null"`
+	Ts       int64  `gorm:"not null"`
+	Body     []byte `gorm:"type:jsonb;not null"`
+}
+
+func (ruleFlowTraceRow) TableName() string { return "rule_flow_trace" }

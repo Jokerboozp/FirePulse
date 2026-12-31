@@ -76,4 +76,5 @@ WHERE r.parser_type IS NULL OR r.parser_type NOT IN ('go_protocol_parser', 'iot_
 
 ## 数据保留
 
-内置清理任务默认按北京时间每天 03:30 执行。原始报文（`IOT_RETENTION_RAW_DAYS`）与审计日志（`IOT_RETENTION_AUDIT_DAYS`）默认和最大保留期均为 7 天。缩短原始报文保留期时，同步检查去重预留期 `IOT_RETENTION_RESERVATION_DAYS`，其值须在 1 天至原始报文保留天数之间。
+- **单机模式**：内置清理任务默认按北京时间每天 03:30 执行。原始报文（`IOT_RETENTION_RAW_DAYS`）与审计日志（`IOT_RETENTION_AUDIT_DAYS`）默认和最大保留期均为 7 天。缩短原始报文保留期时，同步检查去重预留期 `IOT_RETENTION_RESERVATION_DAYS`，其值须在 1 天至原始报文保留天数之间。
+- **分布式模式**：ClickHouse 自动按 TTL 清理 `fp_raw_message_local`（`IOT_RETENTION_RAW_DAYS`，默认 7 天）、`fp_telemetry_local`（`IOT_RETENTION_TELEMETRY_DAYS`，默认 90 天）、`fp_telemetry_hourly_local`（同遥测保留天数）和 `fp_flow_trace_local`（`IOT_RETENTION_FLOW_TRACE_DAYS`，默认 14 天）。部署时须确保所有角色的 `IOT_CLICKHOUSE_ADDRS` 分片顺序完全一致，且各 `ingestor` 不复用相同的 `IOT_INSTANCE_ID`。排障可用 `rpk group describe firepulse-processor` 查看消费积压与重平衡状态。

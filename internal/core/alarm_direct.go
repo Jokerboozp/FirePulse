@@ -32,7 +32,11 @@ func (e *Engine) raiseDirectAlarm(ctx context.Context, msg model.StandardMessage
 	if created {
 		e.publishNewAlarm(ctx, saved)
 	}
-	e.flushOutbox(ctx)
+	if e.SubmitRaw != nil {
+		e.wakeOutbox()
+	} else {
+		e.flushOutbox(ctx)
+	}
 	return nil
 }
 

@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
-	"io"
 	"iot-platform/internal/model"
 	"time"
 )
@@ -50,7 +49,8 @@ func (StandardParser) Parse(raw model.RawMessage) (*model.StandardMessage, error
 	if body.Data == nil {
 		body.Data = map[string]any{}
 	}
-	switch raw.Headers["messageKind"] {
+	kind := raw.Headers["messageKind"]
+	switch kind {
 	case "state":
 		if body.Online != nil {
 			status := "DISCONNECTED"
@@ -87,13 +87,13 @@ func (StandardParser) Parse(raw model.RawMessage) (*model.StandardMessage, error
 		return nil, errors.New("non-empty data object is required")
 	}
 	m := &model.StandardMessage{MessageID: "msg_" + raw.MessageID, RawMessageID: raw.MessageID, TenantID: raw.TenantID, ProductID: raw.ProductID, DeviceID: raw.DeviceID, Timestamp: body.Timestamp, Parser: StandardParserName, ParserVersion: "1.0.0"}
-	switch raw.Headers["messageKind"] {
+	switch kind {
 	case "property":
 		m.MessageType = model.PropertyReport
 		m.Properties = body.Data
 	case "command-reply":
-		id, ok := body.Data["commandId"].(string)
-		if !ok || id == "" || len(id) > 128 {
+		cid, ok := body.Data["commandId"].(string)
+		if !ok || cid == "" || len(cid) > 128 {
 			return nil, errors.New("commandId is required")
 		}
 		if _, ok := body.Data["success"].(bool); !ok {
@@ -107,6 +107,9 @@ func (StandardParser) Parse(raw model.RawMessage) (*model.StandardMessage, error
 	case "alarm":
 		m.MessageType = model.AlarmReport
 		m.Event = body.Data
+		if err := json.Unmarshal(raw.Payload, &m.Raw); err != nil {
+			return nil, err
+		}
 	case "state":
 		m.MessageType = model.StateChange
 		m.Properties = body.Data
@@ -116,8 +119,8 @@ func (StandardParser) Parse(raw model.RawMessage) (*model.StandardMessage, error
 	default:
 		return nil, errors.New("message kind must be property, event, alarm, state or command-reply")
 	}
-	if err := json.Unmarshal(raw.Payload, &m.Raw); err != nil {
-		return nil, err
+	if m.Raw == nil {
+		m.Raw = map[string]any{"id": body.ID, "timestamp": body.Timestamp}
 	}
 	m.Tags = map[string]string{"protocolId": raw.ProtocolID, "protocolVersion": raw.ProtocolVersion}
 	if _, err := model.MessageComponents(*m); err != nil {
@@ -126,57 +129,181 @@ func (StandardParser) Parse(raw model.RawMessage) (*model.StandardMessage, error
 	return m, nil
 }
 
-// 在反序列化设备数据前拒绝存在歧义的重复键，并限制 JSON 嵌套深度。
+// validateStandardJSON 在零反射单遍字节扫描中拒绝重复键、超深嵌套（>16）与尾随脏数据。
 func validateStandardJSON(data []byte) error {
-	d := json.NewDecoder(bytes.NewReader(data))
-	d.UseNumber()
-	var value func(int) error
-	value = func(depth int) error {
-		if depth > 16 {
-			return errors.New("JSON nesting exceeds 16 levels")
-		}
-		token, err := d.Token()
-		if err != nil {
-			return err
-		}
-		delim, ok := token.(json.Delim)
-		if !ok {
-			return nil
-		}
-		switch delim {
-		case '{':
-			keys := map[string]bool{}
-			for d.More() {
-				key, err := d.Token()
-				if err != nil {
-					return err
-				}
-				name, ok := key.(string)
-				if !ok || keys[name] {
-					return errors.New("duplicate or invalid JSON key")
-				}
-				keys[name] = true
-				if err := value(depth + 1); err != nil {
-					return err
-				}
-			}
-		case '[':
-			for d.More() {
-				if err := value(depth + 1); err != nil {
-					return err
-				}
-			}
-		default:
-			return errors.New("invalid JSON delimiter")
-		}
-		_, err = d.Token()
+	s := jsonScanner{b: data}
+	if err := s.value(0); err != nil {
 		return err
 	}
-	if err := value(0); err != nil {
-		return err
-	}
-	if _, err := d.Token(); err != io.EOF {
+	s.skipWS()
+	if s.i != len(s.b) {
 		return errors.New("unexpected trailing JSON")
 	}
 	return nil
+}
+
+type jsonScanner struct {
+	b []byte
+	i int
+}
+
+func (s *jsonScanner) skipWS() {
+	for s.i < len(s.b) {
+		switch s.b[s.i] {
+		case ' ', '\t', '\r', '\n':
+			s.i++
+		default:
+			return
+		}
+	}
+}
+
+func (s *jsonScanner) scanString() ([]byte, bool, error) {
+	if s.i >= len(s.b) || s.b[s.i] != '"' {
+		return nil, false, errors.New("expected JSON string")
+	}
+	s.i++
+	start := s.i
+	escaped := false
+	for s.i < len(s.b) {
+		c := s.b[s.i]
+		if c == '\\' {
+			escaped = true
+			s.i += 2
+			continue
+		}
+		if c == '"' {
+			raw := s.b[start:s.i]
+			s.i++
+			return raw, escaped, nil
+		}
+		if c < 0x20 {
+			return nil, false, errors.New("invalid control character in JSON string")
+		}
+		s.i++
+	}
+	return nil, false, errors.New("unterminated JSON string")
+}
+
+func (s *jsonScanner) value(depth int) error {
+	if depth > 16 {
+		return errors.New("JSON nesting exceeds 16 levels")
+	}
+	s.skipWS()
+	if s.i >= len(s.b) {
+		return errors.New("unexpected end of JSON")
+	}
+	switch s.b[s.i] {
+	case '{':
+		s.i++
+		s.skipWS()
+		if s.i < len(s.b) && s.b[s.i] == '}' {
+			s.i++
+			return nil
+		}
+		var small [8][]byte
+		smallN := 0
+		var big map[string]struct{}
+		for {
+			s.skipWS()
+			rawKey, escaped, err := s.scanString()
+			if err != nil {
+				return errors.New("duplicate or invalid JSON key")
+			}
+			keyBytes := rawKey
+			if escaped {
+				var unescaped string
+				if err := json.Unmarshal(s.b[s.i-len(rawKey)-2:s.i], &unescaped); err != nil {
+					return errors.New("duplicate or invalid JSON key")
+				}
+				keyBytes = []byte(unescaped)
+			}
+			if big != nil {
+				k := string(keyBytes)
+				if _, dup := big[k]; dup {
+					return errors.New("duplicate or invalid JSON key")
+				}
+				big[k] = struct{}{}
+			} else {
+				for j := 0; j < smallN; j++ {
+					if bytes.Equal(small[j], keyBytes) {
+						return errors.New("duplicate or invalid JSON key")
+					}
+				}
+				if smallN < len(small) {
+					small[smallN] = keyBytes
+					smallN++
+				} else {
+					big = make(map[string]struct{}, 16)
+					for j := 0; j < smallN; j++ {
+						big[string(small[j])] = struct{}{}
+					}
+					big[string(keyBytes)] = struct{}{}
+				}
+			}
+			s.skipWS()
+			if s.i >= len(s.b) || s.b[s.i] != ':' {
+				return errors.New("expected ':' in JSON object")
+			}
+			s.i++
+			if err := s.value(depth + 1); err != nil {
+				return err
+			}
+			s.skipWS()
+			if s.i >= len(s.b) {
+				return errors.New("unterminated JSON object")
+			}
+			if s.b[s.i] == ',' {
+				s.i++
+				continue
+			}
+			if s.b[s.i] == '}' {
+				s.i++
+				return nil
+			}
+			return errors.New("invalid JSON object delimiter")
+		}
+	case '[':
+		s.i++
+		s.skipWS()
+		if s.i < len(s.b) && s.b[s.i] == ']' {
+			s.i++
+			return nil
+		}
+		for {
+			if err := s.value(depth + 1); err != nil {
+				return err
+			}
+			s.skipWS()
+			if s.i >= len(s.b) {
+				return errors.New("unterminated JSON array")
+			}
+			if s.b[s.i] == ',' {
+				s.i++
+				continue
+			}
+			if s.b[s.i] == ']' {
+				s.i++
+				return nil
+			}
+			return errors.New("invalid JSON array delimiter")
+		}
+	case '"':
+		_, _, err := s.scanString()
+		return err
+	default:
+		start := s.i
+		for s.i < len(s.b) {
+			switch s.b[s.i] {
+			case ' ', '\t', '\r', '\n', ',', '}', ']':
+				goto done
+			}
+			s.i++
+		}
+	done:
+		if s.i == start {
+			return errors.New("invalid JSON value")
+		}
+		return nil
+	}
 }

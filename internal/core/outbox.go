@@ -49,6 +49,9 @@ func (e *Engine) wakeOutbox() {
 	}
 }
 
+// StartOutboxRelay 启动后台发件箱中继，供分布式处理节点异步排空告警事件。
+func (e *Engine) StartOutboxRelay(ctx context.Context) { go e.relayOutbox(ctx) }
+
 // relayOutbox 定期重试因发布失败或进程重启而滞留的发件箱事件。
 func (e *Engine) relayOutbox(ctx context.Context) {
 	ticker := time.NewTicker(5 * time.Second)
@@ -58,8 +61,8 @@ func (e *Engine) relayOutbox(ctx context.Context) {
 		select {
 		case <-ctx.Done():
 			return
-		case <-ticker.C:
 		case <-e.outboxWake:
+		case <-ticker.C:
 		}
 	}
 }

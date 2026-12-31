@@ -329,6 +329,10 @@ func (e *Engine) runReplay(ctx context.Context, req model.ReplayRequest, selecte
 					break
 				}
 				raw, _, _, err = e.prepareReplayRaw(ctx, raw, req.ParserVersion)
+				if err == nil && e.SubmitReplay != nil {
+					err = e.SubmitReplay(ctx, req.ID, raw)
+					break
+				}
 				if err == nil && hasReset {
 					err = rawResetter.ResetStandardMessagesByRaw(ctx, raw.TenantID, raw.MessageID)
 				}

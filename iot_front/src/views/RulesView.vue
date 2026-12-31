@@ -3,7 +3,8 @@ import { can } from '../permissions'
 import { takeNavigation } from '../router/paths'
 // 页面统一接收父级导航事件，避免多根节点透传监听器警告。
 defineEmits(['navigate'])
-import { computed, onMounted, reactive, ref, watch } from 'vue'
+import { useSessionStore } from '../stores/session'
+import { defineAsyncComponent, computed, onMounted, reactive, ref, watch } from 'vue'
 import { UiMessage } from '../ui/feedback.js'
 import { api, formatTime, isAbort, notifyError } from '../api'
 import { useListLoader } from '../composables/useListLoader'
@@ -122,6 +123,10 @@ async function closeEditor() {
 const fieldKinds = { property: '属性', event: '事件', eventField: '事件字段' }
 const productFields = ref([])
 const fieldPick = ref('')
+const FlowCanvas = defineAsyncComponent(() => import('../components/rule-flow/RuleFlowCanvas.vue'))
+const session = useSessionStore()
+const flowOpen = ref(false)
+const hasFlows = computed(() => session.isAdmin && session.capabilities?.modules?.some(m => m.id === 'rule-flow' && m.enabled))
 const fieldsLoader = useListLoader()
 watch(
   () => [dialog.value, form.productId],
@@ -395,368 +400,364 @@ function rowActions(row) {
 </script>
 
 <template>
-  <FilterBar>
-    <ui-input
-      v-model="keyword"
-      class="rules-search"
-      clearable
-      maxlength="128"
-      placeholder="搜索规则名称/编号"
-      aria-label="搜索告警规则"
+  <FlowCanvas v-if="flowOpen && hasFlows" @close="flowOpen = false" />
+  <template v-else>
+    <FilterBar>
+      <ui-input v-model="keyword" class="rules-search" clearable maxlength="128" placeholder="搜索规则名称/编号" aria-label="搜索告警规则">
+        <template #prefix><Search /></template>
+      </ui-input>
+      <ui-select v-model="statusFilter" class="rules-status-select" clearable placeholder="全部状态" aria-label="按启用状态筛选">
+        <ui-option value="enabled" label="已启用" />
+        <ui-option value="disabled" label="已停用" />
+      </ui-select>
+      <template #actions>
+        <ui-button v-if="hasFlows" v-permission="'GET /api/v1/rule-flows'" @click="flowOpen = true">可视化流编排</ui-button>
+        <ui-button :loading="loading" @click="load"><RefreshCw />刷新</ui-button>
+        <ui-button v-if="can('menu:ai')" v-permission="'POST /api/v1/ai/rule-draft'" @click="openDraft"
+          ><Wand2 />智能生成规则草稿</ui-button
+        >
+        <ui-button v-permission="'POST /api/v1/rules'" type="primary" @click="open()"><Plus />手动添加规则</ui-button>
+      </template>
+    </FilterBar>
+
+    <DataTableCard
+      :title="`告警规则 · ${total} 条`"
+      :error="loadError"
+      @retry="load()"
+      :page="page"
+      :page-size="pageSize"
+      :total="total"
+      @update:page="changePage"
+      @update:page-size="changePageSize"
     >
-      <template #prefix><Search /></template>
-    </ui-input>
-    <ui-select v-model="statusFilter" class="rules-status-select" clearable placeholder="全部状态" aria-label="按启用状态筛选">
-      <ui-option value="enabled" label="已启用" />
-      <ui-option value="disabled" label="已停用" />
-    </ui-select>
-    <template #actions>
-      <ui-button :loading="loading" @click="load"><RefreshCw />刷新</ui-button>
-      <ui-button v-if="can('menu:ai')" v-permission="'POST /api/v1/ai/rule-draft'" @click="openDraft"><Wand2 />智能生成规则草稿</ui-button>
-      <ui-button v-permission="'POST /api/v1/rules'" type="primary" @click="open()"><Plus />手动添加规则</ui-button>
-    </template>
-  </FilterBar>
-
-  <DataTableCard
-    :title="`告警规则 · ${total} 条`"
-    :error="loadError"
-    @retry="load()"
-    :page="page"
-    :page-size="pageSize"
-    :total="total"
-    @update:page="changePage"
-    @update:page-size="changePageSize"
-  >
-    <ui-table v-loading="loading" :data="rules">
-      <ui-table-column label="规则" min-width="190">
-        <template #default="{ row }"
-          ><b>{{ row.name }}</b
-          ><small class="subline">{{ row.id }}</small></template
+      <ui-table v-loading="loading" :data="rules">
+        <ui-table-column label="规则" min-width="190">
+          <template #default="{ row }"
+            ><b>{{ row.name }}</b
+            ><small class="subline">{{ row.id }}</small></template
+          >
+        </ui-table-column>
+        <ui-table-column label="告警类型" min-width="112"
+          ><template #default="{ row }">{{ alarmType(row.alarmType) }}</template></ui-table-column
         >
-      </ui-table-column>
-      <ui-table-column label="告警类型" min-width="112"
-        ><template #default="{ row }">{{ alarmType(row.alarmType) }}</template></ui-table-column
-      >
-      <ui-table-column label="等级" width="84" align="center"
-        ><template #default="{ row }"
-          ><ui-tag
-            :type="tagType(row.level)"
-            :class="{ 'tag-critical': isCritical(row.level) }"
-            round
-            >{{ label(alarmLevels, row.level, '未设置') }}</ui-tag
-          ></template
-        ></ui-table-column
-      >
-      <ui-table-column label="状态" width="120"
-        ><template #default="{ row }"
-          ><ui-switch
-            v-if="can('PUT /api/v1/rules/:id')"
-            :model-value="Boolean(row.enabled)"
-            :disabled="togglingRules.has(row.id)"
-            :active-text="row.enabled ? '已启用' : ''"
-            :inactive-text="row.enabled ? '' : '已停用'"
-            @update:model-value="val => toggleRuleEnabled(row, val)"
-          />
-          <StatusDot v-else :tone="row.enabled ? 'success' : 'info'" :label="row.enabled ? '已启用' : '草稿'" /></template
-      ></ui-table-column>
-      <ui-table-column label="触发条件" min-width="160" show-overflow-tooltip
-        ><template #default="{ row }">{{ conditionText(row) }}</template></ui-table-column
-      >
-      <ui-table-column label="联动动作" min-width="175" show-overflow-tooltip
-        ><template #default="{ row }">{{ actionText(row) }}</template></ui-table-column
-      >
-      <ui-table-column label="操作" width="180" fixed="right" align="right"
-        ><template #default="{ row }"><RowActions :actions="rowActions(row)" /></template
-      ></ui-table-column>
-      <template #empty><ui-empty :description="keyword.trim() || statusFilter ? '没有符合筛选条件的告警规则' : '暂无规则，可手动添加或使用智能生成草稿'" /></template>
-    </ui-table>
-  </DataTableCard>
-
-  <ui-dialog v-model="draftDialog" title="智能规则草稿" width="min(640px, 94vw)">
-    <div class="draft-guide">
-      <p class="draft-guide__tip">
-        请描述<strong>监测指标 + 触发阈值/条件 + 告警等级</strong>（6–500 字），可选补充持续时长或恢复条件。
-      </p>
-      <div class="draft-examples">
-        <span class="draft-examples__label">示例：</span>
-        <button
-          v-for="item in draftExamples"
-          :key="item.label"
-          type="button"
-          class="draft-example-chip"
-          @click="fillDraftExample(item.text)"
+        <ui-table-column label="等级" width="84" align="center"
+          ><template #default="{ row }"
+            ><ui-tag :type="tagType(row.level)" :class="{ 'tag-critical': isCritical(row.level) }" round>{{
+              label(alarmLevels, row.level, '未设置')
+            }}</ui-tag></template
+          ></ui-table-column
         >
-          {{ item.label }}
-        </button>
+        <ui-table-column label="状态" width="120"
+          ><template #default="{ row }"
+            ><ui-switch
+              v-if="can('PUT /api/v1/rules/:id')"
+              :model-value="Boolean(row.enabled)"
+              :disabled="togglingRules.has(row.id)"
+              :active-text="row.enabled ? '已启用' : ''"
+              :inactive-text="row.enabled ? '' : '已停用'"
+              @update:model-value="val => toggleRuleEnabled(row, val)" />
+            <StatusDot v-else :tone="row.enabled ? 'success' : 'info'" :label="row.enabled ? '已启用' : '草稿'" /></template
+        ></ui-table-column>
+        <ui-table-column label="触发条件" min-width="160" show-overflow-tooltip
+          ><template #default="{ row }">{{ conditionText(row) }}</template></ui-table-column
+        >
+        <ui-table-column label="联动动作" min-width="175" show-overflow-tooltip
+          ><template #default="{ row }">{{ actionText(row) }}</template></ui-table-column
+        >
+        <ui-table-column label="操作" width="180" fixed="right" align="right"
+          ><template #default="{ row }"><RowActions :actions="rowActions(row)" /></template
+        ></ui-table-column>
+        <template #empty
+          ><ui-empty
+            :description="keyword.trim() || statusFilter ? '没有符合筛选条件的告警规则' : '暂无规则，可手动添加或使用智能生成草稿'"
+        /></template>
+      </ui-table>
+    </DataTableCard>
+
+    <ui-dialog v-model="draftDialog" title="智能规则草稿" width="min(640px, 94vw)">
+      <div class="draft-guide">
+        <p class="draft-guide__tip">请描述<strong>监测指标 + 触发阈值/条件 + 告警等级</strong>（6–500 字），可选补充持续时长或恢复条件。</p>
+        <div class="draft-examples">
+          <span class="draft-examples__label">示例：</span>
+          <button
+            v-for="item in draftExamples"
+            :key="item.label"
+            type="button"
+            class="draft-example-chip"
+            @click="fillDraftExample(item.text)"
+          >
+            {{ item.label }}
+          </button>
+        </div>
       </div>
-    </div>
-    <ui-input
-      v-model="prompt"
-      type="textarea"
-      :rows="4"
-      maxlength="500"
-      placeholder="例如：烟感设备温度超过 80 度且检测到烟雾时，触发紧急火灾告警。"
-    />
-    <div class="draft-input-foot">
-      <small :class="{ 'is-short': promptLength > 0 && promptLength < 6 }">
-        {{ promptLength < 6 ? `还需输入至少 ${6 - promptLength} 字` : `已输入 ${promptLength} / 500 字` }}
-      </small>
-      <ui-button
-        v-permission="'POST /api/v1/ai/rule-draft'"
-        type="primary"
-        :loading="drafting"
-        :disabled="promptLength < 6 || promptLength > 500"
-        @click="createDraft"
-        >生成草稿</ui-button
-      >
-    </div>
-    <ui-alert
-      v-if="draftError"
-      class="top-gap"
-      type="warning"
-      :closable="false"
-      title="请补充更明确的规则描述"
-      :description="draftError"
-    />
-    <ui-card v-if="draft" class="inner-card top-gap">
-      <ui-descriptions :column="1">
-        <ui-descriptions-item label="规则名称">{{ draft.name || '未命名' }}</ui-descriptions-item>
-        <ui-descriptions-item label="规则说明">{{ draft.description || '未填写，可在编辑页补充' }}</ui-descriptions-item>
-        <ui-descriptions-item label="告警类型">{{ alarmType(draft.alarmType) }}</ui-descriptions-item>
-        <ui-descriptions-item label="告警等级">{{ label(alarmLevels, draft.level, '未设置') }}</ui-descriptions-item>
-        <ui-descriptions-item label="触发条件">{{ conditionText(draft) }}</ui-descriptions-item>
-        <ui-descriptions-item label="联动动作">{{ actionText(draft) }}</ui-descriptions-item>
-        <ui-descriptions-item label="启用状态">待人工确认（默认草稿）</ui-descriptions-item>
-      </ui-descriptions>
-      <ui-button class="top-gap" type="primary" @click="useDraft">载入可视化编辑器</ui-button>
-    </ui-card>
-    <template #footer><ui-button @click="draftDialog = false">关闭</ui-button></template>
-  </ui-dialog>
-
-  <ui-dialog
-    :model-value="dialog"
-    :title="form.id ? `编辑规则 · ${form.name}` : '手动添加规则'"
-    width="min(740px, 94vw)"
-    destroy-on-close
-    @update:model-value="value => value || closeEditor()"
-  >
-    <ui-form label-position="top" class="rule-editor-form">
-      <div v-if="!form.id" class="rule-preset-bar">
-        <span class="rule-preset-bar__label">快速预设</span>
-        <ui-select
-          v-model="selectedPreset"
-          clearable
-          size="small"
-          class="rule-preset-bar__select"
-          placeholder="可选：按常见消防场景一键填充"
-          @update:model-value="applyFirePreset"
+      <ui-input
+        v-model="prompt"
+        type="textarea"
+        :rows="4"
+        maxlength="500"
+        placeholder="例如：烟感设备温度超过 80 度且检测到烟雾时，触发紧急火灾告警。"
+      />
+      <div class="draft-input-foot">
+        <small :class="{ 'is-short': promptLength > 0 && promptLength < 6 }">
+          {{ promptLength < 6 ? `还需输入至少 ${6 - promptLength} 字` : `已输入 ${promptLength} / 500 字` }}
+        </small>
+        <ui-button
+          v-permission="'POST /api/v1/ai/rule-draft'"
+          type="primary"
+          :loading="drafting"
+          :disabled="promptLength < 6 || promptLength > 500"
+          @click="createDraft"
+          >生成草稿</ui-button
         >
-          <ui-option v-for="item in fireRulePresets" :key="item.key" :label="item.label" :value="item.key" />
-        </ui-select>
       </div>
+      <ui-alert
+        v-if="draftError"
+        class="top-gap"
+        type="warning"
+        :closable="false"
+        title="请补充更明确的规则描述"
+        :description="draftError"
+      />
+      <ui-card v-if="draft" class="inner-card top-gap">
+        <ui-descriptions :column="1">
+          <ui-descriptions-item label="规则名称">{{ draft.name || '未命名' }}</ui-descriptions-item>
+          <ui-descriptions-item label="规则说明">{{ draft.description || '未填写，可在编辑页补充' }}</ui-descriptions-item>
+          <ui-descriptions-item label="告警类型">{{ alarmType(draft.alarmType) }}</ui-descriptions-item>
+          <ui-descriptions-item label="告警等级">{{ label(alarmLevels, draft.level, '未设置') }}</ui-descriptions-item>
+          <ui-descriptions-item label="触发条件">{{ conditionText(draft) }}</ui-descriptions-item>
+          <ui-descriptions-item label="联动动作">{{ actionText(draft) }}</ui-descriptions-item>
+          <ui-descriptions-item label="启用状态">待人工确认（默认草稿）</ui-descriptions-item>
+        </ui-descriptions>
+        <ui-button class="top-gap" type="primary" @click="useDraft">载入可视化编辑器</ui-button>
+      </ui-card>
+      <template #footer><ui-button @click="draftDialog = false">关闭</ui-button></template>
+    </ui-dialog>
 
-      <section class="rule-editor-section">
-        <div class="rule-basic-top">
-          <ui-form-item label="规则名称" class="rule-basic-name">
-            <ui-input v-model="form.name" placeholder="例如：配电箱过温自动断电告警" />
-          </ui-form-item>
-          <ui-form-item label="启用状态" class="rule-basic-switch">
-            <ui-switch v-model="form.enabled" active-text="立即启用" inactive-text="草稿" />
-          </ui-form-item>
+    <ui-dialog
+      :model-value="dialog"
+      :title="form.id ? `编辑规则 · ${form.name}` : '手动添加规则'"
+      width="min(740px, 94vw)"
+      destroy-on-close
+      @update:model-value="value => value || closeEditor()"
+    >
+      <ui-form label-position="top" class="rule-editor-form">
+        <div v-if="!form.id" class="rule-preset-bar">
+          <span class="rule-preset-bar__label">快速预设</span>
+          <ui-select
+            v-model="selectedPreset"
+            clearable
+            size="small"
+            class="rule-preset-bar__select"
+            placeholder="可选：按常见消防场景一键填充"
+            @update:model-value="applyFirePreset"
+          >
+            <ui-option v-for="item in fireRulePresets" :key="item.key" :label="item.label" :value="item.key" />
+          </ui-select>
         </div>
-        <div class="rule-grid-3">
-          <ui-form-item label="告警类型">
-            <ui-select v-model="form.alarmType">
-              <ui-option v-for="(text, key) in alarmTypes" :key="key" :label="text" :value="key" />
-            </ui-select>
-          </ui-form-item>
-          <ui-form-item label="告警等级">
-            <ui-select v-model="form.level">
-              <ui-option v-for="(text, key) in alarmLevels" :key="key" :label="text" :value="key" />
-            </ui-select>
-          </ui-form-item>
-          <ui-form-item label="所属模板（可选）">
-            <ProductFilterSelect v-model="form.productId" class="ui-select" :custom="false" placeholder="全部模板" aria-label="所属模板" />
-          </ui-form-item>
-        </div>
-        <ui-form-item label="规则说明（可选）">
-          <ui-input v-model="form.description" placeholder="简要说明触发场景与处置目的" />
-        </ui-form-item>
-      </section>
 
-      <section class="rule-editor-section">
-        <div class="rule-editor-heading">
-          <h3>触发条件</h3>
-          <div v-if="!expressionMode" class="rule-heading-controls">
-            <span class="rule-match-label">条件关系</span>
-            <ui-select v-model="form.match" size="small" class="rule-match-select" aria-label="条件关系">
-              <ui-option label="全部满足" value="all" />
-              <ui-option label="任一满足" value="any" />
-            </ui-select>
+        <section class="rule-editor-section">
+          <div class="rule-basic-top">
+            <ui-form-item label="规则名称" class="rule-basic-name">
+              <ui-input v-model="form.name" placeholder="例如：配电箱过温自动断电告警" />
+            </ui-form-item>
+            <ui-form-item label="启用状态" class="rule-basic-switch">
+              <ui-switch v-model="form.enabled" active-text="立即启用" inactive-text="草稿" />
+            </ui-form-item>
           </div>
-        </div>
-
-        <div v-if="expressionMode" class="rule-expression-box">
-          <ui-alert
-            type="info"
-            :closable="false"
-            title="当前规则使用表达式条件；表达式非空时会优先于可视化条件生效。"
-          />
-          <ui-input
-            v-model="form.expression"
-            type="textarea"
-            :rows="3"
-            placeholder="例如：temperature > 80 && smoke == true"
-          />
-          <div class="rule-expression-actions">
-            <ui-button size="small" @click="switchToVisualConditions">清空表达式并改用可视化条件</ui-button>
-          </div>
-        </div>
-
-        <template v-else>
-          <ui-form-item v-if="productFields.length" label="从模板物模型快速填入">
-            <ui-select v-model="fieldPick" filterable placeholder="选择属性或事件，追加一条触发条件" @update:model-value="insertField">
-              <ui-option
-                v-for="item in productFields"
-                :key="`${item.kind}:${item.field}`"
-                :label="fieldLabel(item)"
-                :value="`${item.kind}:${item.field}`"
+          <div class="rule-grid-3">
+            <ui-form-item label="告警类型">
+              <ui-select v-model="form.alarmType">
+                <ui-option v-for="(text, key) in alarmTypes" :key="key" :label="text" :value="key" />
+              </ui-select>
+            </ui-form-item>
+            <ui-form-item label="告警等级">
+              <ui-select v-model="form.level">
+                <ui-option v-for="(text, key) in alarmLevels" :key="key" :label="text" :value="key" />
+              </ui-select>
+            </ui-form-item>
+            <ui-form-item label="所属模板（可选）">
+              <ProductFilterSelect
+                v-model="form.productId"
+                class="ui-select"
+                :custom="false"
+                placeholder="全部模板"
+                aria-label="所属模板"
               />
-            </ui-select>
+            </ui-form-item>
+          </div>
+          <ui-form-item label="规则说明（可选）">
+            <ui-input v-model="form.description" placeholder="简要说明触发场景与处置目的" />
           </ui-form-item>
+        </section>
 
-          <div class="visual-cond-list">
-            <div v-for="(row, idx) in visualConditions" :key="idx" class="visual-cond-row">
-              <ui-input v-model="row.field" placeholder="字段名，如 temperature / smoke" />
-              <ui-select v-model="row.operator">
-                <ui-option v-for="op in conditionOperators" :key="op.value" :label="op.label" :value="op.value" />
+        <section class="rule-editor-section">
+          <div class="rule-editor-heading">
+            <h3>触发条件</h3>
+            <div v-if="!expressionMode" class="rule-heading-controls">
+              <span class="rule-match-label">条件关系</span>
+              <ui-select v-model="form.match" size="small" class="rule-match-select" aria-label="条件关系">
+                <ui-option label="全部满足" value="all" />
+                <ui-option label="任一满足" value="any" />
               </ui-select>
-              <ui-input v-if="row.operator !== 'exists'" v-model="row.value" placeholder="阈值，如 80 / true" />
-              <span v-else class="visual-cond-placeholder">无需阈值</span>
-              <ui-button size="small" plain type="danger" @click="visualConditions.splice(idx, 1)">删除</ui-button>
-            </div>
-            <div class="visual-cond-actions">
-              <ui-button size="small" @click="visualConditions.push({ field: '', operator: '>', value: '' })">+ 添加条件</ui-button>
             </div>
           </div>
-        </template>
-      </section>
 
-      <section class="rule-editor-section">
-        <div class="rule-editor-heading">
-          <h3>命中后联动动作（可选）</h3>
-          <ui-button v-if="visualActions.length < 4" size="small" @click="addVisualAction">+ 添加联动</ui-button>
-        </div>
-        <div v-if="!visualActions.length" class="rule-empty-inline">
-          未配置联动动作。可组合添加现场管控（平面定位、检修静默、停用设备、查询关联设备、自动 AI 归因）与复盘取证（自动留存证据包、下载日志、查看时段报文）。
-        </div>
-        <div v-else class="visual-action-list">
-          <div v-for="(act, idx) in visualActions" :key="idx" class="visual-action-item">
-            <div class="visual-action-row">
-              <ui-select v-model="act.type" class="visual-action-type" aria-label="联动动作类型">
-                <ui-option v-for="t in actionTypes" :key="t.value" :label="t.label" :value="t.value" />
-              </ui-select>
-
-              <ui-select v-if="act.type === 'OPEN_PAGE'" v-model="act.page" class="visual-action-target" aria-label="目标页面">
-                <ui-option v-for="p in actionPages" :key="p.value" :label="`打开${p.label}`" :value="p.value" />
-              </ui-select>
-
-              <DeviceFilterSelect
-                v-if="actionMetaByType[act.type]?.needsDevice"
-                v-model="act.deviceId"
-                class="visual-action-target"
-                placeholder="留空为当前触发设备，可指定设备"
-              />
-
-              <ui-select
-                v-if="act.type === 'MAINTENANCE_SILENCE'"
-                v-model="act.durationMinutes"
-                class="visual-action-window"
-                aria-label="静默时长"
-              >
-                <ui-option v-for="opt in silenceDurationOptions" :key="opt.value" :label="opt.label" :value="opt.value" />
-              </ui-select>
-
-              <ui-select
-                v-if="act.type === 'RECORD_CAMERA_CLIP'"
-                v-model="act.durationSeconds"
-                class="visual-action-window"
-                aria-label="短录像时长"
-              >
-                <ui-option v-for="opt in clipDurationOptions" :key="opt.value" :label="opt.label" :value="opt.value" />
-              </ui-select>
-
-              <ui-select
-                v-if="actionMetaByType[act.type]?.needsWindow"
-                v-model="act.windowMinutes"
-                class="visual-action-window"
-                aria-label="日志采集时段"
-              >
-                <ui-option v-for="opt in logWindowOptions" :key="opt.value" :label="opt.label" :value="opt.value" />
-              </ui-select>
-
-              <ui-button size="small" plain type="danger" class="visual-action-remove" @click="visualActions.splice(idx, 1)"
-                >删除</ui-button
-              >
+          <div v-if="expressionMode" class="rule-expression-box">
+            <ui-alert type="info" :closable="false" title="当前规则使用表达式条件；表达式非空时会优先于可视化条件生效。" />
+            <ui-input v-model="form.expression" type="textarea" :rows="3" placeholder="例如：temperature > 80 && smoke == true" />
+            <div class="rule-expression-actions">
+              <ui-button size="small" @click="switchToVisualConditions">清空表达式并改用可视化条件</ui-button>
             </div>
-            <small class="visual-action-hint">{{ actionMetaByType[act.type]?.hint || '' }}</small>
           </div>
-        </div>
-      </section>
 
-      <details class="rule-advanced-panel">
-        <summary>
-          <span>高级选项</span>
-          <small>{{ advancedSummary }}</small>
-        </summary>
-        <div class="rule-advanced-body">
-          <ui-form-item label="自动恢复条件（满足后自动消警）">
+          <template v-else>
+            <ui-form-item v-if="productFields.length" label="从模板物模型快速填入">
+              <ui-select v-model="fieldPick" filterable placeholder="选择属性或事件，追加一条触发条件" @update:model-value="insertField">
+                <ui-option
+                  v-for="item in productFields"
+                  :key="`${item.kind}:${item.field}`"
+                  :label="fieldLabel(item)"
+                  :value="`${item.kind}:${item.field}`"
+                />
+              </ui-select>
+            </ui-form-item>
+
             <div class="visual-cond-list">
-              <div v-for="(row, idx) in visualRecovery" :key="idx" class="visual-cond-row">
-                <ui-input v-model="row.field" placeholder="字段名，如 temperature" />
+              <div v-for="(row, idx) in visualConditions" :key="idx" class="visual-cond-row">
+                <ui-input v-model="row.field" placeholder="字段名，如 temperature / smoke" />
                 <ui-select v-model="row.operator">
                   <ui-option v-for="op in conditionOperators" :key="op.value" :label="op.label" :value="op.value" />
                 </ui-select>
-                <ui-input v-if="row.operator !== 'exists'" v-model="row.value" placeholder="恢复阈值，如 60" />
+                <ui-input v-if="row.operator !== 'exists'" v-model="row.value" placeholder="阈值，如 80 / true" />
                 <span v-else class="visual-cond-placeholder">无需阈值</span>
-                <ui-button size="small" plain type="danger" @click="visualRecovery.splice(idx, 1)">删除</ui-button>
+                <ui-button size="small" plain type="danger" @click="visualConditions.splice(idx, 1)">删除</ui-button>
               </div>
               <div class="visual-cond-actions">
-                <ui-button size="small" @click="visualRecovery.push({ field: '', operator: '<', value: '' })">+ 添加恢复条件</ui-button>
+                <ui-button size="small" @click="visualConditions.push({ field: '', operator: '>', value: '' })">+ 添加条件</ui-button>
               </div>
             </div>
-          </ui-form-item>
+          </template>
+        </section>
 
-          <div class="form-grid">
-            <ui-form-item label="持续防抖（秒）"><ui-input-number v-model="form.durationSeconds" :min="0" /></ui-form-item>
-            <ui-form-item label="冷却周期（秒）"><ui-input-number v-model="form.cooldownSeconds" :min="0" :max="604800" /></ui-form-item>
-            <ui-form-item label="生效开始时间">
-              <ui-time-picker v-model="form.activeStart" clearable placeholder="留空全天" aria-label="生效开始时间" />
-            </ui-form-item>
-            <ui-form-item label="生效结束时间">
-              <ui-time-picker v-model="form.activeEnd" clearable placeholder="如 06:00" aria-label="生效结束时间" />
-            </ui-form-item>
+        <section class="rule-editor-section">
+          <div class="rule-editor-heading">
+            <h3>命中后联动动作（可选）</h3>
+            <ui-button v-if="visualActions.length < 4" size="small" @click="addVisualAction">+ 添加联动</ui-button>
           </div>
+          <div v-if="!visualActions.length" class="rule-empty-inline">
+            未配置联动动作。可组合添加现场管控（平面定位、检修静默、停用设备、查询关联设备、自动 AI
+            归因）与复盘取证（自动留存证据包、下载日志、查看时段报文）。
+          </div>
+          <div v-else class="visual-action-list">
+            <div v-for="(act, idx) in visualActions" :key="idx" class="visual-action-item">
+              <div class="visual-action-row">
+                <ui-select v-model="act.type" class="visual-action-type" aria-label="联动动作类型">
+                  <ui-option v-for="t in actionTypes" :key="t.value" :label="t.label" :value="t.value" />
+                </ui-select>
 
-          <div v-if="can('POST /api/v1/rules/preview') && can('menu:devices')" class="rule-trial-box">
-            <div class="rule-trial-row">
-              <DeviceFilterSelect v-model="trialDevice" placeholder="选择设备试算最近 50 条历史消息" />
-              <ui-button :disabled="!trialDevice || saving" :loading="trying" @click="save(true)">历史条件试算</ui-button>
+                <ui-select v-if="act.type === 'OPEN_PAGE'" v-model="act.page" class="visual-action-target" aria-label="目标页面">
+                  <ui-option v-for="p in actionPages" :key="p.value" :label="`打开${p.label}`" :value="p.value" />
+                </ui-select>
+
+                <DeviceFilterSelect
+                  v-if="actionMetaByType[act.type]?.needsDevice"
+                  v-model="act.deviceId"
+                  class="visual-action-target"
+                  placeholder="留空为当前触发设备，可指定设备"
+                />
+
+                <ui-select
+                  v-if="act.type === 'MAINTENANCE_SILENCE'"
+                  v-model="act.durationMinutes"
+                  class="visual-action-window"
+                  aria-label="静默时长"
+                >
+                  <ui-option v-for="opt in silenceDurationOptions" :key="opt.value" :label="opt.label" :value="opt.value" />
+                </ui-select>
+
+                <ui-select
+                  v-if="act.type === 'RECORD_CAMERA_CLIP'"
+                  v-model="act.durationSeconds"
+                  class="visual-action-window"
+                  aria-label="短录像时长"
+                >
+                  <ui-option v-for="opt in clipDurationOptions" :key="opt.value" :label="opt.label" :value="opt.value" />
+                </ui-select>
+
+                <ui-select
+                  v-if="actionMetaByType[act.type]?.needsWindow"
+                  v-model="act.windowMinutes"
+                  class="visual-action-window"
+                  aria-label="日志采集时段"
+                >
+                  <ui-option v-for="opt in logWindowOptions" :key="opt.value" :label="opt.label" :value="opt.value" />
+                </ui-select>
+
+                <ui-button size="small" plain type="danger" class="visual-action-remove" @click="visualActions.splice(idx, 1)"
+                  >删除</ui-button
+                >
+              </div>
+              <small class="visual-action-hint">{{ actionMetaByType[act.type]?.hint || '' }}</small>
             </div>
-            <p v-if="trial" class="rule-trial-result">
-              命中 {{ trial.matches }} / {{ trial.total }} 条。{{
-                trial.last ? '最近命中 ' + formatTime(trial.last) + ' · ' + (trial.fields?.join('、') || '表达式成立') : ''
-              }}
-            </p>
           </div>
-        </div>
-      </details>
-    </ui-form>
-    <template #footer
-      ><ui-button @click="closeEditor">取消</ui-button
-      ><ui-button v-permission="['POST /api/v1/rules', 'PUT /api/v1/rules/:id']" type="primary" @click="save">保存规则</ui-button></template
-    >
-  </ui-dialog>
+        </section>
+
+        <details class="rule-advanced-panel">
+          <summary>
+            <span>高级选项</span>
+            <small>{{ advancedSummary }}</small>
+          </summary>
+          <div class="rule-advanced-body">
+            <ui-form-item label="自动恢复条件（满足后自动消警）">
+              <div class="visual-cond-list">
+                <div v-for="(row, idx) in visualRecovery" :key="idx" class="visual-cond-row">
+                  <ui-input v-model="row.field" placeholder="字段名，如 temperature" />
+                  <ui-select v-model="row.operator">
+                    <ui-option v-for="op in conditionOperators" :key="op.value" :label="op.label" :value="op.value" />
+                  </ui-select>
+                  <ui-input v-if="row.operator !== 'exists'" v-model="row.value" placeholder="恢复阈值，如 60" />
+                  <span v-else class="visual-cond-placeholder">无需阈值</span>
+                  <ui-button size="small" plain type="danger" @click="visualRecovery.splice(idx, 1)">删除</ui-button>
+                </div>
+                <div class="visual-cond-actions">
+                  <ui-button size="small" @click="visualRecovery.push({ field: '', operator: '<', value: '' })">+ 添加恢复条件</ui-button>
+                </div>
+              </div>
+            </ui-form-item>
+
+            <div class="form-grid">
+              <ui-form-item label="持续防抖（秒）"><ui-input-number v-model="form.durationSeconds" :min="0" /></ui-form-item>
+              <ui-form-item label="冷却周期（秒）"><ui-input-number v-model="form.cooldownSeconds" :min="0" :max="604800" /></ui-form-item>
+              <ui-form-item label="生效开始时间">
+                <ui-time-picker v-model="form.activeStart" clearable placeholder="留空全天" aria-label="生效开始时间" />
+              </ui-form-item>
+              <ui-form-item label="生效结束时间">
+                <ui-time-picker v-model="form.activeEnd" clearable placeholder="如 06:00" aria-label="生效结束时间" />
+              </ui-form-item>
+            </div>
+
+            <div v-if="can('POST /api/v1/rules/preview') && can('menu:devices')" class="rule-trial-box">
+              <div class="rule-trial-row">
+                <DeviceFilterSelect v-model="trialDevice" placeholder="选择设备试算最近 50 条历史消息" />
+                <ui-button :disabled="!trialDevice || saving" :loading="trying" @click="save(true)">历史条件试算</ui-button>
+              </div>
+              <p v-if="trial" class="rule-trial-result">
+                命中 {{ trial.matches }} / {{ trial.total }} 条。{{
+                  trial.last ? '最近命中 ' + formatTime(trial.last) + ' · ' + (trial.fields?.join('、') || '表达式成立') : ''
+                }}
+              </p>
+            </div>
+          </div>
+        </details>
+      </ui-form>
+      <template #footer
+        ><ui-button @click="closeEditor">取消</ui-button
+        ><ui-button v-permission="['POST /api/v1/rules', 'PUT /api/v1/rules/:id']" type="primary" @click="save"
+          >保存规则</ui-button
+        ></template
+      >
+    </ui-dialog>
+  </template>
 </template>
 
 <style scoped>

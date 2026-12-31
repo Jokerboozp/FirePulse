@@ -21,7 +21,7 @@ import (
 
 // inActiveWindow 判断 now 是否落在 [start, end]（"HH:MM"）生效时段内，
 // 支持跨午夜区间（例如 "22:00" 至 "06:00"）；任一边界未设置时表示不限时段。
-func inActiveWindow(now time.Time, start, end string) bool {
+func InActiveWindow(now time.Time, start, end string) bool {
 	s, ok1 := model.ParseHHMM(start)
 	e, ok2 := model.ParseHHMM(end)
 	if !ok1 || !ok2 {

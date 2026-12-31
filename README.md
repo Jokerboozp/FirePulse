@@ -1,8 +1,12 @@
 # FirePulse（烽哨）
 
-FirePulse 是面向消防与园区的独立物联网平台。通过协议包接入 MQTT、HTTP、TCP 和 UDP 设备后，平台可接收设备直报的告警，也能根据遥测数据触发告警规则。值班人员可在楼层图上定位设备，结合现场视频和云端 AI 建议核实处置。
+FirePulse 是面向消防与园区的独立物联网平台。通过 Go 协议包接入 MQTT、HTTP（单条与 Gzip 批量）、TCP 和 UDP 设备后，平台可接收设备直报的告警，也能通过简单表单规则或类 Node-RED 可视化 DAG 流编排（`rule-flow`）实现跨设备同楼层烟温复合确认、延时升级、视频留证与北向联动。值班人员可在楼层图上定位设备，结合现场视频和云端 Eino AI 建议核实处置。
 
-平台采用 Go 单进程和 Vue 3 前端，核心服务依赖 PostgreSQL（pgvector、pg_bigm、PG Bus）和本地文件卷。可按需启用 GB/T 28181 视频联动、知识库和智能巡检。巡检先用规则识别离线、死值和劣化趋势，再由 AI 归纳原因和整改顺序。
+平台采用 Go 单二进制多角色架构与 Vue 3 前端，支持双模运行：
+- **单机极简模式（默认，`IOT_DATA_PLANE=standalone`）**：仅依赖 PostgreSQL（`pgvector`、`pg_bigm`、PG Bus）和本地文件卷，开箱即用；
+- **分布式高吞吐模式（`IOT_DATA_PLANE=distributed`）**：同一二进制按 `IOT_PROCESS_ROLE` 拆分为 `ingestor` / `processor` / `api` 横向扩展，对接 Kafka/Redpanda、ClickHouse 分片列存（含小时预聚合物化视图）、S3（RustFS/MinIO）与 Redis。
+
+可按需通过 `IOT_ENABLED_PLUGINS` 启停 `rule-flow`、GB/T 28181 视频联动、知识库和两段式智能巡检。巡检先用确定性规则识别离线、死值和劣化趋势，再由 AI 归纳原因和整改顺序。
 
 ## 快速开始
 
@@ -34,7 +38,8 @@ go run ./cmd/iot-platform --env-file .env.local
 | 任务 | 参考文档 |
 |---|---|
 | 了解告警、视频、巡检和权限 | [平台业务说明](docs/PLATFORM.md) |
-| 运行与交付 | [本地运行](docs/DEPLOYMENT.md#本地运行) · [在线部署](docs/DEPLOYMENT.md#在线部署) · [离线部署](docs/DEPLOYMENT.md#离线部署) |
+| 运行与交付 | [本地运行](docs/DEPLOYMENT.md#本地运行) · [在线部署](docs/DEPLOYMENT.md#在线部署) · [离线部署](docs/DEPLOYMENT.md#离线部署) · [分布式部署](docs/DEPLOYMENT.md#分布式部署) |
+| 性能与压测 | [性能与最大承载能力报告](docs/BENCHMARK.md) |
 | 排障、备份与恢复 | [运维手册](docs/OPERATIONS.md) · [AI 多智能体配置](docs/OPERATIONS.md#多智能体协作) |
 | 接入设备与外部系统 | [设备接入与回放](docs/INTEGRATION.md) · [HTTP 接口清单](docs/API.md) |
 | 开发与扩展 | [开发与测试](docs/DEVELOPMENT.md) · [协议包 SDK](docs/PROTOCOL_SDK.md) · [插件与能力裁剪](docs/PLUGINS.md) |

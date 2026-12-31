@@ -16,6 +16,7 @@ type window struct {
 
 // Local 是进程内固定时间窗口限流器。
 type Local struct {
+	shared    *sharedWindow
 	mu        sync.Mutex
 	keys      map[string]window
 	lastSweep time.Time
@@ -34,6 +35,9 @@ func (l *Local) current(key string, d time.Duration, now time.Time) window {
 }
 
 func (l *Local) Allow(key string, limit int, d time.Duration) bool {
+	if l.shared != nil {
+		return l.shared.allow(key, limit, d)
+	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	now := l.Now()
@@ -61,6 +65,9 @@ func (l *Local) Allow(key string, limit int, d time.Duration) bool {
 }
 
 func (l *Local) Hits(key string, d time.Duration) (int, time.Duration) {
+	if l.shared != nil {
+		return l.shared.hits(key, d)
+	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	now := l.Now()
@@ -69,6 +76,10 @@ func (l *Local) Hits(key string, d time.Duration) (int, time.Duration) {
 }
 
 func (l *Local) Reset(key string) {
+	if l.shared != nil {
+		l.shared.reset(key)
+		return
+	}
 	l.mu.Lock()
 	delete(l.keys, key)
 	l.mu.Unlock()

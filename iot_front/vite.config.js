@@ -73,7 +73,7 @@ const vendorGroups = [
   ['icons', /[\\/]node_modules[\\/]@lucide[\\/]/]
 ]
 // mqtt 与 mpegts.js 仅在实时通道或视频播放按需加载，不并入首屏公共块。
-const lazyVendor = /[\\/]node_modules[\\/](mqtt|mpegts\.js)[\\/]/
+const lazyVendor = /[\\/]node_modules[\\/](@vue-flow|mqtt|mpegts\.js)[\\/]/
 
 export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, process.cwd(), '')

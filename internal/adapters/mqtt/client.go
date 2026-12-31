@@ -17,6 +17,7 @@ import (
 )
 
 type Client struct {
+	shared       bool
 	subscribed   atomic.Int64
 	conn         net.Conn
 	connMu       sync.Mutex
@@ -51,16 +52,22 @@ func New(broker, user, password, clientID string) (*Client, error) {
 func NewWithCredentials(broker, clientID string, credentials mqtt.CredentialsProvider) (*Client, error) {
 	return newClient(broker, clientID, credentials, nil)
 }
+func NewShared(broker, id string, credentials mqtt.CredentialsProvider) (*Client, error) {
+	return connect(broker, id, credentials, nil, true)
+}
 func newClient(broker, clientID string, credentials mqtt.CredentialsProvider, inbox *durableInbox) (*Client, error) {
+	return connect(broker, clientID, credentials, inbox, false)
+}
+func connect(broker, clientID string, credentials mqtt.CredentialsProvider, inbox *durableInbox, shared bool) (*Client, error) {
 	ctx, cancel := context.WithCancel(context.Background())
-	adapter := &Client{log: slog.Default(), broker: broker, credentials: credentials, inbox: inbox, ctx: ctx, cancel: cancel, routes: map[string]ingressHandler{}, filters: map[string]byte{}}
-	if inbox == nil {
+	adapter := &Client{shared: shared, log: slog.Default(), broker: broker, credentials: credentials, inbox: inbox, ctx: ctx, cancel: cancel, routes: map[string]ingressHandler{}, filters: map[string]byte{}}
+	if inbox == nil && !shared {
 		adapter.startDispatch()
 	} else {
 		adapter.stop = make(chan struct{})
 	}
 	adapter.clientID = clientID
-	opts := mqtt.NewClientOptions().AddBroker(broker).SetClientID(clientID).SetCredentialsProvider(credentials).SetConnectRetry(false).SetAutoReconnect(true).SetMaxReconnectInterval(5 * time.Second).SetOrderMatters(true).SetCleanSession(inbox == nil).SetAutoAckDisabled(inbox != nil)
+	opts := mqtt.NewClientOptions().AddBroker(broker).SetClientID(clientID).SetCredentialsProvider(credentials).SetConnectRetry(false).SetAutoReconnect(true).SetMaxReconnectInterval(5 * time.Second).SetOrderMatters(true).SetCleanSession(inbox == nil && !shared).SetAutoAckDisabled(inbox != nil || shared)
 	opts.SetCustomOpenConnectionFn(adapter.openConnection)
 	opts.SetDefaultPublishHandler(func(_ mqtt.Client, m mqtt.Message) { adapter.receive(m) })
 	opts.SetOnConnectHandler(func(client mqtt.Client) { adapter.subscribed.Store(0); adapter.resubscribe(client) })

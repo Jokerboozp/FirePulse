@@ -45,6 +45,7 @@ func (e *Engine) cachedProtocolPackage(ctx context.Context, tenantID, packageID 
 
 // ProtocolsChanged 必须在租户的产品协议绑定或协议版本发生切换、发布、吊销或删除后调用。
 func (e *Engine) ProtocolsChanged(tenantID string) {
+	e.managed.invalidate(tenantID)
 	e.protocols.bindings.invalidate(tenantID)
 	e.protocols.releases.invalidate(tenantID)
 	e.protocols.products.invalidate(tenantID)

@@ -232,7 +232,13 @@ func (s *listenerSession) frame(data []byte, datagram bool) (int, bool, error) {
 		return 0, false, err
 	}
 	receivedAt := time.Now().UnixMilli()
-	response, err := s.invokeWith(s.host.ctx, p, release, stateSnapshot, sessionDeviceID, protocolworker.Request{Operation: "ingress", Data: hex.EncodeToString(data), Now: receivedAt})
+	input := protocolworker.Request{Operation: "ingress", Now: receivedAt}
+	if release.Artifact["batchDecode"] == true {
+		input.Payload = data
+	} else {
+		input.Data = hex.EncodeToString(data)
+	}
+	response, err := s.invokeWith(s.host.ctx, p, release, stateSnapshot, sessionDeviceID, input)
 	if err != nil {
 		return 0, false, err
 	}

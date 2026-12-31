@@ -23,6 +23,14 @@ import (
 )
 
 type Engine struct {
+	DecodeBatch     int
+	SubmitReplay    func(context.Context, string, model.RawMessage) error
+	pendingDuration sync.Map
+	OnState         func(context.Context, model.DeviceState) error
+	SubmitRaw       func(context.Context, []model.RawMessage) error
+	OnTelemetry     func(context.Context, model.StandardMessage) error
+	managed         lookupCache[managedStatus]
+
 	standardLocks [256]sync.Mutex
 	stateLocks    [64]sync.Mutex
 	rules         ruleCache
@@ -100,6 +108,12 @@ func (e *Engine) IngestRaw(ctx context.Context, raw model.RawMessage) (model.Raw
 		return model.RawArchiveIndex{}, false, model.ErrBackpressure
 	}
 	raw.Normalize(e.Clock.Now())
+	if e.SubmitRaw != nil {
+		if err := e.IngestBatch(ctx, []model.RawMessage{raw}); err != nil {
+			return model.RawArchiveIndex{}, false, err
+		}
+		return rawIndex(raw), true, nil
+	}
 	digest := sha256.Sum256([]byte(raw.TenantID + "\x00" + raw.MessageID))
 	lock := &e.ingestLocks[digest[0]]
 	lock.Lock()
@@ -312,77 +326,19 @@ func (e *Engine) handleRaw(ctx context.Context, b []byte) error {
 	if err := json.Unmarshal(b, &raw); err != nil {
 		return model.Permanent(err)
 	}
-	var msg *model.StandardMessage
-	var err error
-	parseStarted := time.Now()
-	protocolID, protocolVersion := raw.ProtocolID, raw.ProtocolVersion
-	// 仓储故障返回错误以触发重新投递；仅当绑定、协议版本或产品缺失时，
-	// 才作为解析结果记录在原始报文索引上。
-	if protocolID == "" || protocolVersion == "" {
-		binding, bindingErr := e.productBinding(ctx, raw.TenantID, raw.ProductID)
-		if bindingErr == nil {
-			protocolID, protocolVersion = binding.ProtocolID, binding.Version
-		} else if !errors.Is(bindingErr, model.ErrNotFound) {
-			return fmt.Errorf("load protocol binding of %s: %w", raw.ProductID, bindingErr)
-		}
-	}
-	if protocolID != "" && protocolVersion != "" {
-		release, releaseErr := e.protocolRelease(ctx, raw.TenantID, protocolID, protocolVersion)
-		if releaseErr != nil && !errors.Is(releaseErr, model.ErrNotFound) {
-			return fmt.Errorf("load protocol release %s@%s: %w", protocolID, protocolVersion, releaseErr)
-		}
-		if releaseErr != nil {
-			err = fmt.Errorf("protocol release %s@%s not found: %w", protocolID, protocolVersion, releaseErr)
-		} else if release.Status == "REVOKED" {
-			err = fmt.Errorf("protocol release %s@%s is revoked", protocolID, protocolVersion)
-		} else {
-			raw.ProtocolID, raw.ProtocolVersion = protocolID, protocolVersion
-			if raw.PointTableVersion == "" {
-				raw.PointTableVersion = release.PointTableVersion
-			}
-			msg, err = e.Parsers.ParseVersionWithConfigContext(ctx, release.ParserType, "", release.Config, raw)
-		}
-	}
-	product, productErr := e.cachedProduct(ctx, raw.TenantID, raw.ProductID)
-	if productErr != nil && !errors.Is(productErr, model.ErrNotFound) {
-		return fmt.Errorf("load product %s: %w", raw.ProductID, productErr)
-	}
-	if msg == nil && err == nil && productErr == nil && product.ProtocolPackageID != "" {
-		pkg, pkgErr := e.cachedProtocolPackage(ctx, raw.TenantID, product.ProtocolPackageID)
-		if pkgErr != nil && !errors.Is(pkgErr, model.ErrNotFound) {
-			return fmt.Errorf("load protocol package %s: %w", product.ProtocolPackageID, pkgErr)
-		}
-		if pkgErr == nil && pkg.Status == "PUBLISHED" {
-			msg, err = e.Parsers.ParseVersionWithConfigContext(ctx, pkg.ParserType, raw.ParserVersion, pkg.Config, raw)
-		}
-	}
-	if msg == nil && err == nil {
-		msg, err = e.Parsers.Parse(raw)
-	}
-	if h, ok := e.Metrics.(interface {
-		ObserveIn(string, []float64, float64)
-	}); ok {
-		h.ObserveIn("parse_duration_seconds", parseDurationBuckets, time.Since(parseStarted).Seconds())
-	}
-	if err == nil && msg != nil {
-		_, err = model.MessageComponents(*msg)
-		if productErr == nil {
-			e.markThingQuality(product, msg)
-		}
-	}
-	parseError := ""
+	msg, parseError, err := e.decodeRaw(ctx, raw)
 	if err != nil {
-		parseError = model.TruncateRunes(model.SanitizePGText(err.Error()), 512)
+		return err
 	}
 	if storeErr := e.Repo.MarkRawParseResult(ctx, raw.TenantID, raw.MessageID, raw.ReceivedAt, e.Clock.Now().UnixMilli(), parseError); storeErr != nil {
 		return storeErr
 	}
-	if err != nil {
+	if parseError != "" {
 		if e.Metrics != nil {
 			e.Metrics.Inc("parse_failed_total")
 		}
 		if e.Log != nil {
-			e.Log.Warn("raw message was not forwarded because parsing failed", "messageId", raw.MessageID, logkey.Device, raw.DeviceID, "error", err)
+			e.Log.Warn("raw message was not forwarded because parsing failed", "messageId", raw.MessageID, logkey.Device, raw.DeviceID, "error", parseError)
 		}
 		return nil
 	}
@@ -417,6 +373,169 @@ func (e *Engine) handleStandard(ctx context.Context, b []byte) error {
 	if !claim.ShouldProcess {
 		return nil
 	}
+	if err := e.applyStandard(ctx, msg, components); err != nil {
+		return err
+	}
+	return e.completeStandard(ctx, msg, claim.Token)
+}
+
+// completeStandard 将消息最终设备状态更新与已处理标记合并提交：
+// 先读取一次状态与活动告警，再执行单次带版本校验的写入。状态写入冲突时重试；
+// 若期间消息认领已被其他 worker 接管，则由新持有者记录完成状态。
+func (e *Engine) completeStandard(ctx context.Context, msg model.StandardMessage, token int64) error {
+	unlock := e.lockDeviceState(msg.TenantID, msg.DeviceID)
+	locked := true
+	release := func() {
+		if locked {
+			locked = false
+			unlock()
+		}
+	}
+	defer release()
+	disabled := e.DeviceOrGatewayDisabled(ctx, msg.TenantID, msg.DeviceID)
+	recoveredOffline := false
+	for attempt := 0; attempt < casAttempts; attempt++ {
+		current, open, err := e.Repo.LoadDeviceStateWithAlarms(ctx, msg.TenantID, msg.DeviceID)
+		found := err == nil
+		if err != nil && !errors.Is(err, model.ErrNotFound) {
+			return err
+		}
+		staleOffline := current.DataStatus == "SILENT" && msg.Timestamp <= current.OfflineDetectedAt
+		if !disabled && open && !recoveredOffline && msg.DeviceID != "" && msg.Timestamp > current.LastSeenAt && !staleOffline {
+			if err := e.recoverOfflineTimeoutAlarms(ctx, msg.TenantID, msg.DeviceID); err != nil {
+				return err
+			}
+			recoveredOffline = true
+			open, err = e.Repo.HasOpenAlarm(ctx, msg.TenantID, msg.DeviceID)
+			if err != nil {
+				return err
+			}
+		}
+		if !found {
+			current = model.DeviceState{}
+		}
+		next := current
+		if !found {
+			next.ReportIntervalSec, next.OfflineToleranceSec = e.deviceTiming(ctx, msg.TenantID, msg.ProductID, msg.DeviceID)
+		}
+		var write *model.DeviceState
+		if !disabled && !staleOffline && nextMessageState(&next, found, msg, true, open) {
+			next.TenantID, next.DeviceID, next.Version = msg.TenantID, msg.DeviceID, current.Version
+			write = &next
+		}
+		var ok bool
+		if e.SubmitRaw != nil && token == 0 {
+			ok = true
+			if write != nil {
+				ok, err = e.Repo.UpsertDeviceStateIf(ctx, *write)
+			}
+		} else {
+			ok, err = e.Repo.CompleteStandardMessage(ctx, write, msg.TenantID, msg.MessageID, token)
+		}
+		if ok && err == nil && write != nil {
+			after := next
+			after.Version++
+			release()
+			e.publishStateChange(ctx, current, after)
+		}
+		switch {
+		case errors.Is(err, model.ErrStaleClaim):
+			// 当前租约已过期并被另一 worker 接管，由新持有者负责记录完成；
+			// 副作用按触发标识幂等且状态写入带版本校验。
+			e.count("standard_claim_fenced_total")
+			if e.Log != nil {
+				e.Log.Warn("standard message claim was taken over; completion left to the new owner", "messageId", msg.MessageID)
+			}
+			return nil
+		case err != nil:
+			return err
+		case ok:
+			return nil
+		}
+		e.count("device_state_conflict_total")
+		backoff(ctx, attempt)
+	}
+	return fmt.Errorf("device %s state: %w", msg.DeviceID, model.ErrConcurrentUpdate)
+}
+
+func tag(m model.StandardMessage, k, fallback string) string {
+	if v := m.Tags[k]; v != "" {
+		return v
+	}
+	return fallback
+}
+
+func mustJSON(v any) []byte { b, _ := json.Marshal(v); return b }
+
+func (e *Engine) decodeRaw(ctx context.Context, raw model.RawMessage) (*model.StandardMessage, string, error) {
+	var msg *model.StandardMessage
+	var err error
+	parseStarted := time.Now()
+	protocolID, protocolVersion := raw.ProtocolID, raw.ProtocolVersion
+	// 仓储故障返回错误以触发重新投递；仅当绑定、协议版本或产品缺失时，
+	// 才作为解析结果记录在原始报文索引上。
+	if protocolID == "" || protocolVersion == "" {
+		binding, bindingErr := e.productBinding(ctx, raw.TenantID, raw.ProductID)
+		if bindingErr == nil {
+			protocolID, protocolVersion = binding.ProtocolID, binding.Version
+		} else if !errors.Is(bindingErr, model.ErrNotFound) {
+			return nil, "", fmt.Errorf("load protocol binding of %s: %w", raw.ProductID, bindingErr)
+		}
+	}
+	if protocolID != "" && protocolVersion != "" {
+		release, releaseErr := e.protocolRelease(ctx, raw.TenantID, protocolID, protocolVersion)
+		if releaseErr != nil && !errors.Is(releaseErr, model.ErrNotFound) {
+			return nil, "", fmt.Errorf("load protocol release %s@%s: %w", protocolID, protocolVersion, releaseErr)
+		}
+		if releaseErr != nil {
+			err = fmt.Errorf("protocol release %s@%s not found: %w", protocolID, protocolVersion, releaseErr)
+		} else if release.Status == "REVOKED" {
+			err = fmt.Errorf("protocol release %s@%s is revoked", protocolID, protocolVersion)
+		} else {
+			raw.ProtocolID, raw.ProtocolVersion = protocolID, protocolVersion
+			if raw.PointTableVersion == "" {
+				raw.PointTableVersion = release.PointTableVersion
+			}
+			msg, err = e.Parsers.ParseVersionWithConfigContext(ctx, release.ParserType, "", release.Config, raw)
+		}
+	}
+	product, productErr := e.cachedProduct(ctx, raw.TenantID, raw.ProductID)
+	if productErr != nil && !errors.Is(productErr, model.ErrNotFound) {
+		return nil, "", fmt.Errorf("load product %s: %w", raw.ProductID, productErr)
+	}
+	if msg == nil && err == nil && productErr == nil && product.ProtocolPackageID != "" {
+		pkg, pkgErr := e.cachedProtocolPackage(ctx, raw.TenantID, product.ProtocolPackageID)
+		if pkgErr != nil && !errors.Is(pkgErr, model.ErrNotFound) {
+			return nil, "", fmt.Errorf("load protocol package %s: %w", product.ProtocolPackageID, pkgErr)
+		}
+		if pkgErr == nil && pkg.Status == "PUBLISHED" {
+			msg, err = e.Parsers.ParseVersionWithConfigContext(ctx, pkg.ParserType, raw.ParserVersion, pkg.Config, raw)
+		}
+	}
+	if msg == nil && err == nil {
+		msg, err = e.Parsers.Parse(raw)
+	}
+	if e.SubmitRaw == nil {
+		if h, ok := e.Metrics.(interface {
+			ObserveIn(string, []float64, float64)
+		}); ok {
+			h.ObserveIn("parse_duration_seconds", parseDurationBuckets, time.Since(parseStarted).Seconds())
+		}
+	}
+	if err == nil && msg != nil {
+		_, err = model.MessageComponents(*msg)
+		if productErr == nil {
+			e.markThingQuality(product, msg)
+		}
+	}
+	parseError := ""
+	if err != nil {
+		parseError = model.TruncateRunes(model.SanitizePGText(err.Error()), 512)
+	}
+	return msg, parseError, nil
+}
+
+func (e *Engine) applyStandard(ctx context.Context, msg model.StandardMessage, components []model.ComponentStatus) error {
 	if msg.MessageType == model.CommandReply {
 		if id, ok := msg.Event["commandId"].(string); ok && id != "" {
 			if err := e.Repo.CompleteDeviceCommand(ctx, msg.TenantID, msg.DeviceID, id, msg.Event, e.Clock.Now().UnixMilli()); err != nil {
@@ -432,7 +551,10 @@ func (e *Engine) handleStandard(ctx context.Context, b []byte) error {
 	checkedOpenAlarm := false
 	hasOpenAlarm := false
 	nowMs := e.Clock.Now().UnixMilli()
-	managedDev, deviceDisabled, _ := e.loadManagedDeviceDisabled(ctx, msg.TenantID, msg.DeviceID)
+	managedDev, deviceDisabled, loadErr := e.pipelineDevice(ctx, msg)
+	if loadErr != nil && !errors.Is(loadErr, model.ErrNotFound) {
+		return loadErr
+	}
 	inMaintenance := managedDev.MaintenanceUntil > nowMs
 	suppressNewAlarms := deviceDisabled || inMaintenance
 	for _, rule := range rules {
@@ -441,7 +563,7 @@ func (e *Engine) handleStandard(ctx context.Context, b []byte) error {
 			continue
 		}
 		if MatchRule(rule, msg) {
-			if !inActiveWindow(e.Clock.Now().In(model.ReportZone), rule.ActiveStart, rule.ActiveEnd) {
+			if !InActiveWindow(e.Clock.Now().In(model.ReportZone), rule.ActiveStart, rule.ActiveEnd) {
 				if err := e.clearDuration(ctx, rule, msg); err != nil {
 					return err
 				}
@@ -512,85 +634,8 @@ func (e *Engine) handleStandard(ctx context.Context, b []byte) error {
 			return err
 		}
 	}
-	return e.completeStandard(ctx, msg, claim.Token)
-}
-
-// completeStandard 将消息最终设备状态更新与已处理标记合并提交：
-// 先读取一次状态与活动告警，再执行单次带版本校验的写入。状态写入冲突时重试；
-// 若期间消息认领已被其他 worker 接管，则由新持有者记录完成状态。
-func (e *Engine) completeStandard(ctx context.Context, msg model.StandardMessage, token int64) error {
-	unlock := e.lockDeviceState(msg.TenantID, msg.DeviceID)
-	locked := true
-	release := func() {
-		if locked {
-			locked = false
-			unlock()
-		}
+	if !suppressNewAlarms && e.OnTelemetry != nil {
+		return e.OnTelemetry(ctx, msg)
 	}
-	defer release()
-	disabled := e.DeviceOrGatewayDisabled(ctx, msg.TenantID, msg.DeviceID)
-	recoveredOffline := false
-	for attempt := 0; attempt < casAttempts; attempt++ {
-		current, open, err := e.Repo.LoadDeviceStateWithAlarms(ctx, msg.TenantID, msg.DeviceID)
-		found := err == nil
-		if err != nil && !errors.Is(err, model.ErrNotFound) {
-			return err
-		}
-		staleOffline := current.DataStatus == "SILENT" && msg.Timestamp <= current.OfflineDetectedAt
-		if !disabled && open && !recoveredOffline && msg.DeviceID != "" && msg.Timestamp > current.LastSeenAt && !staleOffline {
-			if err := e.recoverOfflineTimeoutAlarms(ctx, msg.TenantID, msg.DeviceID); err != nil {
-				return err
-			}
-			recoveredOffline = true
-			open, err = e.Repo.HasOpenAlarm(ctx, msg.TenantID, msg.DeviceID)
-			if err != nil {
-				return err
-			}
-		}
-		if !found {
-			current = model.DeviceState{}
-		}
-		next := current
-		if !found {
-			next.ReportIntervalSec, next.OfflineToleranceSec = e.deviceTiming(ctx, msg.TenantID, msg.ProductID, msg.DeviceID)
-		}
-		var write *model.DeviceState
-		if !disabled && !staleOffline && nextMessageState(&next, found, msg, true, open) {
-			next.TenantID, next.DeviceID, next.Version = msg.TenantID, msg.DeviceID, current.Version
-			write = &next
-		}
-		ok, err := e.Repo.CompleteStandardMessage(ctx, write, msg.TenantID, msg.MessageID, token)
-		if ok && err == nil && write != nil {
-			after := next
-			after.Version++
-			release()
-			e.publishStateChange(ctx, current, after)
-		}
-		switch {
-		case errors.Is(err, model.ErrStaleClaim):
-			// 当前租约已过期并被另一 worker 接管，由新持有者负责记录完成；
-			// 副作用按触发标识幂等且状态写入带版本校验。
-			e.count("standard_claim_fenced_total")
-			if e.Log != nil {
-				e.Log.Warn("standard message claim was taken over; completion left to the new owner", "messageId", msg.MessageID)
-			}
-			return nil
-		case err != nil:
-			return err
-		case ok:
-			return nil
-		}
-		e.count("device_state_conflict_total")
-		backoff(ctx, attempt)
-	}
-	return fmt.Errorf("device %s state: %w", msg.DeviceID, model.ErrConcurrentUpdate)
+	return nil
 }
-
-func tag(m model.StandardMessage, k, fallback string) string {
-	if v := m.Tags[k]; v != "" {
-		return v
-	}
-	return fallback
-}
-
-func mustJSON(v any) []byte { b, _ := json.Marshal(v); return b }

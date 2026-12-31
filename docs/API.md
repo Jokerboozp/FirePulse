@@ -220,6 +220,12 @@
 | --- | --- | --- | --- |
 | `GET` | `/api/v1/events` | — | — |
 
+## `/api/v1/ingest`
+
+| 方法 | 路径 | 菜单 | 单独授权的操作 |
+| --- | --- | --- | --- |
+| `POST` | `/api/v1/ingest/batch` | — | — |
+
 ## `/api/v1/knowledge`
 
 | 方法 | 路径 | 菜单 | 单独授权的操作 |
@@ -297,6 +303,18 @@
 | `POST` | `/api/v1/replays/:id/cancel` | 原始报文 | 回放报文 |
 | `GET` | `/api/v1/replays/:id` | 原始报文 | — |
 | `GET` | `/api/v1/replays` | 原始报文 | — |
+
+## `/api/v1/rule-flows`
+
+| 方法 | 路径 | 菜单 | 单独授权的操作 |
+| --- | --- | --- | --- |
+| `DELETE` | `/api/v1/rule-flows/:id` | 告警规则 | 删除告警规则 |
+| `POST` | `/api/v1/rule-flows/ai-draft` | 告警规则 | 新增 / 执行告警规则 |
+| `POST` | `/api/v1/rule-flows/dry-run` | 告警规则 | 新增 / 执行告警规则 |
+| `POST` | `/api/v1/rule-flows/status` | 告警规则 | 新增 / 执行告警规则 |
+| `GET` | `/api/v1/rule-flows/traces` | 告警规则 | — |
+| `GET` | `/api/v1/rule-flows` | 告警规则 | — |
+| `POST` | `/api/v1/rule-flows` | 告警规则 | 新增 / 执行告警规则 |
 
 ## `/api/v1/rules`
 

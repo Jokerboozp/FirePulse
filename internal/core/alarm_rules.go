@@ -22,6 +22,10 @@ func (e *Engine) clearDuration(ctx context.Context, rule model.AlarmRule, msg mo
 	if rule.DurationSeconds <= 0 {
 		return nil
 	}
+	if e.SubmitRaw != nil {
+		e.pendingDuration.Delete([3]string{rule.TenantID, rule.ID, msg.DeviceID})
+		return nil
+	}
 	return e.Repo.DeleteRulePending(ctx, rule.TenantID, rule.ID, msg.DeviceID)
 }
 
@@ -31,6 +35,10 @@ func (e *Engine) durationSatisfied(ctx context.Context, rule model.AlarmRule, ms
 		tsMs = e.Clock.Now().UnixMilli()
 	}
 	now := tsMs / 1000
+	if e.SubmitRaw != nil {
+		since, _ := e.pendingDuration.LoadOrStore([3]string{rule.TenantID, rule.ID, msg.DeviceID}, now)
+		return now-since.(int64) >= rule.DurationSeconds, nil
+	}
 	since, found, err := e.Repo.GetRulePending(ctx, rule.TenantID, rule.ID, msg.DeviceID)
 	if err != nil {
 		return false, err
@@ -92,6 +100,9 @@ func (e *Engine) raiseRuleAlarm(ctx context.Context, rule model.AlarmRule, msg m
 		}
 	}
 	a := model.Alarm{ID: idgen.Prefixed("alarm"), TenantID: msg.TenantID, RuleID: rule.ID, TriggerID: msg.MessageID, DeviceID: msg.DeviceID, DeviceName: e.alarmDeviceName(ctx, msg.TenantID, msg.DeviceID), AlarmType: rule.AlarmType, AlarmLevel: rule.Level, Status: "ACTIVE", Source: "device", CityCode: tag(msg, "cityCode", "unknown"), DistrictCode: tag(msg, "districtCode", "unknown"), BuildingID: tag(msg, "buildingId", "unknown"), DeviceType: tag(msg, "deviceType", msg.ProductID), AreaID: tag(msg, "areaId", ""), FirstTriggeredAt: now, LastTriggeredAt: now, TriggerCount: 1, Content: alarmContent(msg, rule.Description, rule.Name), Details: map[string]any{"message": msg, "ruleName": rule.Name}}
+	if hops, ok := ctx.Value(flowHopKey{}).(int); ok {
+		a.Details["flowHopCount"] = hops
+	}
 	a.Location = e.alarmLocation(ctx, msg.TenantID, msg.DeviceID, "")
 	saved, created, err := e.Repo.UpsertAlarm(ctx, a)
 	if err != nil {
@@ -127,8 +138,17 @@ func (e *Engine) raiseRuleAlarm(ctx context.Context, rule model.AlarmRule, msg m
 	}
 	if created {
 		e.publishNewAlarm(ctx, saved)
+		if e.SubmitRaw != nil || ctx.Value(flowHopKey{}) != nil {
+			if err := e.syncDeviceBusinessStatus(ctx, msg.TenantID, msg.ProductID, msg.DeviceID); err != nil {
+				return saved, created, err
+			}
+		}
 	}
-	e.flushOutbox(ctx)
+	if e.SubmitRaw != nil {
+		e.wakeOutbox()
+	} else {
+		e.flushOutbox(ctx)
+	}
 	// 告警处于 ACTIVE/ACKED 期间会对记录去重，但新到达的匹配消息仍须执行规则联动动作；
 	// 完全重复的消息保持相同的触发 ID 与触发次数，不得重复执行联动动作。
 	if reportChanged {
@@ -546,7 +566,11 @@ func (e *Engine) recoverOpenAlarms(ctx context.Context, base ports.AlarmFilter, 
 	recovered := false
 	defer func() {
 		if recovered {
-			e.flushOutbox(ctx)
+			if e.SubmitRaw != nil {
+				e.wakeOutbox()
+			} else {
+				e.flushOutbox(ctx)
+			}
 		}
 	}()
 	base.Summary = true
@@ -614,7 +638,11 @@ func (e *Engine) closeRuleAlarms(ctx context.Context, tenant, ruleID string) err
 	affectedDevices := make(map[string]struct{})
 	defer func() {
 		if len(affectedDevices) > 0 {
-			e.flushOutbox(ctx)
+			if e.SubmitRaw != nil {
+				e.wakeOutbox()
+			} else {
+				e.flushOutbox(ctx)
+			}
 		}
 	}()
 	externalPrefix := ruleID + ":external:"
@@ -640,4 +668,26 @@ func (e *Engine) closeRuleAlarms(ctx context.Context, tenant, ruleID string) err
 		}
 	}
 	return nil
+}
+
+type flowHopKey struct{}
+
+// ApplyFlowAlarm shares the ordinary alarm lifecycle, including maintenance
+// suppression. Delayed executions recheck the device before raising an alarm.
+func (e *Engine) ApplyFlowAlarm(ctx context.Context, hops int, r model.AlarmRule, m model.StandardMessage, recovering bool) (model.Alarm, error) {
+	if recovering {
+		if err := e.recoverRuleAlarm(ctx, r, m); err != nil {
+			return model.Alarm{}, err
+		}
+		return model.Alarm{}, e.syncDeviceBusinessStatus(ctx, m.TenantID, m.ProductID, m.DeviceID)
+	}
+	d, disabled, err := e.pipelineDevice(ctx, m)
+	if err != nil {
+		return model.Alarm{}, err
+	}
+	if disabled || d.MaintenanceUntil > e.Clock.Now().UnixMilli() {
+		return model.Alarm{}, nil
+	}
+	a, _, err := e.raiseRuleAlarm(context.WithValue(ctx, flowHopKey{}, hops+1), r, m)
+	return a, err
 }

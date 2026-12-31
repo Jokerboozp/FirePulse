@@ -55,10 +55,10 @@ go run ./cmd/proto-pack \
   -platforms linux/amd64
 ```
 
-ZIP 中的 `manifest.json` 记录元数据、样例、各架构入口和 SHA-256 校验和。Linux 二进制位于 `bin/linux_<arch>/protocol`，支持 `describe`、单次执行和带 `requestId` 的常驻 `serve` 模式。
+ZIP 中的 `manifest.json` 记录元数据、样例、各架构入口和 SHA-256 校验和，并默认声明 `batchDecode: true`。Linux 二进制位于 `bin/linux_<arch>/protocol`，支持 `describe`、单次执行、带 `requestId` 的常驻 `serve` 模式，以及 `decodeBatch` 批量帧解码（配合 `protocol-runner` 的 gRPC `InvokeBatch` 将同版本多条报文合并为单次 IPC 调用）。
 
 ## 发布与接入
 
-1. 在「协议开发」上传 ZIP，或调用 `POST /api/v2/protocols/packages`，表单提交 `package` 和 `publish=true`。平台检查清单、二进制校验和及内置样例。通过常驻模式探测的协议包使用 Worker 池。
+1. 在「协议开发」上传 ZIP，或调用 `POST /api/v2/protocols/packages`，表单提交 `package` 和 `publish=true`。平台检查清单、二进制校验和及内置样例。分布式模式下上传时自动同步至 S3，其他节点按需拉取并校验 SHA-256 缓存。通过常驻模式探测的协议包使用 Worker 池。
 2. 在「设备模板」选择已发布版本。升级前先用「模拟设备测试」只读预览，按同一连接的顺序输入报警帧和正常帧，核对部件标识与状态变化。预览不写入业务告警。旧版设备级活动告警需人工核实，新部件标识不会自动关闭旧告警。模板可用 `POST /api/v2/products/:id/protocol-binding/rollback` 回滚版本。
 3. 在「设备管理」登记设备并绑定点位，按[设备接入说明](INTEGRATION.md)配置监听并核对上报结果。

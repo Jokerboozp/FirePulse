@@ -33,27 +33,28 @@
 - **AI 聚焦云端，不做边缘 AI 告警**：AI 只做云端告警可能原因分析、智能巡检与运维辅助，**不涉及边缘端 AI 告警、视觉 CV 识别或 AI 自动控制设备**。
 - **类 JetLinks 统一协议包接入（方案 A）**：设备接入统一通过 `pkg/protocolsdk` 编写、本地打包预编译的 Go 协议包（含自描述物模型、消防设备品类、故障码词典与内置样例）上传运行，不再维护零散映射解析器或服务端在线编译。
 - **双重可插拔**：
-  1. **交付可裁剪**：通过 `IOT_ENABLED_PLUGINS` 等配置开关按需启停插件，关闭的插件不启动任务、不挂载接口、不显示前端菜单；默认单机最小运行栈为 `PostgreSQL(pgvector + pg_bigm + PG Bus) + 平台单二进制 (+ 可选 EMQX / Embedding)`。
-  2. **研发可扩展**：采用 **Go 编译期注册 + 运行期配置开关**（及上传 Go 协议包），围绕 4 类极简插槽扩展——协议包接入（`pkg/protocolsdk`）、告警归因插件（`DiagnosisProvider`）、智能巡检插件（`InspectionChecker`）、可选业务插件（`ModulePlugin`）。
+  1. **交付与架构可裁剪**：通过 `IOT_ENABLED_PLUGINS` 按需启停业务与 AI 插件（关闭的插件不启动任务、不挂载接口、不显示前端菜单）；通过 `IOT_DATA_PLANE=standalone | distributed` 与 `IOT_PROCESS_ROLE=combined | ingestor | processor | api` 实现单二进制双模部署——默认 `standalone` 单机最小运行栈为 `PostgreSQL(pgvector + pg_bigm + PG Bus) + 平台单二进制 (+ 可选 EMQX / Embedding)`，高吞吐多机场景切换 `distributed` 启用 `Kafka/Redpanda + ClickHouse 分片 + S3(RustFS/MinIO) + Redis` 并按角色水平扩展。
+  2. **研发可扩展**：采用 **Go 编译期注册 + 运行期配置开关**（及上传 Go 协议包），围绕 4 类极简插槽扩展——协议包接入（`pkg/protocolsdk`）、告警归因插件（`DiagnosisProvider`）、智能巡检插件（`InspectionChecker`）、可选业务插件（`ModulePlugin`，含可视化流编排 `rule-flow`）。
 - 保持独立平台方向，不重新引入 ThingsPanel 集成或 JetLinks Java 协议包。
 
 ### 3.2 反过度工程化硬约束（必须遵守）
 - **单一实现不抽空壳接口**：仅在存在明确多实现或属于上述 4 类插件插槽时定义接口；禁止为了形式分层堆砌多层透传包装（如无实质逻辑的 `Handler → Manager → Service → Adapter`），禁止为假设性的未来需求预写抽象工厂、DSL 或通用引擎。
 - **朴素可插拔，拒绝重框架**：插件化坚持 Go 接口 + 编译期注册 + 配置开关；**不引入** `.so` 动态加载、进程外 RPC 插件框架、微服务拆分或外部工作流编排器。
-- **最小依赖优先**：任何核心功能必须能在 `PostgreSQL + 本地文件卷` 下完整运行；不重新引入 ClickHouse、Kafka、Redis、RustFS/MinIO 或自建可观测监控代理。视频监控（`cameras` 插件 + 内置 GB/T 28181 SIP + 可选 `zlmediakit` profile）严格作为可选能力按需启停，不影响默认最小栈。
+- **单机最小依赖优先**：默认 `standalone` 模式下任何核心功能必须能在 `PostgreSQL + 本地文件卷` 下完整运行；`Kafka/Redpanda`、`ClickHouse`、`S3`、`Redis` 仅限 `IOT_DATA_PLANE=distributed` 高吞吐模式按需启用，绝不污染单机路径。视频监控（`cameras` 插件 + 内置 GB/T 28181 SIP + 可选 `zlmediakit` profile）严格作为可选能力按需启停。
 - **确定性计算与 AI 分工明确**：能用确定性 SQL/Go 规则算清楚的设备离线、死值、劣化趋势、误报统计绝不交给大模型硬算；大模型只负责多维证据归因、跨设备聚合与处置建议。
-- **不恢复已剥离的非核心重资产**：不再引入容量压测、自建监控代理 UI、多机集群 SSH 编排、独立备份服务、消防行政 ERP（排班/灭火器/消防站）、对外消息主题或重型外部视频管理平台（如 Java WVP）。
+- **不恢复已剥离的非核心重资产**：不再引入自建监控代理 UI、多机集群 SSH 编排、独立备份服务、消防行政 ERP（排班/灭火器/消防站）或重型外部视频管理平台（如 Java WVP）。
 - **保持克制**：不保留死代码与无用兼容分支；配置项只留实际在用的开关；避免新增大篇幅重复文档。
 
 ### 3.3 源码入口与模块分层
 
 | 层级 | 路径 | 职责与边界 |
 |---|---|---|
-| **精简内核（Core Kernel）** | `cmd/iot-platform/`、`internal/platformapp/`、`internal/plugin/`、`internal/httpapi/`、`internal/auth/`、`internal/devicescope/`、`internal/core/`、`internal/sites/`、`internal/notify/`、`internal/model/`、`internal/ports/`、`internal/config/`、`internal/netguard/`、`internal/ratelimit/` | 进程装配、基于 Gin 的 HTTP 路由与中间件、插件注册与能力裁剪、租户与设备范围权限、单位建筑楼层点位、设备/告警状态机、业务通知与安全边界 |
+| **精简内核（Core Kernel）** | `cmd/iot-platform/`、`internal/platformapp/`、`internal/plugin/`、`internal/httpapi/`、`internal/auth/`、`internal/devicescope/`、`internal/core/`、`internal/sites/`、`internal/notify/`、`internal/model/`、`internal/ports/`、`internal/config/`、`internal/netguard/`、`internal/ratelimit/` | 进程装配（单二进制四角色拆分）、基于 Gin 的 HTTP 路由与中间件、插件注册与能力裁剪、租户与设备范围权限、单位建筑楼层点位、设备/告警状态机、状态合并、业务通知与安全边界 |
+| **可视化流编排** | `internal/ruleflow/` | 可选 `rule-flow` 插件：DAG 无环编译器、Stage-1/Stage-2 快慢切分、14 类消防节点、Redis 跨分区同楼层热影子、持久化延时与循环熔断、单步 Dry-Run 与 AI 草稿生成 |
 | **云端 AI 与知识库** | `internal/aiworkflow/`、`internal/adapters/ai/eino/`、`internal/aitools/`、`internal/aiprompt/`、`internal/aioutput/`、`internal/mcpserver/`、`internal/adapters/knowledge/`、`internal/adapters/embedding/` | 可插拔告警归因（`DiagnosisProvider`）、两段式智能巡检（`InspectionChecker`）、知识库 RAG 与只读受控 AI 工具 |
-| **协议包 SDK 与运行态** | `pkg/protocolsdk/`、`cmd/proto-pack/`、`internal/parser/`、`internal/protocolworker/`、`internal/protocolruntime/`、`internal/protocolrunner/`、`internal/onboarding/` | 类 JetLinks Go 协议包 SDK（零第三方依赖）、本地打包、内置标准协议包、常驻 Worker 池、TCP/UDP 监听与可选隔离运行器（Unix Socket gRPC + Protobuf） |
-| **存储与传输适配** | `internal/adapters/postgres/`、`internal/adapters/local/`、`internal/adapters/memory/`、`internal/adapters/mqtt/`、`internal/durablequeue/`、`internal/retention/` | 默认基于 GORM（`AutoMigrate` + 编号 SQL 迁移）的 PostgreSQL（`pgvector` + `pg_bigm` + PG Bus）+ 本地文件卷；可选 MQTT（EMQX）接入 |
-| **前端与部署** | `iot_front/`、`scripts/`、`compose*.yaml`、`deploy/` | Vue 3 + Vite + TypeScript（Reka UI / 自研轻量 `src/ui` / Tailwind / Lucide），按 `/api/v1/capabilities` 动态裁剪导航，保留原始报文与模拟测试独立菜单 |
+| **协议包 SDK 与运行态** | `pkg/protocolsdk/`、`cmd/proto-pack/`、`internal/parser/`、`internal/protocolworker/`、`internal/protocolruntime/`、`internal/protocolrunner/`、`internal/onboarding/` | 类 JetLinks Go 协议包 SDK（零第三方依赖，支持 `decodeBatch`）、本地打包、内置标准协议包、常驻 Worker 池、TCP/UDP 监听、跨节点下行路由与可选隔离运行器（Unix Socket gRPC `Invoke`/`InvokeBatch`） |
+| **存储与传输适配** | `internal/adapters/postgres/`、`internal/adapters/local/`、`internal/adapters/memory/`、`internal/adapters/mqtt/`、`internal/adapters/kafka/`、`internal/adapters/clickhouse/`、`internal/adapters/s3/`、`internal/durablequeue/`、`internal/retention/` | 默认单机模式为 PostgreSQL（`pgvector` + `pg_bigm` + PG Bus）+ 本地文件卷；分布式模式为 Kafka/Redpanda + ClickHouse 分片 + S3 + Redis + PG 控制面；可选 MQTT（EMQX，分布式自动 `$share` 共享订阅） |
+| **前端、压测与部署** | `iot_front/`、`cmd/bench-ingest/`、`scripts/`、`compose*.yaml`、`deploy/` | Vue 3 + Vite + TypeScript（Reka UI / Tailwind / Lucide / 按需懒加载 `@vue-flow/core` 流画布）、按 `/api/v1/capabilities` 动态裁剪导航、高吞吐压测工具与单机/分布式编排 |
 
 修改业务时沿“页面 / API → 业务逻辑 → 依赖接口 → 存储或外部适配器”追踪完整链路。多个页面出现同类症状，优先查共享 API、公共状态和仓储实现。
 

@@ -51,6 +51,21 @@ func (s *Server) readProtocolDownloadV2(w http.ResponseWriter, r *http.Request) 
 		problem(w, 409, "协议制品路径与当前租户及版本不匹配")
 		return empty, nil, false
 	}
+	if s.cfg.Distributed() {
+		hash, _ := release.Artifact["packageSha256"].(string)
+		obj, err := s.engine.Archive.GetObject(r.Context(), "protocol", hash)
+		if err != nil {
+			s.fail(w, r, err, "协议包读取失败")
+			return empty, nil, false
+		}
+		defer obj.Close()
+		data, err := io.ReadAll(io.LimitReader(obj, maxProtocolPackageV2+1))
+		if err != nil || int64(len(data)) > maxProtocolPackageV2 || !protocolDownloadHashMatchesV2(data, hash) {
+			problem(w, 409, "协议包校验失败")
+			return empty, nil, false
+		}
+		return release, data, true
+	}
 	root, err := os.OpenRoot(s.cfg.DataDir)
 	if err != nil {
 		s.fail(w, r, err, "无法读取协议制品目录")

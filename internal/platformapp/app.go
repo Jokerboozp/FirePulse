@@ -26,6 +26,7 @@ import (
 	einoruntime "iot-platform/internal/adapters/ai/eino"
 	"iot-platform/internal/adapters/ai/endpoint"
 	"iot-platform/internal/adapters/embedding"
+	"iot-platform/internal/adapters/kafka"
 	"iot-platform/internal/adapters/knowledge"
 	"iot-platform/internal/adapters/local"
 	"iot-platform/internal/adapters/memory"
@@ -136,15 +137,15 @@ func Run() {
 	a.engine.Plugins = a.plugins
 	aiworkflow.RegisterDefaultPlugins(a.plugins, a.engine)
 	endpoint.SetLocalHosts(cfg.LocalAIHosts)
-	if a.plugins.Enabled("ai-diagnosis") || a.plugins.Enabled("ai-inspection") {
+	if cfg.API() && (a.plugins.Enabled("ai-diagnosis") || a.plugins.Enabled("ai-inspection")) {
 		a.startAI()
 	}
-	if a.plugins.Enabled("knowledge") {
+	if cfg.API() && a.plugins.Enabled("knowledge") {
 		a.startKnowledge()
 	} else {
 		log.Info("knowledge module disabled by IOT_ENABLED_PLUGINS")
 	}
-	if a.plugins.Enabled("cameras") {
+	if cfg.API() && a.plugins.Enabled("cameras") {
 		var camStore cameras.Store = cameras.NewMemoryStore()
 		if a.postgresRepo != nil {
 			camStore = a.postgresRepo.CameraStore()
@@ -159,15 +160,24 @@ func Run() {
 		log.Info("cameras module enabled", "mediaConfigured", camSvc.MediaConfigured(), "gb28181Enabled", camSvc.GB28181Configured())
 	}
 	a.startAPI()
-	a.startAccess()
-	a.startJobs()
+	if cfg.Ingress() {
+		a.startAccess()
+	}
+	if cfg.API() {
+		a.startJobs()
+	}
 	a.wireAPI()
+	a.startFlowWorkers()
+	if a.plane != nil && cfg.Process() {
+		a.runBg(a.consume)
+	}
 	a.serve()
 }
 
 // app 持有单个平台进程初始化并启动的全部组件；Run 按序装配：
 // 存储、消息、引擎、AI、知识库、API、接入层与后台任务，随后提供 HTTP 服务直至收到退出信号。
 type app struct {
+	plane   *distributed
 	ctx     context.Context
 	cancel  context.CancelFunc
 	cfg     config.Config
@@ -246,6 +256,10 @@ func (a *app) openStorage() {
 	}
 	a.limits = ratelimit.NewLocal()
 	a.stores = storesOf(a.repo)
+	if cfg.Distributed() {
+		a.openDistributed()
+		return
+	}
 	archive, err := local.NewArchive(filepath.Join(cfg.DataDir, "objects"))
 	fatal(log, "initialize local archive", err)
 	a.archive = archive
@@ -260,6 +274,9 @@ func (a *app) openMessaging() {
 		pgBus.SetConsumerConcurrency(positiveOr(cfg.ConsumerConcurrency, 16))
 		pgBus.SetMaxBlock(cfg.ConsumerMaxBlock)
 		a.postgresBus, a.bus = pgBus, pgBus
+		if a.plane != nil {
+			a.bus = &kafka.Events{EventBus: pgBus, Stream: a.plane.stream, Brokers: cfg.Brokers, Start: a.runBg, Log: a.log}
+		}
 		log.Info("event bus enabled", "adapter", "postgres")
 	}
 	discard := local.NewDiscardRealtime()
@@ -316,7 +333,13 @@ func (a *app) connectMQTT() {
 			return "iot-platform", token
 		}
 	}
-	mqttConnection, err := mqttadapter.NewDurableWithCredentials(cfg.MQTTBroker, mqttInboxDir(cfg), credentials)
+	var mqttConnection *mqttadapter.Client
+	var err error
+	if cfg.Distributed() {
+		mqttConnection, err = mqttadapter.NewShared(cfg.MQTTBroker, "fp-"+cfg.InstanceID, credentials)
+	} else {
+		mqttConnection, err = mqttadapter.NewDurableWithCredentials(cfg.MQTTBroker, mqttInboxDir(cfg), credentials)
+	}
 	fatal(log, "connect mqtt", err)
 	a.mqttClient = mqttConnection
 	a.registry.Set("mqtt_ingress_enabled", 1)
@@ -359,7 +382,11 @@ func (a *app) connectMQTT() {
 func (a *app) buildEngine() {
 	cfg, log := a.cfg, a.log
 	a.parsers = parser.NewPlatformRegistry(cfg.DataDir)
+	if a.plane != nil {
+		a.parsers = a.distributedRegistry()
+	}
 	engine := core.New(devicescope.Wrap(a.repo), a.archive, a.bus, a.realtime, a.parsers, log)
+	engine.DecodeBatch = a.cfg.DecodeBatch
 	a.engine = engine
 	engine.SetIdentity(cfg.InstanceID)
 	a.deps.AIRuns = a.stores.aiRunStore
@@ -368,7 +395,7 @@ func (a *app) buildEngine() {
 	a.deps.SignalOptions = core.DeviceSignalOptions{Window: cfg.DeviceSignalWindow, RaiseAlarms: cfg.DeviceSignalAlarm}
 	a.mcpTokens = auth.New(auth.MCPSecret(cfg.JWTSecret, cfg.MCPJWTSecret))
 	a.deps.MCPTokens = a.mcpTokens
-	a.registry.SetProcessInfo("combined", cfg.InstanceID, version.Version)
+	a.registry.SetProcessInfo(cfg.ProcessRole, cfg.InstanceID, version.Version)
 	log.Info("platform build", "version", version.Version, "revision", version.Commit())
 	if a.postgresBus != nil && cfg.IngestMaxBacklog > 0 {
 		a.watchBacklog()
@@ -380,6 +407,11 @@ func (a *app) buildEngine() {
 	a.deps.RawStore = &rawMessageStore{
 		postgres: a.stores.postgresRaw,
 		legacy:   legacyRaw,
+	}
+	if a.plane != nil {
+		engine.SubmitRaw = a.plane.stream.Publish
+		engine.SubmitReplay = a.plane.stream.Replay
+		a.deps.RawStore = a.plane.history
 	}
 	a.deps.Metrics = a.registry
 }
@@ -553,9 +585,9 @@ func (a *app) startAPI() {
 	log := a.log
 	cfg := a.cfg
 	components := core.Components{
-		Parser:        true,
-		Processor:     true,
-		Jobs:          true,
+		Parser:        cfg.Process() && !cfg.Distributed(),
+		Processor:     cfg.Process(),
+		Jobs:          cfg.API(),
 		OfflineScan:   cfg.OfflineScan,
 		DeviceSignals: cfg.DeviceSignalInterval,
 	}
@@ -566,7 +598,9 @@ func (a *app) startAPI() {
 	fatal(log, "install engine dependencies", a.engine.Install(a.deps))
 	a.api = httpapi.NewWithPlugins(cfg, a.engine, a.registry, log, a.plugins)
 	a.api.SetRateLimiter(a.limits)
-	if cfg.Notify.Enabled && a.plugins.Enabled("notifications") {
+	a.startFlows()
+
+	if cfg.API() && cfg.Notify.Enabled && a.plugins.Enabled("notifications") {
 		var store notify.Store = notify.NewMemoryStore()
 		if a.postgresRepo != nil {
 			store = a.postgresRepo.NotificationStore()
@@ -579,7 +613,7 @@ func (a *app) startAPI() {
 		fatal(log, "subscribe alarm recovery notifications", a.bus.Subscribe(a.ctx, model.TopicAlarmRecovered, model.GroupAlarmRecoveryNotifications, notifications.HandleRecovered))
 		a.runBg(func() { notifications.Run(a.ctx, 2*time.Second) })
 	}
-	if a.plugins.Enabled("ai-diagnosis") {
+	if cfg.API() && a.plugins.Enabled("ai-diagnosis") {
 		if len(cfg.AIAutoDiagnosisLevels) > 0 {
 			fatal(log, "subscribe auto alarm diagnosis", a.bus.Subscribe(a.ctx, model.TopicAlarmRaised, "ai-auto-diagnosis", a.api.StartAutoAlarmAnalysis))
 		}
@@ -713,6 +747,10 @@ func (a *app) startAccess() {
 		return err
 	}
 	listeners := protocolruntime.NewListeners(repo, cfg.DataDir, ingest, log)
+	listeners.SetWorkers(cfg.IngressWorkers)
+	if a.plane != nil {
+		listeners.SetArchive(a.archive)
+	}
 	a.protocolListeners = listeners
 	listeners.SetAllowedCIDRs(cfg.ModbusAllowedCIDRs)
 	listeners.SetMaxSessions(int(cfg.ProtocolListenerMaxSessions))
@@ -880,7 +918,29 @@ func (a *app) wireAPI() {
 	if a.cameras != nil {
 		api.SetCameras(a.cameras)
 	}
-	api.SetProtocolListeners(a.protocolListeners)
+	if a.plane != nil {
+		if a.cfg.API() {
+			api.SetProtocolListeners(downlink{a})
+		}
+		if a.protocolListeners != nil {
+			a.runBg(a.listenDownlink)
+			a.every(time.Second, func() {
+				keys := a.protocolListeners.ActiveDevices()
+				if len(keys) == 0 {
+					return
+				}
+				pipe := a.plane.cache.Pipeline()
+				for _, k := range keys {
+					pipe.Set(a.ctx, "fp:conn:"+k, a.cfg.InstanceID, 15*time.Second)
+				}
+				if _, err := pipe.Exec(a.ctx); err != nil {
+					a.log.Warn("refresh device sessions", "error", err)
+				}
+			})
+		}
+	} else if a.protocolListeners != nil {
+		api.SetProtocolListeners(a.protocolListeners)
+	}
 }
 
 func (a *app) serve() {

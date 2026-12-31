@@ -7,6 +7,7 @@
 | [本地运行](#本地运行) | [compose.local.yaml](../compose.local.yaml) 和 `.env.local` | Docker 运行 PostgreSQL，Go API 和 Vite 在宿主机运行 |
 | [在线部署](#在线部署) | [compose.yaml](../compose.yaml) 和 `.env.online` | `postgres`、`platform-api`、`platform-web` |
 | [离线部署](#离线部署) | 包内 `compose.yaml`、[compose.offline.yaml](../compose.offline.yaml) 和 `.env.offline` | 同在线部署，使用包内镜像 |
+| [分布式部署](#分布式部署) | [compose.distributed.yaml](../compose.distributed.yaml) | `postgres`、`redpanda`、`ch1`/`ch2`、`rustfs`、`redis`、`emqx`、`api`、`ingestor`、`processor` |
 
 用 `--minimal` 仅保留核心服务，用 `--profile emqx --profile embedding` 选配指定组件，或用 `--exclude video,reranker` 排除部分组件。`--exclude` 也可写成 `--without`，可多次指定。平台的菜单、接口和后台任务由 [IOT_ENABLED_PLUGINS](PLUGINS.md) 单独控制。
 
@@ -54,6 +55,16 @@ bash scripts/deploy-online.sh
    ```bash
    bash scripts/deploy-offline.sh
    ```
+
+## 分布式部署
+
+默认单机模式为 `IOT_DATA_PLANE=standalone`（仅需 PostgreSQL 与本地文件卷）。高吞吐多机场景可切换至 `IOT_DATA_PLANE=distributed`，启用 Kafka/Redpanda、ClickHouse 分片、S3（RustFS/MinIO）与 Redis，并通过 `IOT_PROCESS_ROLE` 将同一二进制按需拆分为 `combined`（默认）、`ingestor`、`processor` 与 `api` 角色。
+
+```bash
+FP_PASSWORD=<强密码> FP_JWT=<32位以上随机密钥> docker compose -f compose.distributed.yaml up -d --scale processor=3
+```
+
+主要扩展配置见 [plane.go](../internal/config/plane.go)（含 `IOT_KAFKA_*`、`IOT_CLICKHOUSE_*`、`IOT_CH_BATCH_*`、`IOT_S3_*`、`IOT_REDIS_*`、`IOT_STATE_FLUSH_*`、`IOT_PROTOCOL_INGRESS_WORKERS`、`IOT_PROTOCOL_DECODE_BATCH_SIZE`、`IOT_FLOW_*`）。可使用 `go run ./cmd/bench-ingest` 对测试环境 `/api/v1/ingest/batch` 发起 Gzip 批量压测。
 
 ## 停止与升级
 

@@ -38,6 +38,14 @@ var routeModules = []routeModule{
 
 // routes 注册所有路由模块及兜底 handler。
 func (s *Server) routes() {
+	if !s.cfg.API() {
+		s.probeRoutes()
+		if s.cfg.Ingress() {
+			s.deviceIngestRoutes()
+		}
+		s.buildRouteMeta()
+		return
+	}
 	for _, register := range routeModules {
 		register(s)
 	}
@@ -101,6 +109,10 @@ func (s *Server) onboardingRoutes() {
 
 // deviceIngestRoutes 注册通过 HTTP 接收设备上报数据的路由。
 func (s *Server) deviceIngestRoutes() {
+	if !s.cfg.Ingress() {
+		return
+	}
+	s.router.POST("/api/v1/ingest/batch", s.endpoint(s.ingestBatch))
 	s.router.POST("/api/v1/device-ingest/standard/:tenantId/:productId/:deviceId/:kind", s.endpoint(s.standardDeviceIngest, "tenantId", "productId", "deviceId", "kind"))
 	s.router.POST("/api/v1/device-ingest/:deviceId", s.endpoint(s.deviceIngest, "deviceId"))
 }
@@ -185,6 +197,18 @@ func (s *Server) dashboardRoutes() {
 
 // ruleRoutes 注册告警规则路由。
 func (s *Server) ruleRoutes() {
+	if s.plugins.Enabled("rule-flow") {
+		for _, path := range []string{"", "/traces"} {
+			s.router.GET("/api/v1/rule-flows"+path, s.authorize("admin"), s.endpoint(s.flowRequest))
+		}
+		for _, path := range []string{"", "/dry-run", "/status", "/ai-draft"} {
+			if path == "/ai-draft" && !s.plugins.Enabled("ai-diagnosis") {
+				continue
+			}
+			s.router.POST("/api/v1/rule-flows"+path, s.authorize("admin"), s.endpoint(s.flowRequest))
+		}
+		s.router.DELETE("/api/v1/rule-flows/:id", s.authorize("admin"), s.endpoint(s.flowRequest, "id"))
+	}
 	s.router.GET("/api/v1/rules", s.authorize("viewer"), s.endpoint(s.rules))
 	s.router.GET("/api/v1/rules/fields", s.authorize("viewer"), s.endpoint(s.ruleFields))
 	s.router.POST("/api/v1/rules/preview", s.authorize("operator"), s.endpoint(s.previewRule))

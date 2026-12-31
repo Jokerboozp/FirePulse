@@ -13,15 +13,17 @@ import (
 
 // workerRequest 与 internal/protocolworker.Request 保持一致（go-protocol-v2 通信格式）。
 type workerRequest struct {
-	RequestID string          `json:"requestId,omitempty"`
-	DeviceID  string          `json:"deviceId,omitempty"`
-	Version   int             `json:"version"`
-	Operation string          `json:"operation"`
-	Raw       *rawMessageWire `json:"raw,omitempty"`
-	Data      string          `json:"data,omitempty"`
-	State     json.RawMessage `json:"state,omitempty"`
-	Command   map[string]any  `json:"command,omitempty"`
-	Now       int64           `json:"now,omitempty"`
+	Batch     []json.RawMessage `json:"batch,omitempty"`
+	Payload   []byte            `json:"payload,omitempty"`
+	RequestID string            `json:"requestId,omitempty"`
+	DeviceID  string            `json:"deviceId,omitempty"`
+	Version   int               `json:"version"`
+	Operation string            `json:"operation"`
+	Raw       *rawMessageWire   `json:"raw,omitempty"`
+	Data      string            `json:"data,omitempty"`
+	State     json.RawMessage   `json:"state,omitempty"`
+	Command   map[string]any    `json:"command,omitempty"`
+	Now       int64             `json:"now,omitempty"`
 }
 
 type rawMessageWire struct {
@@ -61,6 +63,7 @@ type standardMessageWire struct {
 }
 
 type workerResponse struct {
+	Batch           []json.RawMessage    `json:"batch,omitempty"`
 	RequestID       string               `json:"requestId,omitempty"`
 	Children        []childWire          `json:"children,omitempty"`
 	Error           string               `json:"error,omitempty"`
@@ -77,6 +80,7 @@ type workerResponse struct {
 
 // Manifest 由 `describe` 命令输出，并由 proto-pack 打包为 manifest.json。
 type Manifest struct {
+	BatchDecode      bool              `json:"batchDecode,omitempty"`
 	ID               string            `json:"id"`
 	Name             string            `json:"name"`
 	Version          string            `json:"version"`
@@ -119,7 +123,7 @@ func Describe(p Protocol) Manifest {
 	if format == "" {
 		format = "json"
 	}
-	return Manifest{
+	return Manifest{BatchDecode: true,
 		ID:               meta.ID,
 		Name:             meta.Name,
 		Version:          meta.Version,
@@ -218,6 +222,19 @@ func handleLine(p Protocol, line []byte) workerResponse {
 	}
 	var resp workerResponse
 	switch op {
+	case "decodeBatch":
+		if len(req.Batch) < 1 || len(req.Batch) > 500 {
+			return workerResponse{RequestID: req.RequestID, Error: "invalid batch count"}
+		}
+		for _, b := range req.Batch {
+			var item workerRequest
+			result := workerResponse{Error: "invalid batch input"}
+			if json.Unmarshal(b, &item) == nil && item.Operation == "decode" && item.Raw != nil {
+				result = handleDecode(p, item)
+			}
+			encoded, _ := marshalResponse(result)
+			resp.Batch = append(resp.Batch, encoded)
+		}
 	case "decode":
 		resp = handleDecode(p, req)
 	case "ingress":
@@ -330,7 +347,11 @@ func handleIngress(p Protocol, req workerRequest) workerResponse {
 	if !ok {
 		return workerResponse{Error: "protocol does not implement IngressHandler"}
 	}
-	buf, err := hex.DecodeString(strings.TrimSpace(req.Data))
+	var err error
+	buf := req.Payload
+	if len(buf) == 0 {
+		buf, err = hex.DecodeString(strings.TrimSpace(req.Data))
+	}
 	if err != nil {
 		return workerResponse{Error: "invalid hex data: " + err.Error()}
 	}

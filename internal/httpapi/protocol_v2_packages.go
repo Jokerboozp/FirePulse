@@ -25,6 +25,7 @@ import (
 )
 
 type protocolPackageManifestV2 struct {
+	BatchDecode      bool                          `json:"batchDecode,omitempty"`
 	SchemaVersion    int                           `json:"schemaVersion"`
 	ID               string                        `json:"id"`
 	Name             string                        `json:"name"`
@@ -235,7 +236,7 @@ func (s *Server) installProtocolPackageV2(w http.ResponseWriter, r *http.Request
 	if old, getErr := s.engine.Repo.GetProtocolDefinition(r.Context(), tenant, protocolID); getErr == nil {
 		definition.CreatedAt = old.CreatedAt
 	}
-	artifact := map[string]any{
+	artifact := map[string]any{"batchDecode": manifest.BatchDecode,
 		"path":          filepath.ToSlash(relativeWorker),
 		"packagePath":   filepath.ToSlash(relativePackage),
 		"filename":      filename,
@@ -277,6 +278,14 @@ func (s *Server) installProtocolPackageV2(w http.ResponseWriter, r *http.Request
 		return
 	}
 	cleanupPaths = append(cleanupPaths, created...)
+	if s.cfg.Distributed() {
+		for hash, content := range map[string][]byte{artifact["sha256"].(string): worker, artifact["packageSha256"].(string): data} {
+			if _, err = s.engine.Archive.PutObject(r.Context(), "protocol", hash, bytes.NewReader(content), int64(len(content)), "application/octet-stream"); err != nil {
+				s.fail(w, r, err, "协议包同步失败")
+				return
+			}
+		}
+	}
 
 	release := model.ProtocolRelease{TenantID: tenant, ProtocolID: protocolID, Version: manifest.Version, Transport: strings.ToUpper(manifest.Transport), PayloadFormat: strings.ToLower(manifest.PayloadFormat), ParserType: parser.GoProtocolParserName, Status: status, Capabilities: manifest.Capabilities, Config: map[string]any{"artifact": artifact, "timeoutMs": 5000}, Artifact: artifact, CreatedAt: now, PublishedAt: publishedAt}
 	if err = s.engine.Repo.SaveProtocolDefinition(r.Context(), definition); err == nil {

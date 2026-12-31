@@ -471,3 +471,55 @@ func (c *Client) Health(ctx context.Context) error {
 	}
 	return nil
 }
+
+func (g *grpcService) InvokeBatch(ctx context.Context, req *pb.InvokeBatchRequest) (*pb.InvokeBatchResponse, error) {
+	if req == nil || len(req.Payload) == 0 || len(req.Payload) > 500 || req.WorkerMode != parser.WorkerModeServe {
+		return nil, status.Error(codes.InvalidArgument, "invalid batch")
+	}
+	items := make([]json.RawMessage, len(req.Payload))
+	for i, b := range req.Payload {
+		if !json.Valid(b) {
+			return nil, status.Error(codes.InvalidArgument, "invalid batch item")
+		}
+		items[i] = b
+	}
+	input, err := json.Marshal(map[string]any{"operation": "decodeBatch", "batch": items})
+	if err != nil {
+		return nil, err
+	}
+	res, err := g.Invoke(ctx, &pb.InvokeRequest{Sha256: req.Sha256, TimeoutMs: req.TimeoutMs, WorkerMode: req.WorkerMode, Input: input})
+	if err != nil {
+		return nil, err
+	}
+	var out struct {
+		Batch []json.RawMessage `json:"batch"`
+	}
+	if json.Unmarshal(res.Output, &out) != nil || len(out.Batch) != len(items) {
+		return nil, status.Error(codes.FailedPrecondition, "invalid batch output")
+	}
+	resp := &pb.InvokeBatchResponse{}
+	for _, b := range out.Batch {
+		resp.Output = append(resp.Output, b)
+	}
+	return resp, nil
+}
+func (c *Client) InvokeBatch(ctx context.Context, worker func() ([]byte, error), sha, mode string, timeout time.Duration, inputs [][]byte) ([][]byte, error) {
+	ctx, cancel := withDefaultTimeout(ctx, defaultRPCTimeout)
+	defer cancel()
+	req := &pb.InvokeBatchRequest{Sha256: sha, WorkerMode: mode, TimeoutMs: timeout.Milliseconds(), Payload: inputs}
+	resp, err := c.rpc.InvokeBatch(ctx, req)
+	if status.Code(err) == codes.NotFound {
+		b, e := worker()
+		if e != nil {
+			return nil, e
+		}
+		if e = c.upload(ctx, sha, b); e != nil {
+			return nil, e
+		}
+		resp, err = c.rpc.InvokeBatch(ctx, req)
+	}
+	if err != nil {
+		return nil, unwrapRPCError(err)
+	}
+	return resp.Output, nil
+}

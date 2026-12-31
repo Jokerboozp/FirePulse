@@ -47,6 +47,9 @@ func (c *Client) register(kind string, topics []string, handler ingressHandler) 
 	c.routes[kind] = handler
 	filters := map[string]byte{}
 	for _, topic := range topics {
+		if c.shared {
+			topic = "$share/firepulse/" + topic
+		}
 		c.filters[topic] = 1
 		filters[topic] = 1
 	}
@@ -111,6 +114,16 @@ func (c *Client) receive(m mqtt.Message) {
 	if reason != "" {
 		c.logger().Warn("MQTT ingress rejected", "topic", m.Topic(), "reason", reason)
 		m.Ack()
+		return
+	}
+	if c.shared {
+		err := c.handle(m.Topic(), m.Payload(), time.Now().UnixMilli())
+		if err == nil || permanent(err) {
+			m.Ack()
+		} else {
+			c.logger().Warn("MQTT submission failed", "error", err)
+			c.retryConnection()
+		}
 		return
 	}
 	if c.inbox != nil {

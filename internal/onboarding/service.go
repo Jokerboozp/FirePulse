@@ -55,24 +55,40 @@ func Credential() (model.DeviceCredential, error) {
 	return model.DeviceCredential{AccessKey: "dk_" + hex.EncodeToString(b[:8]), Secret: "ds_" + hex.EncodeToString(b[8:])}, nil
 }
 func (s *Service) Authenticate(ctx context.Context, key, secret string) (model.ManagedDevice, error) {
-	if key == "" || secret == "" {
-		return model.ManagedDevice{}, ErrAuth
+	d, _, err := s.authenticate(ctx, key, secret)
+	return d, err
+}
+
+func (s *Service) AuthenticateForIngest(ctx context.Context, key, secret string) (model.ManagedDevice, error) {
+	d, p, err := s.authenticate(ctx, key, secret)
+	if err != nil {
+		return model.ManagedDevice{}, err
 	}
-	d, err := s.Repo.GetManagedDeviceByAccessKey(ctx, key)
-	if err != nil && !errors.Is(err, model.ErrNotFound) {
-		return model.ManagedDevice{}, fmt.Errorf("%w: %v", ErrUnavailable, err)
-	}
-	if err != nil || d.Status != "ENABLED" || !hmac.Equal([]byte(d.SecretHash), []byte(Hash(secret))) {
-		return model.ManagedDevice{}, ErrAuth
-	}
-	p, err := s.Repo.GetProduct(ctx, d.TenantID, d.ProductID)
-	if err != nil && !errors.Is(err, model.ErrNotFound) {
-		return model.ManagedDevice{}, fmt.Errorf("%w: %v", ErrUnavailable, err)
-	}
-	if err != nil || !d.UsesPlatformCredentials(p) {
+	if p.Status != "ENABLED" || (d.Connector != "MQTT" && d.Connector != "HTTP") {
 		return model.ManagedDevice{}, ErrAuth
 	}
 	return d, nil
+}
+
+func (s *Service) authenticate(ctx context.Context, key, secret string) (model.ManagedDevice, model.Product, error) {
+	if key == "" || secret == "" {
+		return model.ManagedDevice{}, model.Product{}, ErrAuth
+	}
+	d, err := s.Repo.GetManagedDeviceByAccessKey(ctx, key)
+	if err != nil && !errors.Is(err, model.ErrNotFound) {
+		return model.ManagedDevice{}, model.Product{}, fmt.Errorf("%w: %v", ErrUnavailable, err)
+	}
+	if err != nil || d.Status != "ENABLED" || !hmac.Equal([]byte(d.SecretHash), []byte(Hash(secret))) {
+		return model.ManagedDevice{}, model.Product{}, ErrAuth
+	}
+	p, err := s.Repo.GetProduct(ctx, d.TenantID, d.ProductID)
+	if err != nil && !errors.Is(err, model.ErrNotFound) {
+		return model.ManagedDevice{}, model.Product{}, fmt.Errorf("%w: %v", ErrUnavailable, err)
+	}
+	if err != nil || !d.UsesPlatformCredentials(p) {
+		return model.ManagedDevice{}, model.Product{}, ErrAuth
+	}
+	return d, p, nil
 }
 func (s *Service) Allow(key string) bool { return s.AllowRate(key, 20) }
 
@@ -88,16 +104,13 @@ func StandardRaw(tenant, product, device, kind, transport string, payload []byte
 		return r, fmt.Errorf("%w: invalid identity or payload exceeds 64 KiB", model.ErrInvalidIngress)
 	}
 	r.Normalize(time.Now())
-	if _, err := (parser.StandardParser{}).Parse(r); err != nil {
+	std, err := (parser.StandardParser{}).Parse(r)
+	if err != nil {
 		return r, fmt.Errorf("%w: %v", model.ErrInvalidIngress, err)
 	}
-	var body struct {
-		ID        string `json:"id"`
-		Timestamp int64  `json:"timestamp"`
-	}
-	_ = json.Unmarshal(payload, &body)
-	r.Metadata = map[string]any{"clientMessageId": body.ID, "deviceTimestamp": body.Timestamp}
-	r.MessageID = "raw_std_" + Hash(tenant + "\x00" + product + "\x00" + device + "\x00" + kind + "\x00" + body.ID)[:32]
+	clientID, _ := std.Raw["id"].(string)
+	r.Metadata = map[string]any{"clientMessageId": clientID, "deviceTimestamp": std.Timestamp}
+	r.MessageID = "raw_std_" + Hash(tenant + "\x00" + product + "\x00" + device + "\x00" + kind + "\x00" + clientID)[:32]
 	return r, nil
 }
 func (s *Service) PrepareStandard(ctx context.Context, tenant, product, device, kind, transport string, payload []byte) (model.RawMessage, error) {

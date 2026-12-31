@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"iot-platform/internal/model"
+	"iot-platform/internal/ports"
 )
 
 // 协议包在独立 Worker 进程中运行，通过逐行 JSON 收发消息。
@@ -35,7 +36,8 @@ const (
 // ExternalParser 执行租户提供的已编译协议 Worker。Root 为平台数据目录，
 // 产物路径始终相对于该目录解析。
 type ExternalParser struct {
-	Root string
+	Archive ports.Archive
+	Root    string
 	// Local 强制在当前进程内执行（即便已安装 Executor），供 protocol-runner 自身使用。
 	Local bool
 }
@@ -85,6 +87,9 @@ func (p ExternalParser) ParseWithContext(parent context.Context, raw model.RawMe
 	if err != nil {
 		return nil, err
 	}
+	return normalizeDecoded(raw, output)
+}
+func normalizeDecoded(raw model.RawMessage, output []byte) (*model.StandardMessage, error) {
 	message, err := decodeExternalMessage(output)
 	if err != nil {
 		return nil, err
@@ -144,6 +149,11 @@ func (p ExternalParser) Invoke(parent context.Context, config map[string]any, re
 	if err != nil {
 		return nil, err
 	}
+	if _, statErr := os.Stat(path); os.IsNotExist(statErr) && p.Archive != nil {
+		if err := p.fetch(parent, path, artifact); err != nil {
+			return nil, err
+		}
+	}
 	if err := verifyExternalArtifact(path, artifact); err != nil {
 		return nil, err
 	}
@@ -156,6 +166,25 @@ func (p ExternalParser) Invoke(parent context.Context, config map[string]any, re
 		}
 		mode, _ := artifact["workerMode"].(string)
 		sha, _ := artifact["sha256"].(string)
+		if req, ok := request.(batchRequest); ok {
+			if batch, ok := remote.(interface {
+				InvokeBatch(context.Context, func() ([]byte, error), string, string, time.Duration, [][]byte) ([][]byte, error)
+			}); ok {
+				items := make([][]byte, len(req.Batch))
+				for i, b := range req.Batch {
+					items[i] = b
+				}
+				outputs, e := batch.InvokeBatch(parent, func() ([]byte, error) { return os.ReadFile(path) }, strings.ToLower(sha), mode, timeout, items)
+				if e != nil {
+					return nil, e
+				}
+				result := batchRequest{}
+				for _, o := range outputs {
+					result.Batch = append(result.Batch, o)
+				}
+				return json.Marshal(result)
+			}
+		}
 		return remote.Invoke(parent, func() ([]byte, error) { return os.ReadFile(path) }, strings.ToLower(sha), mode, timeout, input)
 	}
 	if artifact["workerMode"] == WorkerModeServe {
@@ -398,3 +427,91 @@ func (b *boundedBuffer) Write(p []byte) (int, error) {
 
 func (b *boundedBuffer) Bytes() []byte  { return b.buf.Bytes() }
 func (b *boundedBuffer) String() string { return b.buf.String() }
+
+func (p ExternalParser) fetch(ctx context.Context, path string, a map[string]any) error {
+	hash, _ := a["sha256"].(string)
+	if b, err := hex.DecodeString(hash); err != nil || len(b) != sha256.Size {
+		return errors.New("invalid protocol digest")
+	}
+	src, err := p.Archive.GetObject(ctx, "protocol", hash)
+	if err != nil {
+		return err
+	}
+	defer src.Close()
+	if err = os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		return err
+	}
+	f, err := os.CreateTemp(filepath.Dir(path), ".worker-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(f.Name())
+	n, err := io.Copy(f, io.LimitReader(src, maxExternalArtifact+1))
+	closeErr := f.Close()
+	if err != nil {
+		return err
+	}
+	if closeErr != nil {
+		return closeErr
+	}
+	if n > maxExternalArtifact {
+		return errors.New("worker too large")
+	}
+	if err = os.Chmod(f.Name(), 0700); err != nil {
+		return err
+	}
+	if err = verifyExternalArtifact(f.Name(), a); err != nil {
+		return err
+	}
+	return os.Rename(f.Name(), path)
+}
+
+type batchRequest struct {
+	Operation string            `json:"operation"`
+	Batch     []json.RawMessage `json:"batch"`
+}
+type BatchResult struct {
+	Message *model.StandardMessage
+	Err     error
+}
+
+func (r *Registry) ParseBatch(ctx context.Context, cfg map[string]any, raws []model.RawMessage) ([]BatchResult, error) {
+	var p ExternalParser
+	found := false
+	for _, v := range r.parsers {
+		if x, ok := v.(ExternalParser); ok {
+			p = x
+			found = true
+			break
+		}
+	}
+	if !found {
+		return nil, errors.New("external parser not registered")
+	}
+	req := batchRequest{Operation: "decodeBatch"}
+	for _, m := range raws {
+		b, e := json.Marshal(DecodeRequest(m))
+		if e != nil {
+			return nil, e
+		}
+		req.Batch = append(req.Batch, b)
+	}
+	data, err := p.Invoke(ctx, cfg, req)
+	if err != nil {
+		return nil, err
+	}
+	var reply batchRequest
+	if json.Unmarshal(data, &reply) != nil || len(reply.Batch) != len(raws) {
+		return nil, errors.New("batch output mismatch")
+	}
+	out := make([]BatchResult, len(raws))
+	for i, b := range reply.Batch {
+		m, e := normalizeDecoded(raws[i], b)
+		if m != nil {
+			m.Parser = p.Name()
+			m.ParserVersion = p.Version()
+		}
+		out[i] = BatchResult{m, e}
+	}
+	return out, nil
+}

@@ -79,6 +79,22 @@ func TestDescribeAndServeStream(t *testing.T) {
 	if len(lines) != 3 {
 		t.Fatalf("got %d lines: %s", len(lines), out.String())
 	}
+	var batch workerResponse
+	decode := strings.Split(in, "\n")[2]
+	batchInput := `{"operation":"decodeBatch","batch":[` + decode + `,{"operation":"encode"},` + decode + `]}`
+	var mixed bytes.Buffer
+	if err := serveStream(demoProto{}, strings.NewReader(batchInput+"\n"), &mixed); err != nil {
+		t.Fatal(err)
+	}
+	if json.Unmarshal(mixed.Bytes(), &batch) != nil || len(batch.Batch) != 3 {
+		t.Fatal(mixed.String())
+	}
+	for i, b := range batch.Batch {
+		var item workerResponse
+		if json.Unmarshal(b, &item) != nil || (item.Error != "") != (i == 1) || (item.StandardMessage != nil) != (i != 1) {
+			t.Fatalf("batch item %d: %s", i, b)
+		}
+	}
 	var ingressResp, skipResp, decodeResp workerResponse
 	if err := json.Unmarshal([]byte(lines[0]), &ingressResp); err != nil || ingressResp.Consumed != 4 || ingressResp.DeviceID != "dev-1" || ingressResp.Reply != "06" || ingressResp.Skip {
 		t.Fatalf("unexpected ingress response: %+v err=%v", ingressResp, err)

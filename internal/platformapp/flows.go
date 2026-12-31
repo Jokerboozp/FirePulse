@@ -1,0 +1,122 @@
+package platformapp
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"github.com/jackc/pgx/v5"
+	"iot-platform/internal/model"
+	"iot-platform/internal/ruleflow"
+	"time"
+)
+
+func (a *app) startFlows() {
+	if a.postgresRepo == nil {
+		return
+	}
+	if !a.plugins.Enabled("rule-flow") || !a.cfg.API() && !a.cfg.Process() {
+		if a.plane != nil {
+			a.runBg(func() { a.listenConfig(nil) })
+		}
+		return
+	}
+	s := &ruleflow.Service{MaxNodes: a.cfg.MaxNodes, MaxHops: a.cfg.MaxHops, Engine: a.engine, DB: a.postgresRepo.DB(), Command: a.flowCommand}
+	if a.plane != nil {
+		s.Cache = a.plane.cache
+		s.WriteTrace = a.plane.history.WriteTrace
+		s.ReadTraces = a.plane.history.Traces
+	}
+	a.every(500*time.Millisecond, func() {
+		if e := s.SyncShadows(a.ctx); e != nil {
+			a.log.Warn("sync spatial state", "error", e)
+		}
+	})
+	s.Send = func(ctx context.Context, c ruleflow.Config, f ruleflow.Frame) error {
+		if c.Mode != "MQTT" && c.Mode != "KAFKA" {
+			return a.api.SendFlowOutput(ctx, c, f)
+		}
+		b, e := json.Marshal(f.Message.Properties)
+		if e != nil {
+			return e
+		}
+		tenant := f.Message.TenantID
+		if c.Mode == "MQTT" && a.mqttClient != nil {
+			return a.mqttClient.Publish(ctx, "fp/northbound/"+tenant+"/"+c.URL, b, 1, false)
+		}
+		if c.Mode == "KAFKA" && a.plane != nil {
+			return a.plane.stream.Send(ctx, "fp.northbound."+tenant+"."+c.URL, model.DeviceKey(tenant, f.Message.DeviceID), b)
+		}
+		return errors.New("桥接服务未启用")
+	}
+	a.api.Flows = s
+	a.plugins.RegisterModule(s)
+	fatal(a.log, "load rule flows", s.Reload(a.ctx))
+	a.every(15*time.Second, func() {
+		if err := s.Reload(a.ctx); err != nil {
+			a.log.Warn("refresh flows", "error", err)
+		}
+	})
+	a.runBg(func() { a.listenConfig(s) })
+	a.engine.OnTelemetry = func(ctx context.Context, m model.StandardMessage) error {
+		return s.Dispatch(ctx, m, "trigger.telemetry", "", "", 0)
+	}
+	a.engine.OnState = func(ctx context.Context, v model.DeviceState) error {
+		return s.Dispatch(ctx, model.StandardMessage{TenantID: v.TenantID, ProductID: v.ProductID, DeviceID: v.DeviceID, MessageID: v.LastMessageID + "_" + v.BusinessStatus, Timestamp: v.LastSeenAt, Properties: map[string]any{"businessStatus": v.BusinessStatus, "connectionStatus": v.ConnectionStatus}}, "trigger.device_state", v.BusinessStatus, "", 0)
+	}
+	if !a.cfg.API() {
+		return
+	}
+	fatal(a.log, "subscribe flow jobs", a.bus.Subscribe(a.ctx, "fp.flow.jobs", "flow-jobs", s.Accept))
+	for _, topic := range []string{model.TopicAlarmRaised, model.TopicAlarmConfirmed, model.TopicAlarmVerified, model.TopicAlarmRecovered} {
+		fatal(a.log, "subscribe flow events", a.bus.Subscribe(a.ctx, topic, "flow-"+topic, func(ctx context.Context, b []byte) error {
+			var alarm model.Alarm
+			if err := json.Unmarshal(b, &alarm); err != nil {
+				return model.Permanent(err)
+			}
+			event := alarm.Status
+			if topic == model.TopicAlarmVerified {
+				event = "VERIFIED"
+			}
+			hops, _ := alarm.Details["flowHopCount"].(float64)
+			return s.Dispatch(ctx, model.StandardMessage{TenantID: alarm.TenantID, DeviceID: alarm.DeviceID, MessageID: alarm.ID + "_" + event, Timestamp: alarm.LastTriggeredAt, Properties: map[string]any{"alarmStatus": alarm.Status, "alarmType": alarm.AlarmType}}, "trigger.alarm_event", event, alarm.ID, int(hops))
+		}))
+	}
+}
+func (a *app) startFlowWorkers() {
+	s := a.api.Flows
+	if s == nil || !a.cfg.API() {
+		return
+	}
+	for range max(1, a.cfg.FlowWorkers) {
+		a.runBg(func() { s.Run(a.ctx) })
+	}
+	a.engine.RunSingleton(a.ctx, "flow-cron", time.Minute, s.Schedule)
+}
+func (a *app) listenConfig(s *ruleflow.Service) {
+	for a.ctx.Err() == nil {
+		conn, err := pgx.Connect(a.ctx, a.cfg.PostgresDSN)
+		if err == nil {
+			_, err = conn.Exec(a.ctx, "LISTEN fp_config")
+			for err == nil {
+				n, e := conn.WaitForNotification(a.ctx)
+				if e != nil {
+					break
+				}
+				a.engine.RulesChanged(n.Payload)
+				a.engine.ProtocolsChanged(n.Payload)
+				if s == nil {
+					continue
+				}
+				if e = s.Reload(a.ctx); e != nil {
+					a.log.Warn("reload flows", "error", e)
+				}
+			}
+			conn.Close(context.Background())
+		}
+		select {
+		case <-a.ctx.Done():
+			return
+		case <-time.After(3 * time.Second):
+		}
+	}
+}

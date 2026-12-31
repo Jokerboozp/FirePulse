@@ -122,6 +122,11 @@ func (e *Engine) publishStateChange(ctx context.Context, before, after model.Dev
 		return
 	}
 	_ = e.Repo.SaveDeviceStateEvent(ctx, after)
+	if e.OnState != nil {
+		if err := e.OnState(ctx, after); err != nil {
+			e.Log.Warn("state flow", "error", err)
+		}
+	}
 	if e.Realtime != nil {
 		payload := mustJSON(after)
 		pubCtx, cancel := context.WithTimeout(ctx, 2*time.Second)

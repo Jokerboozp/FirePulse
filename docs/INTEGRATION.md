@@ -6,15 +6,16 @@
 
 | 通道 | 接入方式 |
 |---|---|
-| HTTP | 标准协议使用 `POST /api/v1/device-ingest/standard/:tenantId/:productId/:deviceId/:kind`，其他协议使用 `POST /api/v1/device-ingest/:deviceId`，按设备连接配置鉴权。 |
-| MQTT | 使用 EMQX 或外部 Broker，按设备连接配置中的主题发布。 |
-| TCP / UDP | 协议包实现 `Ingress`，模板启用 `listener`，配置 `network`、`port` 和 `idleTimeoutSec`。平台按协议拆帧并识别设备。 |
+| HTTP | 单条标准协议使用 `POST /api/v1/device-ingest/standard/:tenantId/:productId/:deviceId/:kind`，批量上报（1~1000 条，支持 `Content-Encoding: gzip`）使用 `POST /api/v1/ingest/batch`（`X-Device-Key` / `X-Device-Secret` 鉴权），自定义协议使用 `POST /api/v1/device-ingest/:deviceId`。 |
+| MQTT | 使用 EMQX 或外部 Broker，按设备连接配置中的主题发布；分布式模式自动使用 `$share/firepulse/...` 共享订阅在多台 `ingestor` 间负载均衡，确认入 Kafka 后回发 `PUBACK`。 |
+| TCP / UDP | 协议包实现 `Ingress`，模板启用 `listener`，配置 `network`、`port` 和 `idleTimeoutSec`。平台按协议拆帧并识别设备，并发数由 `IOT_PROTOCOL_INGRESS_WORKERS` 控制；分布式模式通过 Redis 会话路由表与 `fp.cmd.downlink` 跨节点回发下行指令。 |
 
 接入批次详情 `GET /api/v1/onboarding/batches/:id` 支持 `page/pageSize` 和 `offset/limit`，每页默认及上限均为 30 条，页码按实际每页条数计算。停用模板会同步停用全部关联设备。单个和批量停用均要求具备全部设备范围，范围不足时在写入前返回 403。
 
 ## 原始报文与回放
 
-`RawMessage → 归档与索引 → PG Bus → 协议解析 → StandardMessage → 设备状态、规则与告警`
+- 单机模式：`RawMessage → 归档与索引（PostgreSQL）→ PG Bus → 协议解析 → StandardMessage → 设备状态、规则与告警`
+- 分布式模式：`RawMessage → Kafka (fp.raw.ingest) → processor 单跳合并（去重 → 批量解码 → 规则/Stage-1 流编排 → 3~5s 状态合并）→ ClickHouse 分片直写（原文表 + 遥测表 + 小时物化视图）`
 
 「模拟设备测试」可准备测试设备并发送正常、告警、恢复和事件报文。「原始报文」可核对原文和解析结果。解析失败时保留原文，不生成标准消息。详情、下载和回放均使用原始报文 ID（`rawMessageId`）。可回放的时间范围受[数据保留设置](OPERATIONS.md#数据保留)限制。
 

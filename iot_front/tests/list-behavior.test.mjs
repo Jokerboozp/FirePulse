@@ -24,7 +24,12 @@ const root = new URL('../src/views/', import.meta.url)
 // 页面状态恢复与未保存检查依赖地址栏和弹窗确认，由各自测试覆盖；列表行为测试中替换为无副作用实现。
 function pageContext(overrides) {
   return vm.createContext({
-    ref, reactive, computed, watch, toRef, nextTick,
+    ref,
+    reactive,
+    computed,
+    watch,
+    toRef,
+    nextTick,
     ...rulePresets,
     usePageState: () => ({ restored: false }),
     useUnsavedGuard: () => () => {},
@@ -33,6 +38,8 @@ function pageContext(overrides) {
     clientPagination,
     errorMessage,
     defineEmits: () => () => {},
+    defineAsyncComponent: fn => fn,
+    useSessionStore: () => ({ isAdmin: true, capabilities: { modules: [] } }),
     onMounted() {},
     onBeforeUnmount() {},
     setTimeout,

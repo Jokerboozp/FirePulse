@@ -26,6 +26,7 @@ import (
 	"iot-platform/internal/onboarding"
 	"iot-platform/internal/plugin"
 	"iot-platform/internal/ports"
+	"iot-platform/internal/ruleflow"
 	"iot-platform/internal/sites"
 	"iot-platform/internal/version"
 )
@@ -39,6 +40,7 @@ func init() {
 }
 
 type Server struct {
+	Flows     *ruleflow.Service
 	AIPlugins *aiadapter.ProviderRegistry
 	// ai 负责执行当前服务端请求触发的业务 AI 工作流。
 	ai         *aiworkflow.Service
@@ -272,5 +274,5 @@ func (s *Server) ready(w http.ResponseWriter, r *http.Request) {
 			s.metrics.Set(metrics.Series("readiness_ok", "dependency", res.name), ok)
 		}
 	}
-	write(w, status, map[string]any{"status": map[bool]string{false: "ok", true: "degraded"}[degraded], "checks": checks, "durationsMs": durations, "role": "combined", "instance": s.cfg.InstanceID})
+	write(w, status, map[string]any{"status": map[bool]string{false: "ok", true: "degraded"}[degraded], "checks": checks, "durationsMs": durations, "role": firstNonBlank(s.cfg.ProcessRole, "combined"), "instance": s.cfg.InstanceID})
 }

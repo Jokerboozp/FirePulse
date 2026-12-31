@@ -2,6 +2,7 @@
 FROM golang:1.26-alpine@sha256:8ac98ca534ac3f51e1f420a1dd2c15e74c75cfa0f23f3ad27eb5d7236c349a0c AS build
 WORKDIR /src
 COPY go.mod go.sum ./
+ARG GOPROXY
 RUN --mount=type=cache,target=/go/pkg/mod go mod download
 # Only the Go sources required to build the single iot-platform binary.
 COPY cmd ./cmd

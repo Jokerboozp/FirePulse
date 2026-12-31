@@ -12,7 +12,7 @@ import (
 	"time"
 )
 
-func startRunner(t *testing.T) *Client {
+func startRunner(t testing.TB) *Client {
 	t.Helper()
 	// Unix Socket 路径长度上限约为 100 字节。
 	dir, err := os.MkdirTemp("/tmp", "runner-")
@@ -65,6 +65,10 @@ func TestRunnerExecutesPrecompiledWorker(t *testing.T) {
 		t.Fatalf("unexpected worker output: %s", string(out))
 	}
 
+	batch, err := client.InvokeBatch(ctx, func() ([]byte, error) { return worker, nil }, sha, "serve", 5*time.Second, [][]byte{payload, []byte(`{"operation":"encode"}`), payload})
+	if err != nil || len(batch) != 3 || !strings.Contains(string(batch[0]), "smoke_ppm") || !strings.Contains(string(batch[1]), "error") || !strings.Contains(string(batch[2]), "smoke_ppm") {
+		t.Fatalf("batch isolation/order: %s %v", batch, err)
+	}
 	// 已缓存的哈希再次调用时不得重新上传，即便 worker 回调返回被截断字节也不影响执行。
 	if _, err = client.Invoke(ctx, func() ([]byte, error) { return worker[:10], nil }, sha, "", 5*time.Second, payload); err != nil {
 		t.Fatalf("cached worker must be reused without a new upload: %v", err)
@@ -112,4 +116,43 @@ func TestRunnerServeRemovesSocketOnShutdown(t *testing.T) {
 	if _, err := os.Stat(socket); !os.IsNotExist(err) {
 		t.Fatalf("runner socket was not removed on shutdown: %v", err)
 	}
+}
+
+func BenchmarkResidentDecode(b *testing.B) {
+	client := startRunner(b)
+	path := filepath.Join(b.TempDir(), "worker")
+	if out, err := exec.Command("go", "build", "-o", path, "../../examples/protocols/smoke-mqtt").CombinedOutput(); err != nil {
+		b.Fatalf("fixture: %s %v", out, err)
+	}
+	worker, err := os.ReadFile(path)
+	if err != nil {
+		b.Fatal(err)
+	}
+	digest := sha256.Sum256(worker)
+	sha := hex.EncodeToString(digest[:])
+	load := func() ([]byte, error) { return worker, nil }
+	ctx := context.Background()
+	inputs := make([][]byte, 256)
+	for i := range inputs {
+		inputs[i] = []byte(`{"operation":"decode","raw":{"deviceId":"d","payloadFormat":"json","payload":{"smoke_ppm":12}}}`)
+	}
+	if _, err = client.InvokeBatch(ctx, load, sha, "serve", 5*time.Second, inputs); err != nil {
+		b.Fatal(err)
+	}
+	b.Run("serial256", func(b *testing.B) {
+		for b.Loop() {
+			for _, item := range inputs {
+				if _, e := client.Invoke(ctx, load, sha, "serve", 5*time.Second, item); e != nil {
+					b.Fatal(e)
+				}
+			}
+		}
+	})
+	b.Run("batch256", func(b *testing.B) {
+		for b.Loop() {
+			if _, e := client.InvokeBatch(ctx, load, sha, "serve", 5*time.Second, inputs); e != nil {
+				b.Fatal(e)
+			}
+		}
+	})
 }

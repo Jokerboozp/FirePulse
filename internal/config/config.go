@@ -28,6 +28,7 @@ var (
 )
 
 type Config struct {
+	Plane
 	// InstanceID 标识当前进程，用于指标、租约和持久化路径。
 	InstanceID string
 	// InstanceIDExplicit 为 true 表示显式设置了 IOT_INSTANCE_ID；仅此时
@@ -136,7 +137,7 @@ func load() Config {
 		aiAPIKey = deepSeekAPIKey
 	}
 	instance, explicitInstance := instanceID()
-	return Config{
+	return Config{Plane: loadPlane(),
 		InstanceID:                  instance,
 		InstanceIDExplicit:          explicitInstance,
 		EnabledPlugins:              split(os.Getenv("IOT_ENABLED_PLUGINS")),
@@ -206,6 +207,9 @@ func load() Config {
 }
 
 func (c Config) Validate() error {
+	if err := c.Plane.validate(c.PostgresDSN); err != nil {
+		return err
+	}
 	for _, scene := range strings.Split(c.AIMultiAgentScenes, ",") {
 		switch strings.TrimSpace(scene) {
 		case "", "alarm-manual", "inspection", "ops-chat":

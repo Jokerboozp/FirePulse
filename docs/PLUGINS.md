@@ -15,6 +15,7 @@
 | 模块 ID | 菜单 ID | 关闭后的影响 |
 |---|---|---|
 | `core` | `dashboard`、`alarms`、`devices`、`products`、`protocols`、`rules`、`access` | 不可关闭 |
+| `rule-flow` | —（内嵌于 `rules` 页面切换） | 不挂载 `/api/v1/rule-flows*`，移除 `query_rule_flows` 和 `get_flow_execution_trace`，不启动流编排执行器与定时任务 |
 | `raw-ingest` | `raw`、`integration` | 不挂载 `/api/v1/raw-messages*`、`/api/v1/replays*` 和 `/api/v1/test-devices*` |
 | `sites` | `sites`、`floorplan` | 不挂载 `/api/v1/sites*`，移除 `query_site_topology` |
 | `cameras` | `cameras` | 停止 SIP 监听和离线扫描，不挂载 `/api/v1/cameras*` 和 `/api/v1/alarms/:id/cameras*` |

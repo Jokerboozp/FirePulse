@@ -19,6 +19,7 @@ const (
 	TopicAlarmReported   = "iot.alarm.reported" // 每条已受理的告警上报（包含重复触发的活动告警）。
 	TopicAlarmRaised     = "iot.alarm.raised"
 	TopicAlarmRecovered  = "iot.alarm.recovered"
+	TopicAlarmVerified   = "iot.alarm.verified"
 	TopicAlarmConfirmed  = "iot.alarm.confirmed"
 	TopicAlarmAIAnalysis = "iot.alarm.ai-analysis"
 	TopicUIAction        = "iot.ui-action"

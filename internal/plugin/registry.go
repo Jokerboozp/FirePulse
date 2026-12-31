@@ -360,6 +360,7 @@ func (m StaticModule) MenuIDs() []string { return m.Menus }
 func DefaultModules() []ModulePlugin {
 	return []ModulePlugin{
 		StaticModule{ModuleID: "core", ModuleName: "设备与告警核心", Menus: []string{"dashboard", "alarms", "devices", "products", "protocols", "rules", "access"}},
+		StaticModule{ModuleID: "rule-flow", ModuleName: "可视化流编排"},
 		StaticModule{ModuleID: "raw-ingest", ModuleName: "原始报文与模拟测试", Menus: []string{"raw", "integration"}},
 		StaticModule{ModuleID: "sites", ModuleName: "单位建筑与楼层点位", Menus: []string{"sites", "floorplan"}},
 		StaticModule{ModuleID: "cameras", ModuleName: "视频监控与国标接入", Menus: []string{"cameras"}},

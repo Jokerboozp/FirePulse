@@ -14,6 +14,7 @@ service ProtocolRunner {
 
   // Invoke 调用已缓存的协议包 Worker；若未命中缓存则返回 NOT_FOUND，由调用方先上传再重试。
   rpc Invoke(InvokeRequest) returns (InvokeResponse);
+  rpc InvokeBatch(InvokeBatchRequest) returns (InvokeBatchResponse);
 }
 
 message HealthRequest {}
@@ -39,4 +40,14 @@ message InvokeRequest {
 
 message InvokeResponse {
   bytes output = 1;
+}
+
+message InvokeBatchRequest {
+  string sha256 = 1;
+  string worker_mode = 2;
+  int64 timeout_ms = 3;
+  repeated bytes payload = 4;
+}
+message InvokeBatchResponse {
+  repeated bytes output = 1;
 }

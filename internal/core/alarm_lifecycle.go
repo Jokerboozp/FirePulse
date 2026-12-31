@@ -18,6 +18,13 @@ func (e *Engine) alarmLocation(ctx context.Context, tenant, deviceID, componentI
 }
 
 func (e *Engine) alarmDeviceName(ctx context.Context, tenantID, deviceID string) string {
+	if e.SubmitRaw != nil {
+		device, _, err := e.pipelineDevice(ctx, model.StandardMessage{TenantID: tenantID, DeviceID: deviceID})
+		if err != nil {
+			return ""
+		}
+		return strings.TrimSpace(device.Name)
+	}
 	device, err := e.Repo.GetManagedDevice(ctx, tenantID, deviceID)
 	if err != nil {
 		return ""
@@ -86,6 +93,9 @@ func (e *Engine) ApplyAlarmAction(ctx context.Context, tenant, alarmID, status, 
 		return a, err
 	}
 	if d != nil {
+		if e.OnTelemetry != nil {
+			e.publishEvent(ctx, model.TopicAlarmVerified, a.ID, a.MQTTTopic("verified"), mustJSON(a))
+		}
 		e.RecordAudit(ctx, model.AuditLog{TenantID: tenant, Actor: actor, Action: "alarm.verify", TargetType: "alarm", TargetID: alarmID, Details: map[string]any{"result": d.Result, "dispatchId": a.Disposition.DispatchID}, CreatedAt: now})
 		if status == "" {
 			return a, nil
