@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"iot-platform/internal/model"
 	"iot-platform/internal/ports"
 )
 
@@ -482,16 +483,11 @@ func duration(name string, fallback time.Duration) time.Duration {
 
 // ParseDailyHHMM 解析 24 小时制时间字符串 "HH:MM"（00:00..23:59）。
 func ParseDailyHHMM(raw string) (int, int, error) {
-	parts := strings.Split(strings.TrimSpace(raw), ":")
-	if len(parts) != 2 || len(parts[0]) != 2 || len(parts[1]) != 2 {
+	minutes, ok := model.ParseHHMM(raw)
+	if !ok {
 		return 0, 0, fmt.Errorf("invalid time %q", raw)
 	}
-	hour, err1 := strconv.Atoi(parts[0])
-	minute, err2 := strconv.Atoi(parts[1])
-	if err1 != nil || err2 != nil || hour < 0 || hour > 23 || minute < 0 || minute > 59 {
-		return 0, 0, fmt.Errorf("invalid time %q", raw)
-	}
-	return hour, minute, nil
+	return minutes / 60, minutes % 60, nil
 }
 
 // instanceID 返回 IOT_INSTANCE_ID 或清洗后的主机名。explicit 表示该值是否为显式配置；

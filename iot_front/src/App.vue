@@ -598,7 +598,7 @@ onBeforeUnmount(() => {
         <ul class="login-features">
           <li>
             <Network />
-            <div><strong>多协议接入</strong><span>类 JetLinks 预编译协议包 / MQTT / HTTP / TCP / UDP 设备统一登记</span></div>
+            <div><strong>多协议接入</strong><span>通过协议包接入 MQTT、HTTP、TCP 和 UDP 设备</span></div>
           </li>
           <li>
             <Bell />

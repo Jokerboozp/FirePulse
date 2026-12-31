@@ -23,14 +23,12 @@ const labelIndexes = computed(() => new Set([0, Math.floor((props.items.length -
           <stop offset="100%" stop-color="var(--primary)" stop-opacity=".01" />
         </linearGradient>
       </defs>
-      <!-- 趋势面积使用品牌深蓝渐变。 -->
       <g v-for="tick in chart.ticks" :key="tick.value">
         <line :x1="chart.left" x2="672" :y1="tick.y" :y2="tick.y" stroke="var(--chart-grid)" stroke-dasharray="3 5" />
         <text :x="chart.left - 14" :y="tick.y + 4" text-anchor="end">{{ tick.label }}</text>
       </g>
       <polygon :points="chart.area" fill="url(#dashboard-trend-fill)" />
       <polyline :points="chart.line" fill="none" stroke="var(--primary)" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" />
-      <!-- 趋势线使用品牌深蓝。 -->
       <g v-for="(point, index) in chart.points" :key="point.date">
         <line
           v-if="selected === point.date"
@@ -49,7 +47,6 @@ const labelIndexes = computed(() => new Set([0, Math.floor((props.items.length -
           stroke="var(--primary)"
           stroke-width="2"
         />
-        <!-- 趋势节点与主色一致。 -->
         <circle
           :cx="point.x"
           :cy="point.y"

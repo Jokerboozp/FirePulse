@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+default_profiles=(emqx video embedding reranker protocol-runner)
+
 # Treat configuration as data. Never source an environment file.
 deployment_secret() { od -An -N32 -tx1 /dev/urandom | tr -d ' \n'; }
 
@@ -87,9 +89,7 @@ array_contains() {
 
 resolve_deployment_profiles() {
   local env_raw item
-  local -a base_profiles=()
-  enabled_profiles=()
-  profiles=()
+  local -a base_profiles=() enabled_profiles=()
 
   case "$profile_mode" in
     minimal)
@@ -115,7 +115,6 @@ resolve_deployment_profiles() {
     fi
     if ! array_contains "$item" ${enabled_profiles[@]+"${enabled_profiles[@]}"}; then
       enabled_profiles+=("$item")
-      profiles+=(--profile "$item")
     fi
   done
 
@@ -132,12 +131,6 @@ print_deployment_profiles() {
 
 # Parse only options shared by the delivery scripts.
 deployment_options() {
-  if [ "${#default_profiles[@]}" -eq 0 ] 2>/dev/null; then
-    default_profiles=(emqx video embedding reranker protocol-runner)
-  fi
-  profiles=()
-  enabled_profiles=()
-  enabled_profiles_csv=""
   include_profiles=()
   exclude_profiles=()
   profile_mode=default

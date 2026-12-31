@@ -10,7 +10,6 @@ import RowActions from './layout/RowActions.vue'
 import StatusDot from './layout/StatusDot.vue'
 import { copyWithFeedback } from '../clipboard'
 
-// 开放接口密钥绑定平台用户：外部系统按该用户的功能和设备范围访问，能力项只能进一步收窄。
 const props = defineProps({ users: { type: Array, default: () => [] } })
 const keys = ref([]),
   capabilities = ref([]),
@@ -147,13 +146,9 @@ onMounted(load)
       <h3>对外开放接口</h3>
       <p>
         外部系统使用密钥调用 <code>{{ baseUrl }}</code
-        >，请求头携带
-        <code>Authorization: Bearer &lt;密钥&gt;</code
-        >。可查询与处置告警、上报设备消息（含告警）、查询设备数据、订阅消息主题，以及调用智能助手问答。
+        >，请求头携带 <code>Authorization: Bearer &lt;密钥&gt;</code>。可查询与处置告警、上报设备消息、查询设备数据和调用智能助手。
       </p>
-      <p>
-        每个密钥绑定一个平台用户，按该用户的功能权限和设备范围访问；能力项只能进一步收窄。建议为每个外部系统单独创建用户和密钥，并只在对方服务端保存密钥，不要放在浏览器页面中。
-      </p>
+      <p>密钥受绑定用户的功能权限和设备范围限制，能力项只能进一步收窄。建议每个外部系统使用独立用户和密钥，密钥仅保存在对方服务端。</p>
     </ui-card>
     <DataTableCard :title="`开放接口密钥 · ${keys.length} 个`">
       <ui-table v-loading="loading" :data="keys" empty-text="暂无密钥，点击新建密钥为外部系统授权">
@@ -162,12 +157,7 @@ onMounted(load)
           ><template #default="{ row }">{{ userName(row.username) }}</template></ui-table-column
         >
         <ui-table-column label="开放能力" min-width="220"
-          ><template #default="{ row }"
-            >{{ row.capabilities.map(capabilityName).join('、')
-            }}<small v-if="row.topics?.length" class="api-keys-topics"
-              >可订阅：{{ row.topics.map(topic => topic.name).join('、') }}</small
-            ></template
-          ></ui-table-column
+          ><template #default="{ row }">{{ row.capabilities.map(capabilityName).join('、') }}</template></ui-table-column
         >
         <ui-table-column label="有效期至" width="170"
           ><template #default="{ row }">{{ row.expiresAt ? formatTime(row.expiresAt) : '长期有效' }}</template></ui-table-column
@@ -216,9 +206,7 @@ onMounted(load)
         <ui-form-item label="有效期至"
           ><ui-date-time v-model="form.expiresAt" clearable disable-past placeholder="不填写则长期有效"
         /></ui-form-item>
-        <p class="api-keys-note">
-          查询与处置告警、查询设备数据、智能问答还需要绑定用户拥有对应功能权限；上报消息和告警只接受绑定用户可见且已启用的设备。订阅消息主题需在“消息主题”中为主题授权此密钥。
-        </p>
+        <p class="api-keys-note">查询、告警处置和智能问答需要绑定用户拥有对应权限。只能为该用户可见且已启用的设备上报消息和告警。</p>
       </ui-form>
       <template #footer>
         <ui-button :disabled="saving" @click="dialog = ''">取消</ui-button>
@@ -273,11 +261,6 @@ onMounted(load)
   display: flex;
   flex-wrap: wrap;
   gap: 8px 18px;
-}
-.api-keys-topics {
-  display: block;
-  color: var(--text-muted);
-  font-size: 12px;
 }
 .api-keys-note {
   margin: 0;

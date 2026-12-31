@@ -3,30 +3,33 @@ package parser
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 
 	"iot-platform/internal/model"
 )
 
-func TestJSONParser(t *testing.T) {
-	r := NewRegistry(JSONParser{})
-	m, err := r.Parse(model.RawMessage{MessageID: "raw_1", TenantID: "t", ProductID: "json_sensor", DeviceID: "d", Protocol: "json", PayloadFormat: "json", ReceivedAt: 1000, Payload: json.RawMessage(`{"properties":{"temperature":82.5,"smoke":true},"tags":{"buildingId":"A"}}`)})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if m.Properties["temperature"] != 82.5 || m.Tags["buildingId"] != "A" {
-		t.Fatalf("unexpected message: %#v", m)
-	}
-}
-
 func TestPlatformRegistryOnlyRegistersManagedParsers(t *testing.T) {
 	r := NewPlatformRegistry(t.TempDir())
+	standard := model.RawMessage{
+		MessageID: "raw_1", TenantID: "t", ProductID: "json_sensor", DeviceID: "d",
+		Protocol: StandardProtocolID, Headers: map[string]string{"messageKind": "property"},
+		Payload: json.RawMessage(`{"id":"1","timestamp":1000,"data":{"temperature":82.5,"smoke":true}}`),
+	}
+	m, err := r.Parse(standard)
+	if err != nil || m.Parser != StandardParserName || m.Properties["temperature"] != 82.5 || m.RawMessageID != standard.MessageID {
+		t.Fatalf("standard message = %#v, err = %v", m, err)
+	}
+	standard.Protocol, standard.PayloadFormat = "json", "json"
+	if _, err := r.Parse(standard); !errors.Is(err, ErrNoProtocolBinding) {
+		t.Fatalf("unbound JSON should not select a parser: %v", err)
+	}
 	raw := model.RawMessage{Protocol: "custom-hex", PayloadFormat: "hex", Payload: json.RawMessage(`"4040"`)}
 	if _, err := r.Parse(raw); err == nil {
 		t.Fatal("automatically selected a specialized parser")
 	}
-	for _, name := range []string{"modbus_tcp_parser_v2", "modbus_rtu_parser_v2", "modbus_coil_parser", "configurable_json_parser", "configurable_hex_parser", "protocol_read_response_v1", "javascript_sandbox_parser"} {
+	for _, name := range []string{"custom_json_parser", "modbus_tcp_parser_v2", "modbus_rtu_parser_v2", "modbus_coil_parser", "configurable_json_parser", "configurable_hex_parser", "protocol_read_response_v1", "javascript_sandbox_parser"} {
 		if ManagedParserType(name) {
 			t.Fatalf("legacy parser offered for new packages: %s", name)
 		}

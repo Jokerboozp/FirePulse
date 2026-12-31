@@ -1,43 +1,55 @@
 # 运维手册
 
-FirePulse 精简架构不依赖外部监控栈或独立备份微服务，日常运维围绕 `PostgreSQL`、`iot-platform` 单二进制与本地数据卷开展。
+安装、组件配置与停机命令见[部署指南](DEPLOYMENT.md)。
 
-## 1. 健康检查与状态排查
-- **存活检查**：`GET /health/live`（进程存活）
-- **就绪检查**：`GET /health/ready`（检查 PostgreSQL、可选 MQTT、Embedding 与协议运行器连通性，仅限内网或 API 端口访问）
-- **能力清单**：`GET /api/v1/capabilities`（核对当前 `IOT_ENABLED_PLUGINS` 实际启用的模块与 AI 插件）
-- **容器健康探针**：`platform-api` 使用 `/app/iot-platform healthcheck`，`protocol-runner` 使用 `/app/iot-platform runner-healthcheck`。
-- **启动与重启**：API 基于 GORM（`pgx/v5/stdlib` 连接池，支持 URL 与 `key=value` DSN）连接 PostgreSQL，首次连接遇到网络暂不可达或数据库仍在启动会等待重试，最长 30 秒。认证及迁移错误直接报告。Web 通过 Docker DNS 跟踪 API 容器地址，解析结果缓存 5 秒。启用 `protocol-runner` 时它复用 API 镜像，需先构建或导入该镜像。
+## 健康检查
 
-## 2. 数据备份与恢复
-在仓库根目录执行。先确认 Compose 项目、数据库和数据卷，暂停所有写入，保持 PostgreSQL 运行。默认使用 `compose.yaml` 和 `.env.online`。本地部署先设置 `export IOT_COMPOSE_FILE=compose.local.yaml`，脚本会使用 `.env.local`。其他环境显式设置 `IOT_COMPOSE_FILE` 和 `IOT_ENV_FILE`。自定义数据库名和用户需另行导出 `POSTGRES_DB` 和 `POSTGRES_USER`。
+| 入口 | 判断依据 |
+|---|---|
+| `GET /health/live` | 进程存活。`platform-api` 的容器探针 `/app/iot-platform healthcheck` 调用此接口。 |
+| `GET /health/ready` | 从 API 端口检查存储、事件总线、实时通道、文件归档和已配置的知识库。任一检查失败返回 503，可查看 `checks` 和 `durationsMs`。Web 反向代理不转发此接口。 |
+| `GET /api/v1/capabilities` | 登录后核对当前启用的模块和 AI 插件。 |
+
+使用 MQTT 时，实时通道检查会反映连接状态。知识库就绪检查确认数据库扩展和表结构，Embedding 服务需单独验证。协议运行器复用 API 镜像，由 `/app/iot-platform runner-healthcheck` 检查套接字。
+
+PostgreSQL 启动未完成或网络暂不可达时，API 首次连接最多重试 30 秒，认证和迁移错误直接报告。Web 通过 Docker DNS 跟踪 API 容器地址，解析结果缓存 5 秒。
+
+## 数据备份与恢复
+
+先核对 Compose 项目、数据库和数据卷，暂停写入，保持 PostgreSQL 运行。以下命令在仓库根目录执行，默认使用 `compose.yaml` 和 `.env.online`。
 
 ```bash
 bash scripts/pg-backup.sh ./backups/site.dump --with-files
 bash scripts/pg-restore.sh ./backups/site.dump --verify-only
 ```
 
-将数据库归档、同名 `.sha256` 和 `.files.tar` 一起保管，并单独安全保存原环境的加密密钥。文件来自 platform-api 容器的 `/app/data`，包含协议包、原始报文、知识库原件和附件。可用 `IOT_BACKUP_DATA_DIR` 指定宿主机源目录，输出必须放在源目录之外。省略 `--with-files` 只备份数据库。设置 `IOT_POSTGRES_DSN` 后使用宿主机 PostgreSQL 工具直连，此时备份文件卷须指定源目录。
+- **数据库备份**包含新上报的原始报文和归档索引。`--with-files` 另存 `platform-api` 的 `/app/data`，其中有协议包、知识库原件、附件和可能仍在使用的历史报文文件。
+- **本地源码运行**时先执行 `export IOT_COMPOSE_FILE=compose.local.yaml`。带文件备份还需执行 `export IOT_BACKUP_DATA_DIR=./data`，如已调整 `IOT_DATA_DIR`，改用宿主机实际数据目录。备份输出须放在源目录外。其他环境可通过 `IOT_COMPOSE_FILE` 和 `IOT_ENV_FILE` 选择配置，自定义库名和用户需导出 `POSTGRES_DB` 和 `POSTGRES_USER`。
+- **直连数据库**时，导出的 `IOT_POSTGRES_DSN` 优先于 Compose 和 `POSTGRES_DB`。脚本使用宿主机 PostgreSQL 工具，备份文件卷时须指定 `IOT_BACKUP_DATA_DIR`。
 
-仅从可信备份恢复。校验会核对摘要和归档可读性，缺少摘要的历史备份只能检查数据库归档可读性。先在隔离环境准备空库和所需扩展，核对目标连接，确保没有指向原库的直连配置，再执行恢复演练。
+将数据库归档、同名 `.sha256` 和 `.files.tar` 一起保管，原环境的加密密钥需单独安全保存。校验会核对摘要和归档可读性，缺少摘要的历史备份只能检查数据库归档可读性。
+
+仅从可信备份恢复。在隔离环境准备空库和所需扩展，确认未导出指向原库的直连配置，再执行恢复演练。
 
 ```bash
 POSTGRES_DB=restored bash scripts/pg-restore.sh ./backups/site.dump --files-to ./restored-data
 ```
 
-文件解包到新目录，数据库在单个事务中恢复，两者不共享事务。若数据库恢复失败，保留解包目录供检查。默认不清理已有对象，`--clean` 会先删除归档对应的对象。验收时将恢复目录挂载到隔离平台的 `/app/data`，确认运行用户有读写权限，核对协议包、原文、附件与数据库记录后再切换。不要清空原数据卷。
+脚本先解包到新目录，再在单个事务中恢复数据库。恢复失败时解包目录仍保留。默认不清理已有对象，`--clean` 会先删除归档对应的对象。验收时将恢复目录挂载到隔离平台的 `/app/data`，确认运行用户有读写权限，核对协议包、原文、附件与数据库记录后再切换。保留原数据卷。
 
-## 3. 常见故障排查
-- **协议包上传失败**：检查 `manifest.json` 架构与运行平台（`linux-amd64` / `linux-arm64`）是否一致、SHA256 是否匹配、内置样例是否通过。
-- **AI 告警归因或巡检无建议**：检查 `IOT_AI_API_KEY` / 模型管理配置是否有效，或 `IOT_ENABLED_PLUGINS` 是否禁用了 `ai-diagnosis` / `ai-inspection`。
-- **模型状态**：`/api/v1/ai/workflows` 的 `configured` 表示工作流引擎已装配。DeepSeek 缺少密钥时，工作流的 `healthy` 和能力清单的 `aiConfigured` 均为 `false`，聊天和新研判请求返回 503，知识库与确定性巡检仍可使用。保存密钥后通过模型管理的连接测试验证实际推理。
-- **录像留证**：ZLM 按北京时间保存 MP4。外置网关应保持相同时区，设置 `protocol.mp4_as_player=1` 和 `protocol.auto_close=0` 并接通无人观看回调。历史 MP4 按文件起录时间筛选，包含开始和结束时刻。国标设备的录像查询仍由设备响应。
-- **知识库检索无命中**：确认 `knowledge` 插件已启用，且外部 Embedding API 或 `--profile embedding` 容器健康。
-- **视频监控与国标接入异常**：确认已启用 `--profile video`（`zlmediakit`）且未禁用 `cameras` 插件；核对 `deploy/zlmediakit/config.ini` 与 `IOT_ZLM_SECRET` 一致，检查 `IOT_ZLM_RTC_HOST` / `IOT_ZLM_RTP_HOST` / `IOT_GB28181_SIP_HOST`、`IOT_CAMERA_ALLOWED_CIDRS` 白名单，以及宿主机 `5060`（SIP UDP/TCP）、`8000`（WebRTC）、`30000-30500`（国标 RTP）端口放行情况。
-- **国标画面停在首帧**。若 WebRTC 收包数持续增长但解码帧数不变，切换 WS-FLV 也未恢复，用 `ffprobe -show_packets` 在内网检查媒体网关输出的视频 PTS、DTS 是否递增。若时间戳始终为零，优先检查发送端的 PS 封装。用 FFmpeg 模拟国标 H.264 流时，使用 `-f vob` 输出 MPEG-2 PS，避免 `-f mpeg` 的 MPEG-1 PS 在解复用后丢失时间戳。
-- **升级注意事项**：禁止使用 `docker compose down -v`；修改 `.env` 中的 `POSTGRES_PASSWORD` 不会自动改已有数据卷内数据库密码。
+## 常见故障排查
 
-## 4. 规则、巡检与协议升级核对
+| 现象 | 优先检查 |
+|---|---|
+| 协议包上传失败 | `manifest.json` 中是否有运行平台对应的入口，二进制架构和 SHA-256 是否匹配，内置样例是否通过。 |
+| 研判或巡检没有 AI 建议 | 检查 `ai-diagnosis`、`ai-inspection` 和模型配置。`GET /api/v1/ai/workflows` 的 `configured` 仅表示引擎已装配。DeepSeek 缺少密钥时，`healthy` 和能力清单的 `aiConfigured` 为 `false`，聊天和新研判请求返回 503。设置 `IOT_AI_API_KEY` 或在「模型管理」保存密钥，再测试连接。 |
+| 知识库检索无命中 | 确认 `knowledge` 已启用、文档已索引且用户有权访问。向量检索还需核对 Embedding 服务。向量不可用时仍可使用 `pg_bigm` 关键词检索。 |
+| 国标设备无法注册或播放 | 核对 `cameras` 插件和[视频组件配置](DEPLOYMENT.md#在线部署)。平台与 ZLMediaKit 的 `IOT_ZLM_SECRET` 须一致。检查 SIP 主机、媒体地址、允许网段及端口 `5060`（SIP TCP/UDP）、`8000`（WebRTC）、`30000-30500`（国标 RTP）。 |
+| 录像留证不完整 | ZLMediaKit 按北京时间保存 MP4。外置网关应使用相同时区，设 `protocol.mp4_as_player=1` 和 `protocol.auto_close=0` 并接通无人观看回调。历史 MP4 按文件起录时间筛选，包含开始和结束时刻。国标设备的录像查询由设备响应。 |
+
+若国标画面停在首帧、WebRTC 收包数持续增长但解码帧数不变，切换 WS-FLV 也未恢复，用 `ffprobe -show_packets` 在内网检查网关输出的视频 PTS、DTS 是否递增。时间戳始终为零时优先检查发送端的 PS 封装。用 FFmpeg 模拟国标 H.264 流时，可用 `-f vob` 输出 MPEG-2 PS，避免 `-f mpeg` 的 MPEG-1 PS 在解复用后丢失时间戳。
+
+## 规则、巡检与协议升级核对
 
 - 规则试算需要规则菜单、设备菜单和试算权限，沿用规则菜单的全部设备范围要求。仅对指定设备最近 50 条标准消息逐条匹配，不模拟持续时间、冷却或联动，不写入告警。
 - 巡检摘要匹配启用的通知策略第一级，可选择“智能巡检摘要”（`INSPECTION_SUMMARY`）。按产品和等级过滤，至少有一项严重或高危才发送。SMTP 按收件人统计，群机器人按渠道统计，不附设备明细。
@@ -50,8 +62,18 @@ LEFT JOIN protocol_release r USING (tenant_id, protocol_id, version)
 WHERE r.parser_type IS NULL OR r.parser_type NOT IN ('go_protocol_parser', 'iot_standard_parser');
 ```
 
-## 5. 内嵌 AI 工作流与数据保留
+## 多智能体协作
 
-- 平台直接内嵌运行 Eino ADK，模型和工作流接口的 `mode` 统一为 `eino`；DeepSeek 和 OpenAI 兼容模型均在「模型管理」中配置，浏览器 MCP 地址为 `/mcp`。
-- 多智能体协作通过环境变量 `IOT_AI_MULTI_AGENT_SCENES` 按场景开启（可选 `alarm-manual,inspection,ops-chat`，默认留空即单智能体 ADK）。清空或移除对应场景并重启后，新任务立即回退单智能体 ADK，不影响表结构与知识索引。
-- 原始报文与审计日志由内置清理任务定期回收，保留周期默认且上限为 `7` 天。
+平台在 Go 进程内运行 Eino ADK。环境变量 `IOT_AI_MULTI_AGENT_SCENES` 默认为空，使用单智能体。可按需填写下列场景，多个值用逗号分隔。移除场景并重启 API 后，新任务恢复单智能体，无须更改表结构或重建知识索引。
+
+| 场景 | 生效条件与分工 |
+|---|---|
+| `alarm-manual` | 手动研判同时有设备信号和关联证据时，两位专家分别分析设备与关联信息。自动研判仍走单智能体。 |
+| `inspection` | 巡检快照中有多台需关注设备和多类问题时，分别分析共同故障与独立劣化。 |
+| `ops-chat` | 运维助手可将本轮已授权的只读查询结果交给历史或趋势专家复核。一次性运维报告不委派。 |
+
+告警和巡检在证据或预算不足时跳过并行分析。专家意见需经校验，由主智能体汇总。可在运行记录中核对阶段和用量。放开协作前，建议用相同模型、已核实案例和当时可见的证据对比首因命中、真实火警低判、耗时和 Token 用量，不将事后核实结论作为输入。
+
+## 数据保留
+
+内置清理任务默认按北京时间每天 03:30 执行。原始报文（`IOT_RETENTION_RAW_DAYS`）与审计日志（`IOT_RETENTION_AUDIT_DAYS`）默认和最大保留期均为 7 天。缩短原始报文保留期时，同步检查去重预留期 `IOT_RETENTION_RESERVATION_DAYS`，其值须在 1 天至原始报文保留天数之间。

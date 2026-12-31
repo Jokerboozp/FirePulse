@@ -18,32 +18,24 @@ import (
 // quietHoursEnd 判断 now 是否落在 model.ReportZone 时区的 [start, end]（"HH:MM"）免打扰区间内
 // （支持跨午夜区间）；若在区间内，则返回免打扰结束后的首个时刻，以便非 CRITICAL 通知顺延发送而非丢弃。
 func quietHoursEnd(now time.Time, start, end string) (time.Time, bool) {
-	if strings.TrimSpace(start) == "" || strings.TrimSpace(end) == "" {
-		return time.Time{}, false
-	}
-	s, ok1 := parseHHMM(start)
-	e, ok2 := parseHHMM(end)
+	s, ok1 := model.ParseHHMM(start)
+	e, ok2 := model.ParseHHMM(end)
 	if !ok1 || !ok2 {
 		return time.Time{}, false
 	}
 	local := now.In(model.ReportZone)
 	cur := local.Hour()*60 + local.Minute()
-	var endTime time.Time
+	day := local.Day()
 	if s <= e {
 		if cur < s || cur > e {
 			return time.Time{}, false
 		}
-		endTime = time.Date(local.Year(), local.Month(), local.Day(), e/60, e%60, 0, 0, model.ReportZone).Add(time.Minute)
-	} else {
-		if cur < s && cur > e {
-			return time.Time{}, false
-		}
-		day := local.Day()
-		if cur >= s {
-			day++
-		}
-		endTime = time.Date(local.Year(), local.Month(), day, e/60, e%60, 0, 0, model.ReportZone).Add(time.Minute)
+	} else if cur >= s {
+		day++
+	} else if cur > e {
+		return time.Time{}, false
 	}
+	endTime := time.Date(local.Year(), local.Month(), day, e/60, e%60, 0, 0, model.ReportZone).Add(time.Minute)
 	if !endTime.After(local) {
 		endTime = local.Add(time.Minute)
 	}

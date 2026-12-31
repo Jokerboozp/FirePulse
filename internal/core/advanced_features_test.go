@@ -71,9 +71,7 @@ func (p *replaySaveProbe) SaveReplay(context.Context, model.ReplayRequest) error
 
 func TestRuleDraftValidatesThingModelAndConflicts(t *testing.T) {
 	ctx := context.Background()
-	repo := memory.NewRepository()
-	archive, _ := local.NewArchive(t.TempDir())
-	engine := New(repo, archive, local.NewBus(), local.NewRealtime(), parser.NewRegistry(parser.JSONParser{}), slog.New(slog.NewTextHandler(io.Discard, nil)))
+	engine, repo := newTestEngine(t)
 	product := model.Product{ID: "p1", TenantID: "t1", Metadata: map[string]any{"properties": []any{map[string]any{"id": "temperature"}}}}
 	if err := repo.SaveProduct(ctx, product); err != nil {
 		t.Fatal(err)
@@ -263,15 +261,12 @@ func TestSpreadsheetKnowledgeExtractionResolvesSharedStringRows(t *testing.T) {
 
 func TestReplayDiff(t *testing.T) {
 	ctx := context.Background()
-	repo := memory.NewRepository()
-	archive, _ := local.NewArchive(t.TempDir())
-	bus := local.NewBus()
-	engine := New(repo, archive, bus, local.NewRealtime(), parser.NewRegistry(parser.JSONParser{}), slog.New(slog.NewTextHandler(io.Discard, nil)))
+	engine, repo := newTestEngine(t)
 	if err := engine.Start(ctx); err != nil {
 		t.Fatal(err)
 	}
 	now := time.Now().UnixMilli()
-	raw := model.RawMessage{MessageID: "replay-1", TenantID: "t1", ProductID: "p1", DeviceID: "d1", Protocol: "json", PayloadFormat: "json", ReceivedAt: now, Payload: json.RawMessage(`{"properties":{"temperature":42}}`)}
+	raw := standardTestReport("replay-1", "t1", "p1", "d1", "property", now, `{"temperature":42}`)
 	if _, _, err := engine.IngestRaw(ctx, raw); err != nil {
 		t.Fatal(err)
 	}
@@ -424,9 +419,7 @@ func TestReplaySelectedProtocolVersion(t *testing.T) {
 // 规则字段（含恢复条件）均按产品物模型校验；tags 不属于物模型字段。
 func TestRuleDraftFieldsComeFromThingModel(t *testing.T) {
 	ctx := context.Background()
-	repo := memory.NewRepository()
-	archive, _ := local.NewArchive(t.TempDir())
-	engine := New(repo, archive, local.NewBus(), local.NewRealtime(), parser.NewRegistry(parser.JSONParser{}), slog.New(slog.NewTextHandler(io.Discard, nil)))
+	engine, repo := newTestEngine(t)
 	if err := repo.SaveProduct(ctx, model.Product{ID: "p1", TenantID: "t1", ThingModel: &model.ThingModel{
 		Properties: []model.ThingField{{Identifier: "temperature", DataType: "number", Unit: "℃"}},
 		Events:     []model.ThingOperation{{Identifier: "fault", Fields: []model.ThingField{{Identifier: "faultCode", DataType: "string"}}}},
@@ -452,7 +445,7 @@ func TestRuleDraftFieldsComeFromThingModel(t *testing.T) {
 func TestReplaysAreBoundedAndCancellable(t *testing.T) {
 	ctx := context.Background()
 	repo := memory.NewRepository()
-	e := New(repo, nil, local.NewBus(), local.NewRealtime(), parser.NewRegistry(parser.JSONParser{}), slog.New(slog.NewTextHandler(io.Discard, nil)))
+	e := New(repo, nil, local.NewBus(), local.NewRealtime(), parser.NewRegistry(parser.StandardParser{}), slog.New(slog.NewTextHandler(io.Discard, nil)))
 	for i := range 5 {
 		if _, err := repo.SaveRawIndex(ctx, model.RawArchiveIndex{MessageID: fmt.Sprintf("replay-%d", i), TenantID: "t1", ProductID: "p", DeviceID: "d", Protocol: "json", PayloadFormat: "json", ObjectKey: "missing", ReceivedAt: int64(1000 + i), ArchivedAt: int64(1000 + i)}); err != nil {
 			t.Fatal(err)
@@ -534,7 +527,7 @@ func TestReplayMultiReplicaCancelQuotaAndStaleRecovery(t *testing.T) {
 	}
 	clock := &syncTestClock{now: time.Unix(1_700_000_000, 0)}
 	newReplica := func() *Engine {
-		e := New(repo, archive, local.NewBus(), local.NewRealtime(), parser.NewRegistry(parser.JSONParser{}), slog.New(slog.NewTextHandler(io.Discard, nil)))
+		e := New(repo, archive, local.NewBus(), local.NewRealtime(), parser.NewRegistry(parser.StandardParser{}), slog.New(slog.NewTextHandler(io.Discard, nil)))
 		e.Clock = clock
 		return e
 	}
@@ -544,16 +537,7 @@ func TestReplayMultiReplicaCancelQuotaAndStaleRecovery(t *testing.T) {
 	// 为 t1 及其他租户预置归档原始报文，使回放任务保持活跃足够长的时间以便观测。
 	for _, tenant := range []string{"t1", "t2", "t3", "t4", "t5"} {
 		for i := range 20 {
-			raw := model.RawMessage{
-				MessageID:     fmt.Sprintf("%s-raw-%d", tenant, i),
-				TenantID:      tenant,
-				ProductID:     "p1",
-				DeviceID:      "d1",
-				Protocol:      "json",
-				PayloadFormat: "json",
-				ReceivedAt:    int64(1000 + i),
-				Payload:       json.RawMessage(`{"properties":{"temperature":42}}`),
-			}
+			raw := standardTestReport(fmt.Sprintf("%s-raw-%d", tenant, i), tenant, "p1", "d1", "property", int64(1000+i), `{"temperature":42}`)
 			idx, putErr := archive.PutRaw(ctx, raw)
 			if putErr != nil {
 				t.Fatal(putErr)
@@ -696,10 +680,6 @@ func (p cancelOnParseParser) Parse(model.RawMessage) (*model.StandardMessage, er
 	p.cancel()
 	return nil, context.Canceled
 }
-func (p cancelOnParseParser) ParseVersionWithConfigContext(ctx context.Context, _ string, _ map[string]any, _ model.RawMessage) (*model.StandardMessage, error) {
-	p.cancel()
-	return nil, ctx.Err()
-}
 
 func TestReplayNilLoggerCancelAndUnpublishedPackageFallback(t *testing.T) {
 	ctx := context.Background()
@@ -710,7 +690,7 @@ func TestReplayNilLoggerCancelAndUnpublishedPackageFallback(t *testing.T) {
 	}
 
 	// #121：runReplay 读取归档失败且 Log 为 nil 时不得 panic。
-	eNilLog := New(repo, archive, local.NewBus(), local.NewRealtime(), parser.NewRegistry(parser.JSONParser{}), nil)
+	eNilLog := New(repo, archive, local.NewBus(), local.NewRealtime(), parser.NewRegistry(parser.StandardParser{}), nil)
 	if _, err := repo.SaveRawIndex(ctx, model.RawArchiveIndex{
 		MessageID: "missing-blob", TenantID: "t-nil", ProductID: "p1", DeviceID: "d1",
 		ReceivedAt: 1000, ObjectBucket: "raw", ObjectKey: "does-not-exist",
@@ -762,11 +742,8 @@ func TestReplayNilLoggerCancelAndUnpublishedPackageFallback(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	draftRaw := model.RawMessage{
-		MessageID: "raw-draft", TenantID: "t-pkg", ProductID: "p-draft", DeviceID: "d1",
-		Protocol: "json", PayloadFormat: "json", ReceivedAt: 3000, Payload: json.RawMessage(`{"properties":{"temperature":25}}`),
-	}
-	ePkg := New(repo, archive, local.NewBus(), local.NewRealtime(), parser.NewRegistry(parser.JSONParser{}, failingLongUTF8Parser{msg: "unpublished package must not run"}), nil)
+	draftRaw := standardTestReport("raw-draft", "t-pkg", "p-draft", "d1", "property", 3000, `{"temperature":25}`)
+	ePkg := New(repo, archive, local.NewBus(), local.NewRealtime(), parser.NewRegistry(parser.StandardParser{}, failingLongUTF8Parser{msg: "unpublished package must not run"}), nil)
 	parsed, err := ePkg.parseReplay(ctx, draftRaw, "")
 	if err != nil || parsed.Properties["temperature"] != float64(25) {
 		t.Fatalf("unpublished package should be skipped in favor of default parser: parsed=%+v err=%v", parsed, err)

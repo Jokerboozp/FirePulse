@@ -28,7 +28,6 @@ import (
 	"iot-platform/internal/adapters/memory"
 	"iot-platform/internal/auth"
 	"iot-platform/internal/model"
-	"iot-platform/internal/parser"
 	"iot-platform/internal/plugin"
 	"iot-platform/internal/ports"
 )
@@ -40,7 +39,7 @@ func newBusinessEngine(t *testing.T, answer func(ports.AIWorkflowRequest) (strin
 	if err != nil {
 		t.Fatal(err)
 	}
-	e := wrap(core.New(repo, archive, local.NewBus(), local.NewRealtime(), parser.NewRegistry(parser.JSONParser{}), slog.New(slog.NewTextHandler(io.Discard, nil))))
+	e := wrap(core.New(repo, archive, local.NewBus(), local.NewRealtime(), nil, slog.New(slog.NewTextHandler(io.Discard, nil))))
 	workflows := &localWorkflows{Answer: answer}
 	e.AIWorkflows, e.MCPTokens = workflows, localAITokens()
 	e.KB = knowledge.NewLocal()
@@ -442,7 +441,7 @@ func newAlarmKnowledgeEngine(t *testing.T) (*testEngine, *memory.Repository, *lo
 		t.Fatal(err)
 	}
 	realtime := local.NewRealtime()
-	e := wrap(core.New(repo, archive, local.NewBus(), realtime, parser.NewRegistry(parser.JSONParser{}), slog.New(slog.NewTextHandler(io.Discard, nil))))
+	e := wrap(core.New(repo, archive, local.NewBus(), realtime, nil, slog.New(slog.NewTextHandler(io.Discard, nil))))
 	ai := &localWorkflows{Answer: func(ports.AIWorkflowRequest) (string, error) { return analysisAnswer, nil }}
 	e.AIWorkflows, e.MCPTokens = ai, localAITokens()
 	kb := knowledge.NewLocal()

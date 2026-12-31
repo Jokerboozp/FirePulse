@@ -33,10 +33,10 @@ func (e *Engine) ValidateRuleDraftWithExisting(ctx context.Context, rule model.A
 		return nil, nil, fmt.Errorf("rule schema: cooldownSeconds must be between 0 and 604800")
 	}
 	if strings.TrimSpace(rule.ActiveStart) != "" || strings.TrimSpace(rule.ActiveEnd) != "" {
-		if _, ok := parseHHMM(rule.ActiveStart); !ok {
+		if _, ok := model.ParseHHMM(rule.ActiveStart); !ok {
 			return nil, nil, fmt.Errorf("rule schema: activeStart must be HH:MM")
 		}
-		if _, ok := parseHHMM(rule.ActiveEnd); !ok {
+		if _, ok := model.ParseHHMM(rule.ActiveEnd); !ok {
 			return nil, nil, fmt.Errorf("rule schema: activeEnd must be HH:MM")
 		}
 	}

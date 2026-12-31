@@ -299,23 +299,29 @@ func TestBuildAlarmContextSharesAlarmWindowScans(t *testing.T) {
 	_ = repo.SaveManagedDevice(ctx, model.ManagedDevice{ID: "w1", TenantID: "t1", ProductID: "prod-water", Name: "1号水压", Status: "ENABLED", AccessKey: "ak-w1"})
 	_ = repo.SaveManagedDevice(ctx, model.ManagedDevice{ID: "w2", TenantID: "t1", ProductID: "prod-water", Name: "2号水压", Status: "ENABLED", AccessKey: "ak-w2"})
 	loc := &model.AlarmLocation{UnitID: "u1", BuildingID: "b1", FloorID: "f1", FloorName: "1F"}
-	_, _, _ = repo.UpsertAlarm(ctx, model.Alarm{ID: "a-peer", TenantID: "t1", DeviceID: "w2", AlarmType: "WATER_PRESSURE_LOW", AlarmLevel: "HIGH", Status: "ACTIVE", LastTriggeredAt: now - 60_000, Location: loc})
 	alarm := model.Alarm{ID: "a-cur", TenantID: "t1", DeviceID: "w1", AlarmType: "WATER_PRESSURE_LOW", AlarmLevel: "HIGH", Status: "ACTIVE", LastTriggeredAt: now, Location: loc}
 	_, _, _ = repo.UpsertAlarm(ctx, alarm)
+	peer := alarm
+	peer.ID, peer.DeviceID, peer.LastTriggeredAt = "a-peer", "w2", now-60_000
+	_, _, _ = repo.UpsertAlarm(ctx, peer)
+	peer.ID, peer.RuleID, peer.LastTriggeredAt = "a-older", "older-water", now-30*60_000
+	_, _, _ = repo.UpsertAlarm(ctx, peer)
 
 	ac := e.Service.buildAlarmContext(ctx, alarm)
-	// 未共享 tenant2h 扫描时，water_system_correlation 与 spatial_storm_correlation 会分别调用 EachAlarm；
-	// 共享后总计 4 次：1 次 device90d + 2 次 verifiedRootCauseMemory（同设备与同类型）+ 1 次共享 tenant2h。
+	// 设备历史扫描一次，核实案例扫描两次，水系统和空间关联共享一次扫描。
 	if got := counter.eachAlarmCalls.Load(); got != 4 {
 		t.Fatalf("expected 4 EachAlarm calls with shared tenant2h scan, got %d", got)
 	}
 	blocks, _ := ac.blocks["domainEvidence"].([]plugin.EvidenceBlock)
-	seenKeys := map[string]bool{}
+	peerCounts := map[string]int{}
 	for _, b := range blocks {
-		seenKeys[b.Key] = true
+		data, _ := b.Data.(map[string]any)
+		if n, ok := data["sameBuildingPeers"].(int); ok {
+			peerCounts[b.Key] = n
+		}
 	}
-	if !seenKeys["waterSystemCorrelation"] || !seenKeys["spatialStormCorrelation"] {
-		t.Fatalf("expected both water and spatial evidence blocks, got %+v", seenKeys)
+	if peerCounts["waterSystemCorrelation"] != 2 || peerCounts["spatialStormCorrelation"] != 1 {
+		t.Fatalf("expected 2 water alarms in 2h and 1 spatial alarm in 10m, got %v", peerCounts)
 	}
 }
 

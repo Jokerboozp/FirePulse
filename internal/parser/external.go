@@ -20,9 +20,7 @@ import (
 	"iot-platform/internal/model"
 )
 
-// GoProtocolParserName 是已编译 Go 协议包的运行态适配器名称。
-// 协议包是以行分隔 JSON 契约（见 docs/INTEGRATION.md）运行的可执行文件；
-// 刻意在独立进程中执行，防止解析器破坏 API 进程或永久阻塞解析 goroutine。
+// 协议包在独立 Worker 进程中运行，通过逐行 JSON 收发消息。
 const GoProtocolParserName = "go_protocol_parser"
 
 const GoProtocolParserVersion = "1.0.0"
@@ -64,11 +62,6 @@ func currentExecutor() Executor {
 	executor.RLock()
 	defer executor.RUnlock()
 	return executor.current
-}
-
-// HasRemoteExecutor 返回协议执行是否已路由至进程外 protocol-runner。
-func HasRemoteExecutor() bool {
-	return currentExecutor() != nil
 }
 
 func (ExternalParser) Name() string    { return GoProtocolParserName }

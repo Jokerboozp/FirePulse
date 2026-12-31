@@ -4,22 +4,10 @@ import (
 	"errors"
 	"regexp"
 	"slices"
-	"strconv"
 	"strings"
-)
 
-func parseHHMM(v string) (int, bool) {
-	v = strings.TrimSpace(v)
-	if len(v) != 5 || v[2] != ':' {
-		return 0, false
-	}
-	h, err1 := strconv.Atoi(v[:2])
-	m, err2 := strconv.Atoi(v[3:])
-	if err1 != nil || err2 != nil || h < 0 || h > 23 || m < 0 || m > 59 {
-		return 0, false
-	}
-	return h*60 + m, true
-}
+	"iot-platform/internal/model"
+)
 
 var (
 	idPattern     = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,64}$`)
@@ -57,10 +45,10 @@ func ValidatePolicy(p Policy, channels map[string]Channel) error {
 		return errors.New("筛选条件过多")
 	}
 	if strings.TrimSpace(p.QuietStart) != "" || strings.TrimSpace(p.QuietEnd) != "" {
-		if _, ok := parseHHMM(p.QuietStart); !ok {
+		if _, ok := model.ParseHHMM(p.QuietStart); !ok {
 			return errors.New("免打扰开始时间格式须为 HH:MM")
 		}
-		if _, ok := parseHHMM(p.QuietEnd); !ok {
+		if _, ok := model.ParseHHMM(p.QuietEnd); !ok {
 			return errors.New("免打扰结束时间格式须为 HH:MM")
 		}
 	}

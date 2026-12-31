@@ -1158,13 +1158,11 @@ func TestRepositoryDeviceReadsFollowDeviceScope(t *testing.T) {
 		"ListDeviceAccessProfiles":      "租户接入配置：平台接入点菜单仅全量范围可见",
 		"GetReplay":                     "受限范围用户直接返回不存在",
 		"ListReplays":                   "受限范围用户禁止访问且直接返回空列表",
-		"GetVideoCameraMapping":         "摄像头菜单仅全量范围可见；直播入口另按关联设备校验",
-		"ListVideoCameraMappingsPage":   "摄像头菜单仅全量范围可见",
 		"HealthInspectionPage":          "智能巡检菜单仅全量范围可见",
 		"LatestHealthInspectionSummary": "智能巡检菜单仅全量范围可见",
 		"ListCredentialRevocations":     "单设备：调用前已用受范围约束的 GetManagedDevice 校验",
 		"ListDeviceCommands":            "单设备：调用前已用受范围约束的 GetManagedDevice 校验",
-		"ListDeviceMessages":            "单设备：调用前已校验；消息主题快照按主题绑定用户的范围查询",
+		"ListDeviceMessages":            "单设备查询前已校验设备范围",
 		"ListDeviceStateEvents":         "单设备：调用前已用受范围约束的 GetManagedDevice 校验",
 		"ListOfflineDue":                "后台离线判定",
 		"ListPendingRawIndexes":         "后台原始报文补处理",
@@ -1172,7 +1170,6 @@ func TestRepositoryDeviceReadsFollowDeviceScope(t *testing.T) {
 		"ReserveRawMessage":             "后台接收链路",
 		"UpsertAlarm":                   "后台告警写入",
 		"LoadAccessState":               "租户权限配置，接口另有用户与权限菜单校验",
-		"LoadMessageTopicConfig":        "消息主题服务按主题绑定用户的范围过滤",
 		"LoadSiteState":                 "单位建筑接口逐个点位按设备范围过滤",
 	}
 	// 范围包装器位于 internal/devicescope，收集其声明的所有方法。
@@ -1210,6 +1207,10 @@ func TestRepositoryDeviceReadsFollowDeviceScope(t *testing.T) {
 		case reviewed[method.Name] != "" && (!carries || wrapped[method.Name]):
 			t.Errorf("%s no longer needs a reviewed exception", method.Name)
 		}
+		delete(reviewed, method.Name)
+	}
+	if len(reviewed) != 0 {
+		t.Errorf("reviewed exceptions for removed repository methods: %v", reviewed)
 	}
 }
 

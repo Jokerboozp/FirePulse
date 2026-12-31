@@ -61,8 +61,7 @@ func ValidateDeviceTiming(interval, tolerance int64) error {
 	return nil
 }
 
-// ProtocolPackage 是声明式协议包发布记录。ParserType 指向 Go 进程内已注册的解析器（standard_json_parser 或
-// go_protocol_parser）。go_protocol_parser 在 Config 中保存经校验和验证的预编译 Worker 产物，并通过外部 JSON-lines 契约调用。
+// ProtocolPackage 记录内置标准协议或预编译 Go 协议包的版本与运行配置。
 type ProtocolPackage struct {
 	ID            string         `json:"id"`
 	TenantID      string         `json:"tenantId"`

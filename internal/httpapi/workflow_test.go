@@ -43,7 +43,7 @@ func TestHTTPWorkflow(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	engine := core.New(devicescope.Wrap(repo), archive, local.NewBus(), local.NewRealtime(), parser.NewRegistry(parser.StandardParser{}, parser.JSONParser{}), slog.New(slog.NewTextHandler(io.Discard, nil)))
+	engine := core.New(devicescope.Wrap(repo), archive, local.NewBus(), local.NewRealtime(), parser.NewRegistry(parser.StandardParser{}), slog.New(slog.NewTextHandler(io.Discard, nil)))
 	installEndpointWorkflows(engine)
 	engine.KB = knowledge.NewLocal()
 	engine.Metrics = metrics.New()
@@ -167,7 +167,10 @@ func TestHTTPWorkflow(t *testing.T) {
 	ruleInput["enabled"] = false
 	requestJSON(t, server.Client(), http.MethodPost, server.URL+"/api/v1/rules", token, ruleInput, http.StatusConflict)
 	now := time.Now().UnixMilli()
-	ingest := requestJSON(t, server.Client(), http.MethodPost, server.URL+"/api/v1/raw-messages", token, map[string]any{"messageId": "raw_http_e2e", "tenantId": "tenant_001", "productId": "json_smoke", "deviceId": "device_http_e2e", "protocol": "json", "payloadFormat": "json", "receivedAt": now, "payload": map[string]any{"properties": map[string]any{"temperature": 88.5, "smoke": true}, "tags": map[string]any{"cityCode": "city_001", "districtCode": "district_01", "buildingId": "A", "deviceType": "smoke"}}}, 201)
+	ingest := requestJSON(t, server.Client(), http.MethodPost, server.URL+"/api/v1/raw-messages", token, map[string]any{"messageId": "raw_http_e2e", "tenantId": "tenant_001", "productId": "json_smoke", "deviceId": "device_http_e2e",
+		"protocol": parser.StandardProtocolID, "payloadFormat": "json", "receivedAt": now, "headers": map[string]string{"messageKind": "property"},
+		"payload": map[string]any{"id": "raw_http_e2e", "timestamp": now, "data": map[string]any{"temperature": 88.5, "smoke": true}},
+	}, 201)
 	if ingest["created"] != true {
 		t.Fatalf("raw not created: %#v", ingest)
 	}
@@ -267,7 +270,10 @@ func TestHTTPWorkflow(t *testing.T) {
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	requestJSON(t, server.Client(), http.MethodPost, server.URL+"/api/v1/raw-messages", token, map[string]any{"messageId": "raw_discovered_e2e", "tenantId": "tenant_001", "productId": "product_json", "deviceId": "discovered_1", "protocol": "json", "payloadFormat": "json", "payload": map[string]any{"properties": map[string]any{"temperature": 23.5}}}, 201)
+	requestJSON(t, server.Client(), http.MethodPost, server.URL+"/api/v1/raw-messages", token, map[string]any{"messageId": "raw_discovered_e2e", "tenantId": "tenant_001", "productId": "product_json", "deviceId": "discovered_1",
+		"protocol": parser.StandardProtocolID, "payloadFormat": "json", "headers": map[string]string{"messageKind": "property"},
+		"payload": map[string]any{"id": "raw_discovered_e2e", "timestamp": now, "data": map[string]any{"temperature": 23.5}},
+	}, 201)
 	discovered := requestJSON(t, server.Client(), http.MethodPost, server.URL+"/api/v1/discovered-devices/discovered_1/register", token, map[string]any{}, 201)
 	if discovered["device"].(map[string]any)["deviceRole"] != "DIRECT" {
 		t.Fatalf("unexpected discovered registration %#v", discovered)
@@ -1046,7 +1052,7 @@ func TestReplayMultiReplicaHTTP(t *testing.T) {
 	bus := local.NewBus()
 	cfg := config.Config{JWTSecret: "replay-multi-replica-secret-at-least-32-chars"}
 	newReplica := func() (*Server, *httptest.Server) {
-		engine := core.New(devicescope.Wrap(repo), archive, bus, local.NewRealtime(), parser.NewRegistry(parser.JSONParser{}), slog.New(slog.NewTextHandler(io.Discard, nil)))
+		engine := core.New(devicescope.Wrap(repo), archive, bus, local.NewRealtime(), parser.NewRegistry(parser.StandardParser{}), slog.New(slog.NewTextHandler(io.Discard, nil)))
 		api := New(cfg, engine, metrics.New(), slog.New(slog.NewTextHandler(io.Discard, nil)))
 		srv := httptest.NewServer(api.Handler())
 		t.Cleanup(srv.Close)
@@ -1057,14 +1063,13 @@ func TestReplayMultiReplicaHTTP(t *testing.T) {
 
 	for i := range 20 {
 		raw := model.RawMessage{
-			MessageID:     fmt.Sprintf("http-replay-%d", i),
-			TenantID:      "t1",
-			ProductID:     "p1",
-			DeviceID:      "d1",
-			Protocol:      "json",
-			PayloadFormat: "json",
-			ReceivedAt:    int64(1000 + i),
-			Payload:       json.RawMessage(`{"properties":{"temperature":42}}`),
+			MessageID: fmt.Sprintf("http-replay-%d", i),
+			TenantID:  "t1",
+			ProductID: "p1",
+			DeviceID:  "d1",
+			Protocol:  parser.StandardProtocolID, PayloadFormat: "json", Headers: map[string]string{"messageKind": "property"},
+			ReceivedAt: int64(1000 + i),
+			Payload:    json.RawMessage(fmt.Sprintf(`{"id":"report-%d","timestamp":%d,"data":{"temperature":42}}`, i, 1000+i)),
 		}
 		idx, putErr := archive.PutRaw(ctx, raw)
 		if putErr != nil {

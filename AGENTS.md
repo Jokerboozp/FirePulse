@@ -51,7 +51,7 @@
 |---|---|---|
 | **精简内核（Core Kernel）** | `cmd/iot-platform/`、`internal/platformapp/`、`internal/plugin/`、`internal/httpapi/`、`internal/auth/`、`internal/devicescope/`、`internal/core/`、`internal/sites/`、`internal/notify/`、`internal/model/`、`internal/ports/`、`internal/config/`、`internal/netguard/`、`internal/ratelimit/` | 进程装配、基于 Gin 的 HTTP 路由与中间件、插件注册与能力裁剪、租户与设备范围权限、单位建筑楼层点位、设备/告警状态机、业务通知与安全边界 |
 | **云端 AI 与知识库** | `internal/aiworkflow/`、`internal/adapters/ai/eino/`、`internal/aitools/`、`internal/aiprompt/`、`internal/aioutput/`、`internal/mcpserver/`、`internal/adapters/knowledge/`、`internal/adapters/embedding/` | 可插拔告警归因（`DiagnosisProvider`）、两段式智能巡检（`InspectionChecker`）、知识库 RAG 与只读受控 AI 工具 |
-| **协议包 SDK 与运行态** | `pkg/protocolsdk/`、`cmd/proto-pack/`、`internal/parser/`、`internal/protocolworker/`、`internal/protocolruntime/`、`internal/protocolrunner/`、`internal/onboarding/`、`internal/connector/` | 类 JetLinks Go 协议包 SDK（零第三方依赖）、本地打包、内置标准协议包、常驻 Worker 池、TCP/UDP 监听与可选隔离运行器（Unix Socket gRPC + Protobuf） |
+| **协议包 SDK 与运行态** | `pkg/protocolsdk/`、`cmd/proto-pack/`、`internal/parser/`、`internal/protocolworker/`、`internal/protocolruntime/`、`internal/protocolrunner/`、`internal/onboarding/` | 类 JetLinks Go 协议包 SDK（零第三方依赖）、本地打包、内置标准协议包、常驻 Worker 池、TCP/UDP 监听与可选隔离运行器（Unix Socket gRPC + Protobuf） |
 | **存储与传输适配** | `internal/adapters/postgres/`、`internal/adapters/local/`、`internal/adapters/memory/`、`internal/adapters/mqtt/`、`internal/durablequeue/`、`internal/retention/` | 默认基于 GORM（`AutoMigrate` + 编号 SQL 迁移）的 PostgreSQL（`pgvector` + `pg_bigm` + PG Bus）+ 本地文件卷；可选 MQTT（EMQX）接入 |
 | **前端与部署** | `iot_front/`、`scripts/`、`compose*.yaml`、`deploy/` | Vue 3 + Vite + TypeScript（Reka UI / 自研轻量 `src/ui` / Tailwind / Lucide），按 `/api/v1/capabilities` 动态裁剪导航，保留原始报文与模拟测试独立菜单 |
 
@@ -63,7 +63,7 @@
 - Go 版本以 `go.mod` 为准；Node 要求和可用脚本以 `iot_front/package.json` 为准。沿用项目依赖与锁文件，非必要不升级或更换包管理器。
 - 本地、在线、离线是三套独立配置：本地为 `compose.local.yaml` / `.env.local`；在线为 `compose.yaml` / `.env.online`；离线为生成包中的 Compose 配置 / `.env.offline`。
 - 首次准备、构建和部署可能启动容器或下载依赖，只在任务需要时运行；单纯修改代码或文档不必重启整套服务。
-- 首次环境准备使用 `scripts/setup-local.sh`；源码 API 为 `go run ./cmd/iot-platform --env-file .env.local`，前端在 `iot_front` 执行 `npm run dev`。虚拟机依赖、参数和 IDE 设置统一见 `docs/DEPLOY_LOCAL.md#本地运行`。
+- 首次环境准备使用 `scripts/setup-local.sh`；源码 API 为 `go run ./cmd/iot-platform --env-file .env.local`，前端在 `iot_front` 执行 `npm run dev`。虚拟机依赖、参数和 IDE 设置统一见 `docs/DEPLOYMENT.md#本地运行`。
 - 前端日常入口为 `http://localhost:5173`；Vite 默认代理 API 到 `http://localhost:8081`，可用 `VITE_API_PROXY_TARGET` 覆盖，具体见 `iot_front/vite.config.js`。
 - 进程环境变量优先于环境文件；排查配置时注意 IDE 遗留变量。不给用户复制硬编码凭据到 IDE 的配置方案。
 - 宿主机连接依赖须使用宿主机可达地址及已发布端口；Compose 服务名供容器内部使用，不固定某台机器的 IP。

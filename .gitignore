@@ -26,3 +26,4 @@ offline-bundles/
 
 # go build ./cmd/<name> outputs in the repository root
 /iot-platform
+/.openidea/

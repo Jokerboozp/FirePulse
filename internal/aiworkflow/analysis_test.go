@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"iot-platform/internal/core"
 	"log/slog"
@@ -27,7 +28,7 @@ func TestRawToAlarmPipeline(t *testing.T) {
 	}
 	bus := local.NewBus()
 	realtime := local.NewRealtime()
-	e := wrap(core.New(repo, archive, bus, realtime, parser.NewRegistry(parser.JSONParser{}), slog.New(slog.NewTextHandler(io.Discard, nil))))
+	e := wrap(core.New(repo, archive, bus, realtime, parser.NewRegistry(parser.StandardParser{}), slog.New(slog.NewTextHandler(io.Discard, nil))))
 	e.AIWorkflows = &localWorkflows{Answer: func(ports.AIWorkflowRequest) (string, error) { return analysisAnswer, nil }}
 	e.MCPTokens = localAITokens()
 	e.KB = knowledge.NewLocal()
@@ -41,7 +42,12 @@ func TestRawToAlarmPipeline(t *testing.T) {
 	if err = repo.SaveRule(ctx, rule); err != nil {
 		t.Fatal(err)
 	}
-	raw := model.RawMessage{MessageID: "raw_1", TenantID: "t1", ProductID: "json_sensor", DeviceID: "device_1", Protocol: "json", PayloadFormat: "json", ReceivedAt: time.Now().UnixMilli(), Payload: json.RawMessage(`{"properties":{"temperature":90,"smoke":true},"tags":{"cityCode":"city","districtCode":"d","buildingId":"b","deviceType":"smoke"}}`)}
+	now := time.Now().UnixMilli()
+	raw := model.RawMessage{
+		MessageID: "raw_1", TenantID: "t1", ProductID: "json_sensor", DeviceID: "device_1", ReceivedAt: now,
+		Protocol: parser.StandardProtocolID, Headers: map[string]string{"messageKind": "property"},
+		Payload: json.RawMessage(fmt.Sprintf(`{"id":"1","timestamp":%d,"data":{"temperature":90,"smoke":true}}`, now)),
+	}
 	if _, created, err := e.IngestRaw(ctx, raw); err != nil || !created {
 		t.Fatalf("ingest created=%v err=%v", created, err)
 	}
@@ -100,7 +106,7 @@ func TestAnalyzeAlarmPersistsReadableFallbackOnProviderError(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	e := wrap(core.New(repo, archive, local.NewBus(), local.NewRealtime(), parser.NewRegistry(parser.JSONParser{}), slog.New(slog.NewTextHandler(io.Discard, nil))))
+	e := wrap(core.New(repo, archive, local.NewBus(), local.NewRealtime(), parser.NewRegistry(parser.StandardParser{}), slog.New(slog.NewTextHandler(io.Discard, nil))))
 	e.AIWorkflows = &localWorkflows{Answer: func(ports.AIWorkflowRequest) (string, error) { return "", errors.New("provider response invalid") }}
 	e.MCPTokens = localAITokens()
 	if _, _, err = repo.UpsertAlarm(ctx, model.Alarm{ID: "alarm-ai-failure", TenantID: "t1", DeviceID: "device-1", AlarmType: "FIRE", AlarmLevel: "HIGH", Status: "ACTIVE", LastTriggeredAt: time.Now().UnixMilli()}); err != nil {

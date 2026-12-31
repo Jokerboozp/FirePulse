@@ -61,7 +61,6 @@ func readings(item plugin.InspectionDevice, key string, since int64, limit int) 
 	return out[max(0, len(out)-limit):]
 }
 
-// 1. offline_comm：全量设备离线、疑似离线、高频抖动及超 24 小时静默巡检。
 type offlineCommChecker struct{}
 
 func (c *offlineCommChecker) ID() string   { return "offline_comm" }
@@ -110,7 +109,6 @@ func (c *offlineCommChecker) Check(ctx context.Context, req plugin.InspectionReq
 	return findings, nil
 }
 
-// 2. sensor_stuck：基于产品物模型量程检测传感器死值（连续 5 次以上恒定）、跳变及超量程异常。
 type sensorStuckChecker struct{}
 
 func (c *sensorStuckChecker) ID() string   { return "sensor_stuck" }
@@ -191,7 +189,6 @@ func isContinuouslyVaryingSensor(identifier string) bool {
 	return false
 }
 
-// 3. degradation_trend：检测低电量、管网低静压、高剩余电流及近 7 天单调劣化趋势。
 type degradationTrendChecker struct{}
 
 func (c *degradationTrendChecker) ID() string   { return "degradation_trend" }
@@ -300,7 +297,6 @@ func (c *degradationTrendChecker) Check(ctx context.Context, req plugin.Inspecti
 	return findings, nil
 }
 
-// 4. alarm_noise：识别近 30 天高频误报设备及超 24 小时未处置的活动告警。
 type alarmNoiseChecker struct{ engine *core.Engine }
 
 func (c *alarmNoiseChecker) ID() string   { return "alarm_noise" }

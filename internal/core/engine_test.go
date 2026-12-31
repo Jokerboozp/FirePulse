@@ -59,8 +59,16 @@ func newTestEngine(t *testing.T) (*Engine, *memory.Repository) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	e := New(repo, archive, local.NewBus(), local.NewRealtime(), parser.NewRegistry(parser.JSONParser{}), slog.New(slog.NewTextHandler(io.Discard, nil)))
+	e := New(repo, archive, local.NewBus(), local.NewRealtime(), parser.NewRegistry(parser.StandardParser{}), slog.New(slog.NewTextHandler(io.Discard, nil)))
 	return e, repo
+}
+
+func standardTestReport(id, tenant, product, device, kind string, at int64, data string) model.RawMessage {
+	return model.RawMessage{
+		MessageID: id, TenantID: tenant, ProductID: product, DeviceID: device, ReceivedAt: at,
+		Protocol: parser.StandardProtocolID, PayloadFormat: "json", Headers: map[string]string{"messageKind": kind},
+		Payload: json.RawMessage(fmt.Sprintf(`{"id":%q,"timestamp":%d,"data":%s}`, id, at, data)),
+	}
 }
 
 func TestParsedMessageFanoutRequiresSuccessfulParsing(t *testing.T) {
@@ -72,11 +80,11 @@ func TestParsedMessageFanoutRequiresSuccessfulParsing(t *testing.T) {
 	}
 	bus := &recordingBus{Bus: local.NewBus()}
 	realtime := local.NewRealtime()
-	e := New(repo, archive, bus, realtime, parser.NewRegistry(parser.JSONParser{}), slog.New(slog.NewTextHandler(io.Discard, nil)))
+	e := New(repo, archive, bus, realtime, parser.NewRegistry(parser.StandardParser{}), slog.New(slog.NewTextHandler(io.Discard, nil)))
 	if err = e.Start(ctx); err != nil {
 		t.Fatal(err)
 	}
-	normal := model.RawMessage{MessageID: "raw_fanout_normal", TenantID: "t1", ProductID: "json_sensor", DeviceID: "device_fanout", Protocol: "json", PayloadFormat: "json", ReceivedAt: 1000, Payload: json.RawMessage(`{"properties":{"temperature":23}}`)}
+	normal := standardTestReport("raw_fanout_normal", "t1", "json_sensor", "device_fanout", "property", 1000, `{"temperature":23}`)
 	if _, _, err = e.IngestRaw(ctx, normal); err != nil {
 		t.Fatal(err)
 	}
@@ -96,7 +104,7 @@ func TestParsedMessageFanoutRequiresSuccessfulParsing(t *testing.T) {
 		t.Fatalf("normal parsed message did not update device state via MQTT: %#v", stateSnapshot)
 	}
 	afterNormal := len(bus.seen())
-	event := model.RawMessage{MessageID: "raw_fanout_event", TenantID: "t1", ProductID: "json_sensor", DeviceID: "device_fanout", Protocol: "json", PayloadFormat: "json", ReceivedAt: 1001, Payload: json.RawMessage(`{"event":{"type":"FAULT"}}`)}
+	event := standardTestReport("raw_fanout_event", "t1", "json_sensor", "device_fanout", "event", 1001, `{"type":"FAULT"}`)
 	if _, _, err = e.IngestRaw(ctx, event); err != nil {
 		t.Fatal(err)
 	}
@@ -105,7 +113,8 @@ func TestParsedMessageFanoutRequiresSuccessfulParsing(t *testing.T) {
 		t.Fatalf("event parsed message did not reach bus topic: %#v", eventTopics)
 	}
 	afterEvent := len(bus.seen())
-	failure := model.RawMessage{MessageID: "raw_fanout_failure", TenantID: "t1", ProductID: "json_sensor", DeviceID: "device_fanout", Protocol: "json", PayloadFormat: "json", ReceivedAt: 1002, Payload: json.RawMessage(`[]`)}
+	failure := normal
+	failure.MessageID, failure.ReceivedAt, failure.Payload = "raw_fanout_failure", 1002, json.RawMessage(`[]`)
 	// 此前消息触发的设备状态更新可能仍在后台发布；此处仅校验解析数据主题不再增长。
 	parsedTopics := func() int {
 		n := 0
@@ -132,25 +141,21 @@ func TestParsedMessageFanoutRequiresSuccessfulParsing(t *testing.T) {
 
 func TestGatewayAutomaticallyRegistersChildDevice(t *testing.T) {
 	ctx := context.Background()
-	repo := memory.NewRepository()
-	archive, err := local.NewArchive(t.TempDir())
-	if err != nil {
+	e, repo := newTestEngine(t)
+	if err := e.Start(ctx); err != nil {
 		t.Fatal(err)
 	}
-	e := New(repo, archive, local.NewBus(), local.NewRealtime(), parser.NewRegistry(parser.JSONParser{}), slog.New(slog.NewTextHandler(io.Discard, nil)))
-	if err = e.Start(ctx); err != nil {
+	if err := repo.SaveProduct(ctx, model.Product{ID: "gateway_product", TenantID: "t1", Name: "网关产品", Category: "gateway", Status: "ENABLED"}); err != nil {
 		t.Fatal(err)
 	}
-	if err = repo.SaveProduct(ctx, model.Product{ID: "gateway_product", TenantID: "t1", Name: "网关产品", Category: "gateway", Status: "ENABLED"}); err != nil {
+	if err := repo.SaveProduct(ctx, model.Product{ID: "sensor_product", TenantID: "t1", Name: "传感器产品", Category: "sensor", Status: "ENABLED"}); err != nil {
 		t.Fatal(err)
 	}
-	if err = repo.SaveProduct(ctx, model.Product{ID: "sensor_product", TenantID: "t1", Name: "传感器产品", Category: "sensor", Status: "ENABLED"}); err != nil {
+	if err := repo.SaveManagedDevice(ctx, model.ManagedDevice{ID: "gateway_1", TenantID: "t1", ProductID: "gateway_product", Name: "一号网关", Status: "ENABLED", DeviceRole: "GATEWAY", AccessKey: "dk_gateway", SecretHash: "unused"}); err != nil {
 		t.Fatal(err)
 	}
-	if err = repo.SaveManagedDevice(ctx, model.ManagedDevice{ID: "gateway_1", TenantID: "t1", ProductID: "gateway_product", Name: "一号网关", Status: "ENABLED", DeviceRole: "GATEWAY", AccessKey: "dk_gateway", SecretHash: "unused"}); err != nil {
-		t.Fatal(err)
-	}
-	raw := model.RawMessage{MessageID: "raw_child_1", TenantID: "t1", ProductID: "sensor_product", DeviceID: "child_1", DeviceName: "一号烟感", GatewayID: "gateway_1", Protocol: "json", PayloadFormat: "json", Payload: json.RawMessage(`{"properties":{"temperature":25.5}}`)}
+	raw := standardTestReport("raw_child_1", "t1", "sensor_product", "child_1", "property", time.Now().UnixMilli(), `{"temperature":25.5}`)
+	raw.DeviceName, raw.GatewayID = "一号烟感", "gateway_1"
 	if _, created, ingestErr := e.IngestRaw(ctx, raw); ingestErr != nil || !created {
 		t.Fatalf("ingest created=%v err=%v", created, ingestErr)
 	}
@@ -174,19 +179,13 @@ func TestGatewayAutomaticallyRegistersChildDevice(t *testing.T) {
 }
 
 func TestStateChangeIsStoredAsStandardMessage(t *testing.T) {
-	repo := memory.NewRepository()
-	archive, err := local.NewArchive(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	bus := local.NewBus()
-	e := New(repo, archive, bus, local.NewRealtime(), parser.NewRegistry(parser.JSONParser{}), slog.New(slog.NewTextHandler(io.Discard, nil)))
+	e, repo := newTestEngine(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	if err := e.Start(ctx); err != nil {
 		t.Fatal(err)
 	}
-	raw := model.RawMessage{MessageID: "raw_state_change", TenantID: "t1", ProductID: "json_sensor", DeviceID: "state_device", Protocol: "json", PayloadFormat: "json", Payload: json.RawMessage(`{"businessStatus":"ONLINE"}`)}
+	raw := standardTestReport("raw_state_change", "t1", "json_sensor", "state_device", "state", time.Now().UnixMilli(), `{"businessStatus":"ONLINE"}`)
 	if _, _, err := e.IngestRaw(ctx, raw); err != nil {
 		t.Fatal(err)
 	}
@@ -205,17 +204,12 @@ func TestStateChangeIsStoredAsStandardMessage(t *testing.T) {
 
 func TestAlarmCannotBeAcknowledgedTwice(t *testing.T) {
 	ctx := context.Background()
-	repo := memory.NewRepository()
-	archive, err := local.NewArchive(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	e := New(repo, archive, local.NewBus(), local.NewRealtime(), parser.NewRegistry(parser.JSONParser{}), slog.New(slog.NewTextHandler(io.Discard, nil)))
+	e, repo := newTestEngine(t)
 	alarm := model.Alarm{ID: "alarm_ack_once", TenantID: "t1", DeviceID: "device_1", AlarmType: "FIRE", AlarmLevel: "HIGH", Status: "ACTIVE", Source: "device"}
-	if err = repo.UpsertDeviceState(ctx, model.DeviceState{TenantID: "t1", ProductID: "sensor", DeviceID: "device_1", BusinessStatus: "ONLINE"}); err != nil {
+	if err := repo.UpsertDeviceState(ctx, model.DeviceState{TenantID: "t1", ProductID: "sensor", DeviceID: "device_1", BusinessStatus: "ONLINE"}); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err = repo.UpsertAlarm(ctx, alarm); err != nil {
+	if _, _, err := repo.UpsertAlarm(ctx, alarm); err != nil {
 		t.Fatal(err)
 	}
 
@@ -348,12 +342,7 @@ func TestIngestPausedRefusesThenResumes(t *testing.T) {
 
 func TestLargePropertyReportStillTriggersRules(t *testing.T) {
 	ctx := context.Background()
-	repo := memory.NewRepository()
-	archive, err := local.NewArchive(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	e := New(repo, archive, local.NewBus(), local.NewRealtime(), parser.NewRegistry(parser.JSONParser{}), slog.New(slog.NewTextHandler(io.Discard, nil)))
+	e, repo := newTestEngine(t)
 	properties := map[string]any{}
 	for i := 0; i < 257; i++ {
 		properties[fmt.Sprint(i)] = float64(i)
@@ -506,9 +495,7 @@ func TestAlarmReportSurvivesPublishFailure(t *testing.T) {
 
 func TestComponentAlarmLifecycleAndRecoveryIsolation(t *testing.T) {
 	ctx := context.Background()
-	repo := memory.NewRepository()
-	archive, _ := local.NewArchive(t.TempDir())
-	e := New(repo, archive, local.NewBus(), local.NewRealtime(), parser.NewRegistry(parser.JSONParser{}), slog.New(slog.NewTextHandler(io.Discard, nil)))
+	e, repo := newTestEngine(t)
 	send := func(id string, at int64, components ...model.ComponentStatus) {
 		t.Helper()
 		m := model.StandardMessage{MessageID: id, TenantID: "t", ProductID: "p", DeviceID: "controller", MessageType: model.StateChange, Timestamp: at, Event: map[string]any{"components": components}}
@@ -725,12 +712,12 @@ func TestHotPathSkipsRedundantLookups(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	e := New(repo, archive, local.NewBus(), local.NewRealtime(), parser.NewRegistry(parser.JSONParser{}), slog.New(slog.NewTextHandler(io.Discard, nil)))
+	e := New(repo, archive, local.NewBus(), local.NewRealtime(), parser.NewRegistry(parser.StandardParser{}), slog.New(slog.NewTextHandler(io.Discard, nil)))
 	if err = e.Start(ctx); err != nil {
 		t.Fatal(err)
 	}
 	for i := 0; i < 20; i++ {
-		raw := model.RawMessage{MessageID: fmt.Sprintf("hot-%d", i), TenantID: "t", ProductID: "json_sensor", DeviceID: "d", Protocol: "json", PayloadFormat: "json", ReceivedAt: int64(1000 + i), Payload: json.RawMessage(`{"properties":{"t":1}}`)}
+		raw := standardTestReport(fmt.Sprintf("hot-%d", i), "t", "json_sensor", "d", "property", int64(1000+i), `{"t":1}`)
 		if _, created, err := e.IngestRaw(ctx, raw); err != nil || !created {
 			t.Fatalf("ingest %d: %v %v", i, created, err)
 		}
@@ -742,12 +729,11 @@ func TestHotPathSkipsRedundantLookups(t *testing.T) {
 		t.Fatalf("parsing read the product %d times for one product", reads)
 	}
 	// 重传报文仍可通过归档索引准确识别。
-	dup := model.RawMessage{MessageID: "hot-0", TenantID: "t", ProductID: "json_sensor", DeviceID: "d", Protocol: "json", PayloadFormat: "json", ReceivedAt: 1000, Payload: json.RawMessage(`{"properties":{"t":1}}`)}
+	dup := standardTestReport("hot-0", "t", "json_sensor", "d", "property", 1000, `{"t":1}`)
 	if _, created, err := e.IngestRaw(ctx, dup); err != nil || created || repo.rawIndexReads.Load() != 1 {
 		t.Fatalf("duplicate created=%v err=%v reads=%d", created, err, repo.rawIndexReads.Load())
 	}
-	conflict := dup
-	conflict.Payload = json.RawMessage(`{"properties":{"t":2}}`)
+	conflict := standardTestReport("hot-0", "t", "json_sensor", "d", "property", 1000, `{"t":2}`)
 	if _, _, err := e.IngestRaw(ctx, conflict); !errors.Is(err, model.ErrRawConflict) {
 		t.Fatalf("conflicting retransmission: %v", err)
 	}
@@ -808,7 +794,7 @@ func TestThingModelQualityIsMarkedNotRejected(t *testing.T) {
 	}
 	bus := &recordingBus{Bus: local.NewBus()}
 	registry := metrics.New()
-	e := New(repo, archive, bus, local.NewRealtime(), parser.NewRegistry(parser.JSONParser{}), slog.New(slog.NewTextHandler(io.Discard, nil)))
+	e := New(repo, archive, bus, local.NewRealtime(), parser.NewRegistry(parser.StandardParser{}), slog.New(slog.NewTextHandler(io.Discard, nil)))
 	e.Metrics = registry
 	minimum, maximum := -20.0, 120.0
 	if err = repo.SaveProduct(ctx, model.Product{ID: "json_modeled", TenantID: "t1", ThingModel: &model.ThingModel{Properties: []model.ThingField{
@@ -833,11 +819,11 @@ func TestThingModelQualityIsMarkedNotRejected(t *testing.T) {
 	for i, tc := range []struct {
 		product, payload, want string
 	}{
-		{"json_modeled", `{"properties":{"temperature":23,"count":2,"smoke":false}}`, ""},
-		{"json_modeled", `{"properties":{"temperature":300,"count":2.5,"smoke":"yes","extra":1}}`, "range:temperature,type:count,type:smoke,unknown:extra"},
-		{"json_plain", `{"properties":{"temperature":300}}`, ""},
+		{"json_modeled", `{"temperature":23,"count":2,"smoke":false}`, ""},
+		{"json_modeled", `{"temperature":300,"count":2.5,"smoke":"yes","extra":1}`, "range:temperature,type:count,type:smoke,unknown:extra"},
+		{"json_plain", `{"temperature":300}`, ""},
 	} {
-		raw := model.RawMessage{MessageID: fmt.Sprintf("raw_quality_%d", i), TenantID: "t1", ProductID: tc.product, DeviceID: "device_quality", Protocol: "json", PayloadFormat: "json", ReceivedAt: int64(1000 + i), Payload: json.RawMessage(tc.payload)}
+		raw := standardTestReport(fmt.Sprintf("raw_quality_%d", i), "t1", tc.product, "device_quality", "property", int64(1000+i), tc.payload)
 		if _, _, err = e.IngestRaw(ctx, raw); err != nil {
 			t.Fatal(err)
 		}
@@ -917,7 +903,7 @@ func TestDeviceReportingTimingComesFromTemplateAndDevice(t *testing.T) {
 	}
 	for i, d := range []struct{ product, device string }{{"json_hydrant", "hydrant-1"}, {"json_hydrant", "hydrant-2"}, {"json_plain", "plain-1"}} {
 		// 使用当前时间戳，防止测试运行期间引擎离线扫描误将设备判为离线。
-		raw := model.RawMessage{MessageID: fmt.Sprintf("raw_timing_%d", i), TenantID: "t1", ProductID: d.product, DeviceID: d.device, Protocol: "json", PayloadFormat: "json", ReceivedAt: time.Now().UnixMilli(), Payload: json.RawMessage(`{"properties":{"pressure":0.3}}`)}
+		raw := standardTestReport(fmt.Sprintf("raw_timing_%d", i), "t1", d.product, d.device, "property", time.Now().UnixMilli(), `{"pressure":0.3}`)
 		if _, _, err := e.IngestRaw(ctx, raw); err != nil {
 			t.Fatal(err)
 		}
@@ -981,7 +967,7 @@ func TestEventDeliveryAndAuditFailuresAreCounted(t *testing.T) {
 func TestDeviceStatusFollowsRemainingOpenAlarms(t *testing.T) {
 	ctx := context.Background()
 	repo := memory.NewRepository()
-	e := New(repo, nil, local.NewBus(), local.NewRealtime(), parser.NewRegistry(parser.JSONParser{}), slog.New(slog.NewTextHandler(io.Discard, nil)))
+	e := New(repo, nil, local.NewBus(), local.NewRealtime(), parser.NewRegistry(parser.StandardParser{}), slog.New(slog.NewTextHandler(io.Discard, nil)))
 	if err := repo.UpsertDeviceState(ctx, model.DeviceState{TenantID: "t1", ProductID: "sensor", DeviceID: "device_1", BusinessStatus: "ONLINE"}); err != nil {
 		t.Fatal(err)
 	}
@@ -1017,7 +1003,7 @@ func TestDeviceStatusFollowsRemainingOpenAlarms(t *testing.T) {
 func TestOnlyOpenAlarmsCanBeSuppressed(t *testing.T) {
 	ctx := context.Background()
 	repo := memory.NewRepository()
-	e := New(repo, nil, local.NewBus(), local.NewRealtime(), parser.NewRegistry(parser.JSONParser{}), slog.New(slog.NewTextHandler(io.Discard, nil)))
+	e := New(repo, nil, local.NewBus(), local.NewRealtime(), parser.NewRegistry(parser.StandardParser{}), slog.New(slog.NewTextHandler(io.Discard, nil)))
 	for _, status := range []string{"RECOVERED", "CLOSED"} {
 		id := "alarm_" + status
 		if _, _, err := repo.UpsertAlarm(ctx, model.Alarm{ID: id, TenantID: "t1", DeviceID: "d1", AlarmType: "TEMP", AlarmLevel: "LOW", Status: status, Source: "device"}); err != nil {
@@ -1043,7 +1029,7 @@ func (r *deviceLookupCountingRepository) GetManagedDevice(ctx context.Context, t
 func TestComponentReportLooksUpTheDeviceOnce(t *testing.T) {
 	ctx := context.Background()
 	repo := &deviceLookupCountingRepository{Repository: memory.NewRepository()}
-	e := New(repo, nil, local.NewBus(), local.NewRealtime(), parser.NewRegistry(parser.JSONParser{}), slog.New(slog.NewTextHandler(io.Discard, nil)))
+	e := New(repo, nil, local.NewBus(), local.NewRealtime(), parser.NewRegistry(parser.StandardParser{}), slog.New(slog.NewTextHandler(io.Discard, nil)))
 	components := make([]model.ComponentStatus, 60)
 	for i := range components {
 		components[i] = model.ComponentStatus{ID: fmt.Sprintf("loop-%03d", i), Name: "探测器", Alarms: map[string]bool{"FIRE": true, "DEVICE_FAULT": false}}

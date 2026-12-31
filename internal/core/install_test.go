@@ -7,11 +7,10 @@ import (
 
 	"iot-platform/internal/adapters/local"
 	"iot-platform/internal/adapters/memory"
-	"iot-platform/internal/parser"
 )
 
 func TestInstallSetsDependenciesOnlyBeforeStart(t *testing.T) {
-	engine := New(memory.NewRepository(), nil, local.NewBus(), local.NewRealtime(), parser.NewRegistry(parser.JSONParser{}), nil)
+	engine := New(memory.NewRepository(), nil, local.NewBus(), local.NewRealtime(), nil, nil)
 	raw := engine.RawStore
 	if err := engine.Install(Deps{BusinessRunTimeout: 3}); err != nil {
 		t.Fatal(err)

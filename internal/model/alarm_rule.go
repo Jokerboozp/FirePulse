@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"strconv"
 	"strings"
 )
 
@@ -31,6 +32,20 @@ func (a Alarm) HigherPriorityThan(b Alarm) bool {
 		return a.LastTriggeredAt > b.LastTriggeredAt
 	}
 	return a.ID > b.ID
+}
+
+// ParseHHMM 将规则、通知和巡检共用的 HH:MM 转为从午夜起算的分钟数。
+func ParseHHMM(v string) (int, bool) {
+	v = strings.TrimSpace(v)
+	if len(v) != 5 || v[2] != ':' {
+		return 0, false
+	}
+	h, err1 := strconv.Atoi(v[:2])
+	m, err2 := strconv.Atoi(v[3:])
+	if err1 != nil || err2 != nil || h < 0 || h > 23 || m < 0 || m > 59 {
+		return 0, false
+	}
+	return h*60 + m, true
 }
 
 type RuleCondition struct {

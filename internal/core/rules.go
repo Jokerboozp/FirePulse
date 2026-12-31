@@ -19,27 +19,11 @@ import (
 	"iot-platform/internal/model"
 )
 
-func parseHHMM(v string) (int, bool) {
-	v = strings.TrimSpace(v)
-	if len(v) != 5 || v[2] != ':' {
-		return 0, false
-	}
-	h, err1 := strconv.Atoi(v[:2])
-	m, err2 := strconv.Atoi(v[3:])
-	if err1 != nil || err2 != nil || h < 0 || h > 23 || m < 0 || m > 59 {
-		return 0, false
-	}
-	return h*60 + m, true
-}
-
 // inActiveWindow 判断 now 是否落在 [start, end]（"HH:MM"）生效时段内，
 // 支持跨午夜区间（例如 "22:00" 至 "06:00"）；任一边界未设置时表示不限时段。
 func inActiveWindow(now time.Time, start, end string) bool {
-	if strings.TrimSpace(start) == "" || strings.TrimSpace(end) == "" {
-		return true
-	}
-	s, ok1 := parseHHMM(start)
-	e, ok2 := parseHHMM(end)
+	s, ok1 := model.ParseHHMM(start)
+	e, ok2 := model.ParseHHMM(end)
 	if !ok1 || !ok2 {
 		return true
 	}

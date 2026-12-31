@@ -2,11 +2,8 @@ package parser
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"strconv"
-	"strings"
 
 	"iot-platform/internal/model"
 )
@@ -24,15 +21,13 @@ type ContextParser interface {
 	ParseWithContext(context.Context, model.RawMessage, map[string]any) (*model.StandardMessage, error)
 }
 
-type Registry struct{ parsers, automatic []Parser }
+type Registry struct{ parsers []Parser }
 
-func NewRegistry(parsers ...Parser) *Registry { return &Registry{parsers: parsers, automatic: parsers} }
+func NewRegistry(parsers ...Parser) *Registry { return &Registry{parsers: parsers} }
 
 // NewPlatformRegistry 仅注册内置标准信封解析器（自动匹配）与预编译 Go 协议包执行器（显式绑定）。
 func NewPlatformRegistry(root string) *Registry {
-	r := NewRegistry(StandardParser{})
-	r.parsers = append(r.parsers, ExternalParser{Root: root})
-	return r
+	return NewRegistry(StandardParser{}, ExternalParser{Root: root})
 }
 
 // ErrNoProtocolBinding 表示没有适用于该原始报文的解析器：
@@ -44,11 +39,7 @@ func ManagedParserType(name string) bool {
 }
 
 func (r *Registry) ParseVersionWithConfigContext(ctx context.Context, name, version string, config map[string]any, raw model.RawMessage) (*model.StandardMessage, error) {
-	return parseRegistered(ctx, r.parsers, name, version, config, raw)
-}
-
-func parseRegistered(ctx context.Context, parsers []Parser, name, version string, config map[string]any, raw model.RawMessage) (*model.StandardMessage, error) {
-	for _, p := range parsers {
+	for _, p := range r.parsers {
 		if p.Name() != name || version != "" && p.Version() != version {
 			continue
 		}
@@ -71,9 +62,10 @@ func parseRegistered(ctx context.Context, parsers []Parser, name, version string
 	}
 	return nil, fmt.Errorf("parser %q is not registered", name)
 }
+
 func (r *Registry) Parse(raw model.RawMessage) (*model.StandardMessage, error) {
 	meta := Meta{raw.TenantID, raw.ProductID, raw.DeviceID, raw.Protocol, raw.PayloadFormat}
-	for _, p := range r.automatic {
+	for _, p := range r.parsers {
 		if p.Match(meta) {
 			m, err := p.Parse(raw)
 			if err != nil {
@@ -85,75 +77,4 @@ func (r *Registry) Parse(raw model.RawMessage) (*model.StandardMessage, error) {
 		}
 	}
 	return nil, fmt.Errorf("%w（product=%s protocol=%s format=%s）", ErrNoProtocolBinding, raw.ProductID, raw.Protocol, raw.PayloadFormat)
-}
-
-type JSONParser struct{}
-
-func (JSONParser) Name() string    { return "custom_json_parser" }
-func (JSONParser) Version() string { return "1.0.0" }
-func (JSONParser) Match(m Meta) bool {
-	return strings.EqualFold(m.PayloadFormat, "json") || strings.EqualFold(m.Protocol, "json") || strings.Contains(m.ProductID, "json")
-}
-func (JSONParser) Parse(raw model.RawMessage) (*model.StandardMessage, error) {
-	var body map[string]any
-	if err := json.Unmarshal(raw.Payload, &body); err != nil {
-		return nil, err
-	}
-	messageType := model.PropertyReport
-	if v, ok := body["messageType"].(string); ok {
-		messageType = model.MessageType(strings.ToUpper(v))
-	} else if _, ok := body["event"]; ok {
-		messageType = model.EventReport
-	} else if _, ok := body["businessStatus"]; ok {
-		messageType = model.StateChange
-	} else if v, ok := body["alarm"].(bool); ok && v {
-		messageType = model.AlarmReport
-	}
-	props := map[string]any{}
-	if v, ok := body["properties"].(map[string]any); ok {
-		props = v
-	} else {
-		for k, v := range body {
-			switch k {
-			case "messageType", "event", "tags", "timestamp", "alarm":
-			default:
-				props[k] = v
-			}
-		}
-	}
-	tags := map[string]string{}
-	if v, ok := body["tags"].(map[string]any); ok {
-		for k, x := range v {
-			tags[k] = fmt.Sprint(x)
-		}
-	}
-	ts := raw.ReceivedAt
-	if v, ok := number(body["timestamp"]); ok {
-		ts = int64(v)
-	}
-	event := map[string]any{}
-	if v, ok := body["event"].(map[string]any); ok {
-		event = v
-	}
-	return &model.StandardMessage{MessageID: "msg_" + strings.TrimPrefix(raw.MessageID, "raw_"), RawMessageID: raw.MessageID, TenantID: raw.TenantID, ProductID: raw.ProductID, DeviceID: raw.DeviceID, MessageType: messageType, Timestamp: ts, Properties: props, Event: event, Tags: tags, Raw: map[string]any{"payloadFormat": raw.PayloadFormat, "payload": json.RawMessage(raw.Payload)}}, nil
-}
-
-func number(v any) (float64, bool) {
-	switch x := v.(type) {
-	case float64:
-		return x, true
-	case int:
-		return float64(x), true
-	case int64:
-		return float64(x), true
-	case uint64:
-		return float64(x), true
-	case json.Number:
-		n, e := x.Float64()
-		return n, e == nil
-	case string:
-		n, e := strconv.ParseFloat(x, 64)
-		return n, e == nil
-	}
-	return 0, false
 }

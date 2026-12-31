@@ -15,7 +15,6 @@ import (
 	"iot-platform/internal/adapters/local"
 	"iot-platform/internal/adapters/memory"
 	"iot-platform/internal/model"
-	"iot-platform/internal/parser"
 	"iot-platform/internal/ports"
 )
 
@@ -106,7 +105,7 @@ func newRuleTestEngine(t *testing.T, repo ports.Repository, clock *ruleTestClock
 	if len(publishers) > 0 {
 		realtime = publishers[0]
 	}
-	e := New(repo, archive, local.NewBus(), realtime, parser.NewRegistry(parser.JSONParser{}), slog.New(slog.NewTextHandler(io.Discard, nil)))
+	e := New(repo, archive, local.NewBus(), realtime, nil, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	e.Clock = clock
 	return e
 }
@@ -188,7 +187,7 @@ func TestMatchingAlarmRuleActionsRunForEachNewAlarmMessage(t *testing.T) {
 		t.Fatal(err)
 	}
 	realtime := local.NewRealtime()
-	e := New(repo, archive, local.NewBus(), realtime, parser.NewRegistry(parser.JSONParser{}), slog.New(slog.NewTextHandler(io.Discard, nil)))
+	e := New(repo, archive, local.NewBus(), realtime, nil, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	e.Clock = &ruleTestClock{now: time.Unix(1000, 0)}
 
 	for _, messageID := range []string{"alarm-message-1", "alarm-message-2"} {

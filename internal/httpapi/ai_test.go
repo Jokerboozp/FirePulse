@@ -31,7 +31,6 @@ import (
 	"iot-platform/internal/devicescope"
 	"iot-platform/internal/metrics"
 	"iot-platform/internal/model"
-	"iot-platform/internal/parser"
 	"iot-platform/internal/ports"
 	"iot-platform/internal/sites"
 )
@@ -86,7 +85,7 @@ func TestAIProviderConfigSwitchesRuntimeAndRedactsKey(t *testing.T) {
 	}
 	runtime := &providerConfigTestRuntime{config: ports.AIPluginConfig{Provider: "openai-compatible", BaseURL: "http://localhost:8000/v1", Model: "Qwen/Qwen3-8B"}}
 	workflow := &providerConfigTestWorkflow{}
-	engine := core.New(devicescope.Wrap(repo), archive, local.NewBus(), local.NewRealtime(), parser.NewRegistry(parser.JSONParser{}), slog.New(slog.NewTextHandler(io.Discard, nil)))
+	engine := core.New(devicescope.Wrap(repo), archive, local.NewBus(), local.NewRealtime(), nil, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	engine.AI = runtime
 	api := New(config.Config{DevMode: true}, engine, metrics.New(), slog.New(slog.NewTextHandler(io.Discard, nil)))
 	api.AIPlugins = aiadapter.NewProviderRegistry()
@@ -162,7 +161,7 @@ func TestAIProviderConfigSavesWithoutSuccessfulConnectionTest(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	engine := core.New(devicescope.Wrap(repo), archive, local.NewBus(), local.NewRealtime(), parser.NewRegistry(parser.JSONParser{}), slog.New(slog.NewTextHandler(io.Discard, nil)))
+	engine := core.New(devicescope.Wrap(repo), archive, local.NewBus(), local.NewRealtime(), nil, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	engine.AI = runtime
 	api := New(config.Config{DevMode: true}, engine, metrics.New(), slog.New(slog.NewTextHandler(io.Discard, nil)))
 	api.AIPlugins = registry
@@ -219,7 +218,7 @@ func TestAIProviderTestDoesNotApplyAndReusesActiveKey(t *testing.T) {
 	}
 	active := ports.AIPluginConfig{Provider: "deepseek", BaseURL: providerServer.URL, Model: "active-model", APIKey: "active-secret"}
 	runtime := &providerConfigTestRuntime{config: active}
-	engine := core.New(devicescope.Wrap(repo), archive, local.NewBus(), local.NewRealtime(), parser.NewRegistry(parser.JSONParser{}), slog.New(slog.NewTextHandler(io.Discard, nil)))
+	engine := core.New(devicescope.Wrap(repo), archive, local.NewBus(), local.NewRealtime(), nil, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	engine.AI = runtime
 	// 新提供的模型端点无需地址白名单即可直接测试。
 	api := New(config.Config{DevMode: true}, engine, metrics.New(), slog.New(slog.NewTextHandler(io.Discard, nil)))
@@ -271,7 +270,7 @@ func TestAIAnalysisJobReportsProgressAndPersistsResult(t *testing.T) {
 		t.Fatal(err)
 	}
 	release := make(chan struct{})
-	engine := core.New(devicescope.Wrap(repo), archive, local.NewBus(), local.NewRealtime(), parser.NewRegistry(parser.JSONParser{}), slog.New(slog.NewTextHandler(io.Discard, nil)))
+	engine := core.New(devicescope.Wrap(repo), archive, local.NewBus(), local.NewRealtime(), nil, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	engine.AIWorkflows, engine.MCPTokens = &localWorkflows{Answer: func(ports.AIWorkflowRequest) (string, error) { <-release; return testAnalysisAnswer, nil }}, localAITokens()
 	api := New(config.Config{DevMode: true}, engine, metrics.New(), slog.New(slog.NewTextHandler(io.Discard, nil)))
 	_, _, err = repo.UpsertAlarm(context.Background(), model.Alarm{ID: "alarm-progress", TenantID: "tenant-a", DeviceID: "device-a", AlarmType: "SMOKE_DETECTED", AlarmLevel: "HIGH", Status: "ACTIVE", LastTriggeredAt: time.Now().UnixMilli()})
@@ -308,7 +307,7 @@ func TestAIAnalysisFailureIsNotSuccessfulProgress(t *testing.T) {
 	ctx := context.Background()
 	repo := memory.NewRepository()
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
-	engine := core.New(devicescope.Wrap(repo), nil, local.NewBus(), local.NewRealtime(), parser.NewRegistry(parser.JSONParser{}), log)
+	engine := core.New(devicescope.Wrap(repo), nil, local.NewBus(), local.NewRealtime(), nil, log)
 	const diagnostic = "private upstream diagnostic"
 	engine.AIWorkflows = &localWorkflows{Answer: func(ports.AIWorkflowRequest) (string, error) {
 		return "", errors.New(diagnostic)
@@ -356,7 +355,7 @@ func TestAIAnalysisProgressCanBeLoadedWithoutJobID(t *testing.T) {
 		t.Fatal(err)
 	}
 	release := make(chan struct{})
-	engine := core.New(devicescope.Wrap(repo), archive, local.NewBus(), local.NewRealtime(), parser.NewRegistry(parser.JSONParser{}), slog.New(slog.NewTextHandler(io.Discard, nil)))
+	engine := core.New(devicescope.Wrap(repo), archive, local.NewBus(), local.NewRealtime(), nil, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	engine.KB = knowledge.NewLocal()
 	engine.AIWorkflows, engine.MCPTokens = &localWorkflows{Answer: func(ports.AIWorkflowRequest) (string, error) { <-release; return testAnalysisAnswer, nil }}, localAITokens()
 	api := New(config.Config{DevMode: true}, engine, metrics.New(), slog.New(slog.NewTextHandler(io.Discard, nil)))
@@ -406,7 +405,7 @@ func TestAIRuleDraftReturnsAnnotatedJSONAndCommentedGengine(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	engine := core.New(devicescope.Wrap(repo), archive, local.NewBus(), local.NewRealtime(), parser.NewRegistry(parser.JSONParser{}), slog.New(slog.NewTextHandler(io.Discard, nil)))
+	engine := core.New(devicescope.Wrap(repo), archive, local.NewBus(), local.NewRealtime(), nil, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	installEndpointWorkflows(engine)
 	engine.Metrics = metrics.New()
 	if err = engine.Start(context.Background()); err != nil {
@@ -455,7 +454,7 @@ func TestHealthInspectionPDFDownload(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	engine := core.New(devicescope.Wrap(repo), archive, local.NewBus(), local.NewRealtime(), parser.NewRegistry(parser.JSONParser{}), slog.New(slog.NewTextHandler(io.Discard, nil)))
+	engine := core.New(devicescope.Wrap(repo), archive, local.NewBus(), local.NewRealtime(), nil, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	engine.Metrics = metrics.New()
 	if err = engine.Start(context.Background()); err != nil {
 		t.Fatal(err)
@@ -540,7 +539,7 @@ func TestHealthInspectionJobCanBeLoadedWithoutJobID(t *testing.T) {
 	release := make(chan struct{})
 	var releaseOnce sync.Once
 	releaseJob := func() { releaseOnce.Do(func() { close(release) }) }
-	engine := core.New(devicescope.Wrap(repo), archive, local.NewBus(), local.NewRealtime(), parser.NewRegistry(parser.JSONParser{}), slog.New(slog.NewTextHandler(io.Discard, nil)))
+	engine := core.New(devicescope.Wrap(repo), archive, local.NewBus(), local.NewRealtime(), nil, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	engine.AIWorkflows, engine.MCPTokens = &localWorkflows{Answer: func(ports.AIWorkflowRequest) (string, error) { <-release; return "巡检建议已生成", nil }}, localAITokens()
 	api := New(config.Config{DevMode: true}, engine, metrics.New(), slog.New(slog.NewTextHandler(io.Discard, nil)))
 	server := newTestHTTPServer(api)
@@ -587,7 +586,7 @@ func TestHealthInspectionJobIsSharedAcrossServerInstances(t *testing.T) {
 	var releaseOnce sync.Once
 	releaseJob := func() { releaseOnce.Do(func() { close(release) }) }
 	defer releaseJob()
-	engine := core.New(devicescope.Wrap(repo), archive, local.NewBus(), local.NewRealtime(), parser.NewRegistry(parser.JSONParser{}), slog.New(slog.NewTextHandler(io.Discard, nil)))
+	engine := core.New(devicescope.Wrap(repo), archive, local.NewBus(), local.NewRealtime(), nil, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	engine.AIWorkflows, engine.MCPTokens = &localWorkflows{Answer: func(ports.AIWorkflowRequest) (string, error) { <-release; return "巡检建议已生成", nil }}, localAITokens()
 	first := New(config.Config{DevMode: true}, engine, metrics.New(), slog.New(slog.NewTextHandler(io.Discard, nil)))
 	second := New(config.Config{DevMode: true}, engine, metrics.New(), slog.New(slog.NewTextHandler(io.Discard, nil)))
@@ -624,7 +623,7 @@ func TestHealthInspectionStaleRunningJobIsMarkedInterrupted(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	engine := core.New(devicescope.Wrap(repo), archive, local.NewBus(), local.NewRealtime(), parser.NewRegistry(parser.JSONParser{}), slog.New(slog.NewTextHandler(io.Discard, nil)))
+	engine := core.New(devicescope.Wrap(repo), archive, local.NewBus(), local.NewRealtime(), nil, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	api := New(config.Config{DevMode: true}, engine, metrics.New(), slog.New(slog.NewTextHandler(io.Discard, nil)))
 	server := newTestHTTPServer(api)
 	defer server.Close()
@@ -822,7 +821,7 @@ func TestUnconfiguredDeepSeekKeepsKnowledgeButDoesNotStartInference(t *testing.T
 		t.Fatal(err)
 	}
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
-	engine := core.New(devicescope.Wrap(memory.NewRepository()), nil, local.NewBus(), local.NewRealtime(), parser.NewRegistry(parser.JSONParser{}), log)
+	engine := core.New(devicescope.Wrap(memory.NewRepository()), nil, local.NewBus(), local.NewRealtime(), nil, log)
 	engine.AI = provider
 	engine.AIWorkflows = &captureWorkflowRuntime{}
 	api := New(config.Config{DevMode: true}, engine, metrics.New(), log)
@@ -849,7 +848,7 @@ func TestWorkflowAPIAndTenantScopedConversation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	engine := core.New(devicescope.Wrap(repo), archive, local.NewBus(), local.NewRealtime(), parser.NewRegistry(parser.JSONParser{}), slog.New(slog.NewTextHandler(io.Discard, nil)))
+	engine := core.New(devicescope.Wrap(repo), archive, local.NewBus(), local.NewRealtime(), nil, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	runtime := &captureWorkflowRuntime{
 		plugins: []ports.AIWorkflowPlugin{
 			{ID: "alarm-handler", Name: "AI Alarm Handler", Enabled: true},
@@ -1050,7 +1049,7 @@ func TestKnowledgeUploadAndTenantScopedList(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	engine := core.New(devicescope.Wrap(repo), archive, local.NewBus(), local.NewRealtime(), parser.NewRegistry(parser.JSONParser{}), slog.New(slog.NewTextHandler(io.Discard, nil)))
+	engine := core.New(devicescope.Wrap(repo), archive, local.NewBus(), local.NewRealtime(), nil, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	engine.KB = knowledge.NewLocal()
 	cfg := config.Load()
 	cfg.JWTSecret = "test-secret-at-least-32-characters"
@@ -1281,7 +1280,7 @@ func TestAIProviderConfigKeepsTheStoredKeyOnAStaleReplica(t *testing.T) {
 		t.Fatal(err)
 	}
 	runtime := &providerConfigTestRuntime{config: stale}
-	engine := core.New(devicescope.Wrap(repo), archive, local.NewBus(), local.NewRealtime(), parser.NewRegistry(parser.JSONParser{}), slog.New(slog.NewTextHandler(io.Discard, nil)))
+	engine := core.New(devicescope.Wrap(repo), archive, local.NewBus(), local.NewRealtime(), nil, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	engine.AI = runtime
 	api := New(config.Config{DevMode: true}, engine, metrics.New(), slog.New(slog.NewTextHandler(io.Discard, nil)))
 	api.SetAIProviderRuntime(runtime)
@@ -1364,7 +1363,7 @@ func TestAIProviderTestOnlyReusesStoredKeyForSameAddress(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	engine := core.New(devicescope.Wrap(repo), archive, local.NewBus(), local.NewRealtime(), parser.NewRegistry(parser.JSONParser{}), slog.New(slog.NewTextHandler(io.Discard, nil)))
+	engine := core.New(devicescope.Wrap(repo), archive, local.NewBus(), local.NewRealtime(), nil, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	engine.AI = runtime
 	api := New(config.Config{DevMode: true}, engine, metrics.New(), slog.New(slog.NewTextHandler(io.Discard, nil)))
 	api.AIPlugins = registry
@@ -1412,7 +1411,7 @@ func TestAIProviderConfigSaveFailureRestoresPreviousEverywhere(t *testing.T) {
 	}
 	runtime := &providerConfigTestRuntime{config: previous}
 	workflow := &providerConfigTestWorkflow{}
-	engine := core.New(devicescope.Wrap(repo), archive, local.NewBus(), local.NewRealtime(), parser.NewRegistry(parser.JSONParser{}), slog.New(slog.NewTextHandler(io.Discard, nil)))
+	engine := core.New(devicescope.Wrap(repo), archive, local.NewBus(), local.NewRealtime(), nil, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	engine.AI = runtime
 	api := New(config.Config{DevMode: true}, engine, metrics.New(), slog.New(slog.NewTextHandler(io.Discard, nil)))
 	api.SetAIProviderRuntime(runtime)
@@ -1466,7 +1465,7 @@ func TestChatRunStatesMissingKnowledgeEvidence(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	engine := core.New(devicescope.Wrap(repo), archive, local.NewBus(), local.NewRealtime(), parser.NewRegistry(parser.JSONParser{}), slog.New(slog.NewTextHandler(io.Discard, nil)))
+	engine := core.New(devicescope.Wrap(repo), archive, local.NewBus(), local.NewRealtime(), nil, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	runtime := &captureWorkflowRuntime{}
 	engine.AIWorkflows = runtime
 	engine.KB = knowledge.NewLocal()
@@ -1496,7 +1495,7 @@ func TestChatConversationsBelongToTheUser(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	engine := core.New(devicescope.Wrap(repo), archive, local.NewBus(), local.NewRealtime(), parser.NewRegistry(parser.JSONParser{}), slog.New(slog.NewTextHandler(io.Discard, nil)))
+	engine := core.New(devicescope.Wrap(repo), archive, local.NewBus(), local.NewRealtime(), nil, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	engine.AIWorkflows = &captureWorkflowRuntime{}
 	engine.AIConversations = repo
 	engine.AIRuns = repo
@@ -1728,7 +1727,7 @@ func TestAutoDiagnosisUsesOneRunWithOptionalKnowledge(t *testing.T) {
 		ctx := context.Background()
 		repo := memory.NewRepository()
 		log := slog.New(slog.NewTextHandler(io.Discard, nil))
-		engine := core.New(devicescope.Wrap(repo), nil, local.NewBus(), local.NewRealtime(), parser.NewRegistry(parser.JSONParser{}), log)
+		engine := core.New(devicescope.Wrap(repo), nil, local.NewBus(), local.NewRealtime(), nil, log)
 		engine.KB = knowledge.NewLocal()
 		var calls atomic.Int32
 		engine.AIWorkflows, engine.MCPTokens = &localWorkflows{Answer: func(ports.AIWorkflowRequest) (string, error) { calls.Add(1); return testAnalysisAnswer, nil }}, localAITokens()

@@ -177,7 +177,7 @@ func TestOpenAPIKeyScopesReportsAndAlarms(t *testing.T) {
 func TestForgedAPIKeysDoNotGrowAccessCaches(t *testing.T) {
 	repo := memory.NewRepository()
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
-	engine := core.New(devicescope.Wrap(repo), nil, local.NewBus(), local.NewRealtime(), parser.NewRegistry(parser.JSONParser{}), log)
+	engine := core.New(devicescope.Wrap(repo), nil, local.NewBus(), local.NewRealtime(), nil, log)
 	api := New(config.Config{DevMode: true, JWTSecret: "forged-key-test-secret-at-least-32-bytes"}, engine, metrics.New(), log)
 	call := func(key string) int {
 		r := httptest.NewRequest("GET", "/api/open/v1/alarms", nil)

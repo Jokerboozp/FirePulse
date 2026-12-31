@@ -1,28 +1,29 @@
-# 设备接入与开放接口说明
+# 设备接入与开放接口
 
-## 1. 统一接入链路
-所有设备报文严格遵守单一数据边界：
+## 设备登记与上报
 
-`RawMessage（原始报文） → 原始归档/索引 → PG Bus 队列 → Parser（Go 协议包 / 内置标准 JSON） → StandardMessage → 状态/规则/告警`
+选择内置标准 JSON 协议 `iot-standard@1.0.0` 或[上传预编译 Go 协议包](PROTOCOL_SDK.md)，绑定设备模板后登记设备。支持独立设备、网关及子设备，子设备可按协议在首次上报时自动登记。
 
-- 原文详情、批量导出与回放（`POST /api/v1/raw-messages/replay`）均以 `rawMessageId` 索引；解析失败保留原文，不伪造标准消息；回放任务自动留痕（支持在「回放记录」中查询），原始报文最多保留 7 天并自动清理。
-- 回放勾选的报文时，提交 `{"mode":"REINGEST","messageIds":["raw-a","raw-c"]}`。数组须包含 1 至 500 个互不重复的原始报文 ID。服务端在当前租户和设备范围内核对全部 ID，按接收时间顺序回放。有报文不可用时整批拒绝。按时间区间回放仍使用 `start`、`end` 和可选的 `deviceId`、`productId`，与 `messageIds` 互斥。
-- 接入协议统一采用预编译 Go 协议包与内置标准 JSON 协议（`iot-standard@1.0.0`），开发打包与 3 步闭环请查阅 [协议包 SDK 开发指南](PROTOCOL_SDK.md)。
-- 支持独立设备、主设备（网关）与子设备接入；主设备下子设备首次上报时支持按协议自动登记。
+| 通道 | 接入方式 |
+|---|---|
+| HTTP | 标准协议使用 `POST /api/v1/device-ingest/standard/:tenantId/:productId/:deviceId/:kind`，其他协议使用 `POST /api/v1/device-ingest/:deviceId`，按设备连接配置鉴权。 |
+| MQTT | 使用 EMQX 或外部 Broker，按设备连接配置中的主题发布。 |
+| TCP / UDP | 协议包实现 `Ingress`，模板启用 `listener`，配置 `network`、`port` 和 `idleTimeoutSec`。平台按协议拆帧并识别设备。 |
 
-- 停用设备模板（含批量停用）会联动停用全部关联设备，操作账户须具备全部设备范围。范围不足时接口在写入前返回 403。
-- 接入批次详情 `GET /api/v1/onboarding/batches/:id` 支持 `page/pageSize` 和 `offset/limit`。每页默认及上限均为 30 条，页码按实际每页条数计算。
+接入批次详情 `GET /api/v1/onboarding/batches/:id` 支持 `page/pageSize` 和 `offset/limit`，每页默认及上限均为 30 条，页码按实际每页条数计算。停用模板会同步停用全部关联设备。单个和批量停用均要求具备全部设备范围，范围不足时在写入前返回 403。
 
-## 2. 传输通道
-- **HTTP 上报**：设备使用产品/设备凭据向平台 HTTP 上报端点提交原始报文。
-- **MQTT 上报**：启用 `--profile emqx` 或外部 MQTT Broker 时，设备按约定主题发布原始报文。
-- **TCP / UDP 直连监听**：使用支持 `Ingress` 能力的 Go 协议包，在产品编辑弹窗中直接开启 `listener` 并填写监听端口（`port`）、协议（`tcp`/`udp`）与空闲超时（`idleTimeoutSec`），平台自动拉起监听端口并完成拆帧、设备识别与解码。
+## 原始报文与回放
 
-## 3. 模拟测试与排障
-平台保留独立的**原始报文**（`raw`）和**模拟测试**（`integration`）前端菜单：
-- 在「模拟测试」可一键准备测试设备并发送正常数据、告警数据、恢复数据与事件报文，实时观察解析状态与告警闭环。
-- 在「原始报文」可按设备、时间、解析状态筛选查看原文与解析结果，支持选中报文批量下载、重新回放与查看回放记录。
+`RawMessage → 归档与索引 → PG Bus → 协议解析 → StandardMessage → 设备状态、规则与告警`
 
-## 4. 外部开放接口（`/api/open/v1`）与 MCP（`/mcp`）
-- `/api/open/v1` 通过平台 API Key 鉴权，绑定具体平台用户并严格继承其租户与 `devicescope` 设备范围，能力只能收窄、不可越权。
-- `/mcp` 与进程内 Eino 工作流共享 `internal/aitools` 只读受控工具集，严格禁止设备控制、告警直接修改或规则自动启用。
+「模拟设备测试」可准备测试设备并发送正常、告警、恢复和事件报文。「原始报文」可核对原文和解析结果。解析失败时保留原文，不生成标准消息。详情、下载和回放均使用原始报文 ID（`rawMessageId`）。可回放的时间范围受[数据保留设置](OPERATIONS.md#数据保留)限制。
+
+调用 `POST /api/v1/raw-messages/replay` 时选择一种范围，执行结果可在「回放记录」查询。
+
+- **按报文回放**时提交 `{"mode":"REINGEST","messageIds":["raw-a","raw-c"]}`。传入 1 至 500 个不重复的原始报文 ID。服务端在当前租户和设备范围内核对全部 ID，按接收时间顺序回放。任一报文不可用会拒绝整批请求。
+- **按时间回放**时传入 `start`、`end` 和可选的 `deviceId`、`productId`，不能同时传 `messageIds`。
+
+## 外部访问
+
+- `/api/open/v1` 的 API Key 绑定平台用户，继承其租户和设备范围，能力只能收窄。方法、路径和操作权限见[接口清单](API.md)。
+- `/mcp` 与 Eino 工作流共享受控工具。查询按授权范围执行，获准保存的规则草稿默认禁用。禁止设备控制、直接修改告警或自动启用规则。

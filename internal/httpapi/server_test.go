@@ -464,7 +464,7 @@ func TestReadinessChecksRequiredDependenciesConcurrently(t *testing.T) {
 	}
 	probe := func(repo ports.Repository, bus ports.EventBus) (int, readiness) {
 		t.Helper()
-		engine := core.New(devicescope.Wrap(repo), archive, bus, local.NewRealtime(), parser.NewRegistry(parser.JSONParser{}), log)
+		engine := core.New(devicescope.Wrap(repo), archive, bus, local.NewRealtime(), nil, log)
 		registry := metrics.New()
 		server := New(config.Config{DevMode: true}, engine, registry, log)
 		w := serve(server, httptest.NewRequest("GET", "/health/ready", nil))

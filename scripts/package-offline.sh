@@ -6,7 +6,6 @@ source "$root/scripts/lib/deployment.sh"
 source "$root/scripts/lib/docker-bootstrap.sh"
 env_file=""
 compose_file="$root/compose.yaml"
-default_profiles=(emqx video embedding reranker protocol-runner)
 deployment_options "$@"
 print_deployment_profiles
 [[ "$target" == generic || "$target" == openeuler-24.03-lts-sp4 ]] || exit 2

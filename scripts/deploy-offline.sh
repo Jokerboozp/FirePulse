@@ -6,7 +6,6 @@ source "$root/scripts/lib/deployment.sh"
 source "$root/scripts/lib/docker-bootstrap.sh"
 env_file="$root/.env.offline"
 compose_file="$root/compose.yaml"
-default_profiles=(emqx video embedding reranker protocol-runner)
 use_env_profiles=1
 deployment_options "$@"
 [ -f "$env_file" ] || { echo '缺少 .env.offline 配置文件。' >&2; exit 1; }
