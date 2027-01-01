@@ -7,6 +7,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"iot-platform/internal/model"
 	"iot-platform/internal/ruleflow"
+	"strconv"
 	"time"
 )
 
@@ -61,7 +62,7 @@ func (a *app) startFlows() {
 		return s.Dispatch(ctx, m, "trigger.telemetry", "", "", 0)
 	}
 	a.engine.OnState = func(ctx context.Context, v model.DeviceState) error {
-		return s.Dispatch(ctx, model.StandardMessage{TenantID: v.TenantID, ProductID: v.ProductID, DeviceID: v.DeviceID, MessageID: v.LastMessageID + "_" + v.BusinessStatus, Timestamp: v.LastSeenAt, Properties: map[string]any{"businessStatus": v.BusinessStatus, "connectionStatus": v.ConnectionStatus}}, "trigger.device_state", v.BusinessStatus, "", 0)
+		return s.Dispatch(ctx, model.StandardMessage{TenantID: v.TenantID, ProductID: v.ProductID, DeviceID: v.DeviceID, MessageID: v.LastMessageID + "_" + v.BusinessStatus + "_" + strconv.FormatInt(v.Version, 10), Timestamp: v.LastSeenAt, Properties: map[string]any{"businessStatus": v.BusinessStatus, "connectionStatus": v.ConnectionStatus}}, "trigger.device_state", v.BusinessStatus, "", 0)
 	}
 	if !a.cfg.API() {
 		return

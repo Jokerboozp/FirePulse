@@ -300,7 +300,18 @@ function toggle() {
     const f = flow.value
     if (f.status !== 'ENABLED' && JSON.stringify(graph()) !== savedGraph) return UiMessage.warning('请先保存当前修改')
     if (f.status !== 'ENABLED' && !window.confirm('确认启用已保存的流？联动动作将真实执行。')) return
-    load(await post('/status', { id: f.id, revision: f.revision, enabled: f.status !== 'ENABLED' }))
+    const updated = await post('/status', { id: f.id, revision: f.revision, enabled: f.status !== 'ENABLED' })
+    if (flow.value.id === updated.id) {
+      if (JSON.stringify(graph()) === savedGraph) load(updated)
+      else {
+        // 停用不能丢掉未保存的编辑，撤销时也沿用服务端新版本。
+        for (const item of [flow.value, ...undo.value, ...redo.value]) {
+          item.status = updated.status
+          item.revision = updated.revision
+        }
+        savedGraph = JSON.stringify(updated)
+      }
+    }
     await refresh()
   })
 }

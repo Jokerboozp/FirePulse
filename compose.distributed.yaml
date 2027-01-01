@@ -86,14 +86,25 @@ services:
     volumes: ["cache:/data"]
   emqx:
     image: emqx/emqx:5.8.6
+  web:
+    build: ./iot_front
+    image: firepulse-distributed-web:local
+    restart: unless-stopped
+    depends_on: [api, ingestor]
+    environment:
+      IOT_API_UPSTREAM: api:8081
+    volumes:
+      - ./deploy/distributed-proxy.conf:/etc/nginx/conf.d/distributed.conf:ro
+    ports:
+      - "127.0.0.1:${FP_WEB_PORT:-18080}:8080"
+      - "127.0.0.1:${FP_API_PORT:-18081}:8081"
+      - "127.0.0.1:${FP_INGEST_PORT:-18082}:8082"
   api:
     <<: *role
     environment: {<<: *env, IOT_PROCESS_ROLE: api}
-    ports: ["127.0.0.1:18081:8081"]
   ingestor:
     <<: *role
     environment: {<<: *env, IOT_PROCESS_ROLE: ingestor}
-    ports: ["127.0.0.1:18082:8081"]
   processor:
     <<: *role
     environment: {<<: *env, IOT_PROCESS_ROLE: processor}

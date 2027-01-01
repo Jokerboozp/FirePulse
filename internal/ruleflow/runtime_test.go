@@ -5,10 +5,15 @@ import (
 	"encoding/json"
 	"errors"
 	"iot-platform/internal/adapters/memory"
+	"iot-platform/internal/core"
 	"iot-platform/internal/model"
 	"iot-platform/internal/onboarding"
+	"os"
 	"testing"
 	"time"
+
+	"gorm.io/driver/postgres"
+	"gorm.io/gorm"
 )
 
 func TestSpatialDryRunIsolationAndBoundaries(t *testing.T) {
@@ -206,6 +211,70 @@ func TestDeviceCommandActionRespectsDispatchStatusAndEmptyData(t *testing.T) {
 		}
 		if !empty && (port != "fail" || err == nil) {
 			t.Fatalf("UNKNOWN command status must take fail branch: port=%s err=%v", port, err)
+		}
+	}
+}
+
+func TestAlarmEventProductFilter(t *testing.T) {
+	ctx := t.Context()
+	r := memory.NewRepository()
+	if err := r.SaveProduct(ctx, model.Product{TenantID: "t", ID: "p", Category: "heat_detector"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.SaveManagedDevice(ctx, model.ManagedDevice{TenantID: "t", ID: "d", ProductID: "p"}); err != nil {
+		t.Fatal(err)
+	}
+	s := Service{Engine: &core.Engine{Repo: r}}
+	p, err := Compile(Flow{Tenant: "t", Name: "告警联动", Nodes: []Node{{ID: "in", Type: "trigger.alarm_event", Config: Config{Product: "p", Category: "heat_detector"}}, {ID: "out", Type: "action.alarm"}}, Edges: []Edge{{"edge", "in", "out", "out"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		f := s.Frame(ctx, model.StandardMessage{TenantID: "t", DeviceID: "d"}, "trigger.alarm_event", "ACTIVE")
+		tr, err := s.DryRun(ctx, p, f)
+		if err != nil || len(tr) != 2 {
+			t.Fatalf("alarm product: %+v %v", tr, err)
+		}
+	}
+}
+
+func TestCameraFailureSurvivesTaskRetry(t *testing.T) {
+	dsn := os.Getenv("IOT_TEST_POSTGRES_DSN")
+	if dsn == "" {
+		t.Skip("IOT_TEST_POSTGRES_DSN not configured")
+	}
+	db, err := gorm.Open(postgres.Open(dsn), &gorm.Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pool, err := db.DB()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	tx := db.Begin()
+	defer tx.Rollback()
+	if err := tx.Exec(`CREATE TEMP TABLE rule_flow_timer AS SELECT 'job'::text AS id, 1 AS attempts, 0 AS completed_at, '{}'::jsonb AS effects`).Error; err != nil {
+		t.Fatal(err)
+	}
+	ctx := t.Context()
+	repo := memory.NewRepository()
+	a, _, err := repo.UpsertAlarm(ctx, model.Alarm{ID: "a", TenantID: "t", DeviceID: "d"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	shots := 0
+	s := Service{DB: tx, Engine: &core.Engine{Repo: repo, CaptureAlarmSnapshot: func(context.Context, model.Alarm) error {
+		shots++
+		return errors.New("offline")
+	}}}
+	frame := Frame{taskID: "job", attempt: 1, AlarmID: a.ID}
+	plan := &Plan{Flow: Flow{Tenant: "t"}}
+	cam := Node{ID: "cam", Type: "action.camera", Config: Config{Mode: "SNAPSHOT"}}
+	for i := 0; i < 2; i++ {
+		port, err := s.executeAction(ctx, plan, cam, &frame)
+		if port != "out" || err == nil || err.Error() != "offline" || shots != 1 {
+			t.Fatalf("camera: port=%s err=%v shots=%d", port, err, shots)
 		}
 	}
 }

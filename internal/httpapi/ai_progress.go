@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"github.com/redis/go-redis/v9"
 	"iot-platform/internal/aiworkflow"
 	"iot-platform/internal/devicescope"
 	"iot-platform/internal/logkey"
@@ -128,11 +129,15 @@ func (s *Server) runAIAnalysisJob(job model.AlarmAnalysisJob, identity ports.AIR
 		},
 		func(analysis model.AIAnalysis, err error) {
 			if key != "" && (err != nil || analysis.Status == "failed") {
-				s.autoDiagMu.Lock()
-				if s.autoDiagStorm[key].alarmID == job.AlarmID {
-					delete(s.autoDiagStorm, key)
+				if s.DiagnosisCache != nil {
+					s.undoSharedDiagnosis(key, "", job.AlarmID)
+				} else {
+					s.autoDiagMu.Lock()
+					if s.autoDiagStorm[key].alarmID == job.AlarmID {
+						delete(s.autoDiagStorm, key)
+					}
+					s.autoDiagMu.Unlock()
 				}
-				s.autoDiagMu.Unlock()
 			}
 			s.finishAIAnalysisJob(job, analysis, err, key != "")
 		},
@@ -380,43 +385,18 @@ func (s *Server) runGuardedAutoDiagnosis(ctx context.Context, alarm model.Alarm)
 		areaKey = alarm.TenantID + "\x00" + strings.TrimSpace(alarm.Location.BuildingID)
 	}
 	now := time.Now().UnixMilli()
-	s.autoDiagMu.Lock()
-	if s.autoDiagStorm == nil {
-		s.autoDiagStorm = map[string]autoDiagnosis{}
+	primary, capped, err := s.reserveDiagnosis(ctx, stormKey, areaKey, alarm.ID, now)
+	if err != nil {
+		return err
 	}
-	if s.autoDiagArea == nil {
-		s.autoDiagArea = map[string][]int64{}
-	}
-	if last, ok := s.autoDiagStorm[stormKey]; ok && now-last.at < autoDiagnosisStormWindowMs {
-		s.autoDiagMu.Unlock()
-		if last.alarmID != alarm.ID {
-			s.engine.RecordAudit(ctx, model.AuditLog{TenantID: alarm.TenantID, Actor: "auto-diagnosis", Action: "ai.alarm-analysis.group", TargetType: "alarm", TargetID: alarm.ID, Details: map[string]any{"primaryAlarmId": last.alarmID}, CreatedAt: now})
+	if primary != "" || capped {
+		if capped {
+			s.engine.RecordAudit(ctx, model.AuditLog{TenantID: alarm.TenantID, Actor: "auto-diagnosis", Action: "ai.alarm-analysis.storm-capped", TargetType: "alarm", TargetID: alarm.ID, Details: map[string]any{"areaKey": areaKey, "windowMs": autoDiagnosisStormWindowMs}, CreatedAt: now})
+		} else if primary != alarm.ID {
+			s.engine.RecordAudit(ctx, model.AuditLog{TenantID: alarm.TenantID, Actor: "auto-diagnosis", Action: "ai.alarm-analysis.group", TargetType: "alarm", TargetID: alarm.ID, Details: map[string]any{"primaryAlarmId": primary}, CreatedAt: now})
 		}
 		return nil
 	}
-	recentArea := s.autoDiagArea[areaKey][:0]
-	for _, ts := range s.autoDiagArea[areaKey] {
-		if now-ts < autoDiagnosisStormWindowMs {
-			recentArea = append(recentArea, ts)
-		}
-	}
-	if len(recentArea) >= autoDiagnosisAreaStormCap {
-		s.autoDiagArea[areaKey] = recentArea
-		s.autoDiagMu.Unlock()
-		s.engine.RecordAudit(ctx, model.AuditLog{TenantID: alarm.TenantID, Actor: "auto-diagnosis", Action: "ai.alarm-analysis.storm-capped", TargetType: "alarm", TargetID: alarm.ID, Details: map[string]any{"areaKey": areaKey, "windowMs": autoDiagnosisStormWindowMs}, CreatedAt: now})
-		return nil
-	}
-	if len(s.autoDiagStorm) > 2048 {
-		for k, ts := range s.autoDiagStorm {
-			if now-ts.at >= autoDiagnosisStormWindowMs {
-				delete(s.autoDiagStorm, k)
-			}
-		}
-	}
-	s.autoDiagStorm[stormKey] = autoDiagnosis{now, alarm.ID}
-	s.autoDiagArea[areaKey] = append(recentArea, now)
-	s.autoDiagMu.Unlock()
-
 	identity := ports.AIRunIdentity{
 		TenantID: alarm.TenantID,
 		Username: "auto-diagnosis",
@@ -430,8 +410,12 @@ func (s *Server) runGuardedAutoDiagnosis(ctx context.Context, alarm model.Alarm)
 	}
 	job, err := s.startAIAnalysisJob(ctx, alarm.TenantID, alarm.ID, "auto-diagnosis", scope, identity)
 	if err != nil || job.Actor != "auto-diagnosis" {
-		s.releaseDiagnosis(stormKey, now)
-		s.releaseAreaStormSlot(areaKey, now)
+		if s.DiagnosisCache != nil {
+			s.undoSharedDiagnosis(stormKey, areaKey, alarm.ID)
+		} else {
+			s.releaseDiagnosis(stormKey, now)
+			s.releaseAreaStormSlot(areaKey, now)
+		}
 	}
 	if err != nil && s.log != nil {
 		s.log.Warn("auto alarm diagnosis skipped", logkey.Tenant, alarm.TenantID, "alarmId", alarm.ID, "error", err)
@@ -493,4 +477,77 @@ func (e *runEstimate) observe(elapsed int64) {
 		current = e.fallback.Milliseconds()
 	}
 	e.ms = min(max((current*3+elapsed)/4, 5000), 180000)
+}
+
+// Redis 统一使用服务端时间，在一个原子操作内完成同源抑制和区域滑窗限额。
+var reserveDiagnosisScript = redis.NewScript(`
+local primary = redis.call('GET', KEYS[1])
+if primary then return primary end
+local t = redis.call('TIME')
+local now = t[1]*1000+math.floor(t[2]/1000)
+redis.call('ZREMRANGEBYSCORE',KEYS[2],'-inf',now-ARGV[2])
+if redis.call('ZCARD',KEYS[2]) >= tonumber(ARGV[3]) then return '' end
+redis.call('ZADD',KEYS[2],now,ARGV[1])
+redis.call('PEXPIRE',KEYS[2],ARGV[2])
+redis.call('SET',KEYS[1],ARGV[1],'PX',ARGV[2])
+return 1`)
+
+var undoDiagnosis = redis.NewScript(`
+if redis.call('GET',KEYS[1])==ARGV[1] then
+ redis.call('DEL',KEYS[1])
+ if #KEYS==2 then redis.call('ZREM',KEYS[2],ARGV[1]) end
+end
+return 1`)
+
+func (s *Server) undoSharedDiagnosis(storm, area, id string) {
+	keys := []string{"fp:diag:" + storm}
+	if area != "" {
+		keys = append(keys, "fp:area:"+area)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	if err := undoDiagnosis.Run(ctx, s.DiagnosisCache, keys, id).Err(); err != nil && s.log != nil {
+		s.log.Warn("release diagnosis reservation", "error", err)
+	}
+}
+
+func (s *Server) reserveDiagnosis(ctx context.Context, stormKey, areaKey, id string, now int64) (primary string, capped bool, err error) {
+	if s.DiagnosisCache != nil {
+		v, e := reserveDiagnosisScript.Run(ctx, s.DiagnosisCache, []string{"fp:diag:" + stormKey, "fp:area:" + areaKey}, id, autoDiagnosisStormWindowMs, autoDiagnosisAreaStormCap).Result()
+		if e != nil {
+			return "", false, e
+		}
+		if prior, ok := v.(string); ok {
+			return prior, prior == "", nil
+		}
+		return "", false, nil
+	}
+	s.autoDiagMu.Lock()
+	defer s.autoDiagMu.Unlock()
+	if s.autoDiagStorm == nil {
+		s.autoDiagStorm = map[string]autoDiagnosis{}
+		s.autoDiagArea = map[string][]int64{}
+	}
+	if last, ok := s.autoDiagStorm[stormKey]; ok && now-last.at < autoDiagnosisStormWindowMs {
+		return last.alarmID, false, nil
+	}
+	recent := s.autoDiagArea[areaKey][:0]
+	for _, at := range s.autoDiagArea[areaKey] {
+		if now-at < autoDiagnosisStormWindowMs {
+			recent = append(recent, at)
+		}
+	}
+	if len(recent) >= autoDiagnosisAreaStormCap {
+		return "", true, nil
+	}
+	if len(s.autoDiagStorm) > 2048 {
+		for k, v := range s.autoDiagStorm {
+			if now-v.at >= autoDiagnosisStormWindowMs {
+				delete(s.autoDiagStorm, k)
+			}
+		}
+	}
+	s.autoDiagStorm[stormKey] = autoDiagnosis{now, id}
+	s.autoDiagArea[areaKey] = append(recent, now)
+	return "", false, nil
 }

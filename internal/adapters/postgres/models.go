@@ -868,12 +868,14 @@ type ruleFlowRow struct {
 func (ruleFlowRow) TableName() string { return "rule_flow" }
 
 type ruleFlowTimerRow struct {
-	ID       string `gorm:"primaryKey"`
-	TenantID string `gorm:"not null"`
-	FlowID   string `gorm:"not null"`
-	DueAt    int64  `gorm:"not null"`
-	Attempts int    `gorm:"not null;default:0"`
-	Body     []byte `gorm:"type:jsonb;not null"`
+	CompletedAt int64  `gorm:"not null;default:0;autoCreateTime:false;autoUpdateTime:false"`
+	Effects     []byte `gorm:"type:jsonb;not null;default:'{}'"`
+	ID          string `gorm:"primaryKey"`
+	TenantID    string `gorm:"not null"`
+	FlowID      string `gorm:"not null"`
+	DueAt       int64  `gorm:"not null"`
+	Attempts    int    `gorm:"not null;default:0"`
+	Body        []byte `gorm:"type:jsonb;not null"`
 }
 
 func (ruleFlowTimerRow) TableName() string { return "rule_flow_timer" }

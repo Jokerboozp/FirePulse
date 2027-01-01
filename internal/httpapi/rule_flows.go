@@ -172,7 +172,12 @@ func (s *Server) flowRequest(w http.ResponseWriter, r *http.Request) {
 		f.Origin = "MANUAL"
 	}
 	f.Tenant = t
+	// 停用仅更新已保存的版本，即使关联设备已移除或视频插件已关闭也必须允许停止。
+	disabling := path == "/status" && f.Status == "DISABLED"
 	for _, n := range f.Nodes {
+		if disabling {
+			break
+		}
 		if n.Type == "action.device_cmd" {
 			if path == "/ai-draft" || c.ManagedUser && !slices.Contains(c.Permissions, "POST /api/v2/device-access-profiles/:id/devices/:deviceId/commands") {
 				problem(w, 403, "缺少设备控制授权")

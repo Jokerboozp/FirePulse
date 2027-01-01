@@ -131,9 +131,10 @@ func Run() {
 	defer cancel()
 	a.cancel = cancel
 	a.openStorage()
+	a.plugins = plugin.NewRegistry(cfg.EnabledPlugins)
 	a.openMessaging()
 	a.buildEngine()
-	a.plugins = plugin.NewRegistry(cfg.EnabledPlugins)
+
 	a.engine.Plugins = a.plugins
 	aiworkflow.RegisterDefaultPlugins(a.plugins, a.engine)
 	endpoint.SetLocalHosts(cfg.LocalAIHosts)
@@ -323,6 +324,9 @@ func (a *app) connectMQTT() {
 			{Permission: "allow", Action: "subscribe", Topic: "/iot/raw/#"},
 			{Permission: "allow", Action: "subscribe", Topic: "/iot/device/state/#"},
 			{Permission: "allow", Action: "publish", Topic: "/iot/#"},
+		}
+		if cfg.API() && a.plugins.Enabled("rule-flow") {
+			acl = append(acl, auth.ACLRule{Permission: "allow", Action: "publish", Topic: "fp/northbound/#"})
 		}
 		credentials = func() (string, string) {
 			token, err := manager.IssueWithACL("iot-platform", "system", "service", nil, acl, time.Hour)
@@ -598,6 +602,9 @@ func (a *app) startAPI() {
 	fatal(log, "install engine dependencies", a.engine.Install(a.deps))
 	a.api = httpapi.NewWithPlugins(cfg, a.engine, a.registry, log, a.plugins)
 	a.api.SetRateLimiter(a.limits)
+	if a.plane != nil {
+		a.api.DiagnosisCache = a.plane.cache
+	}
 	a.startFlows()
 
 	if cfg.API() && cfg.Notify.Enabled && a.plugins.Enabled("notifications") {

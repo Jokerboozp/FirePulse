@@ -12,6 +12,8 @@ import (
 )
 
 type Frame struct {
+	taskID                                 string
+	attempt                                int
 	Message                                model.StandardMessage
 	Location                               model.AlarmLocation
 	Category, Name, Source, Event, AlarmID string
@@ -26,6 +28,7 @@ type window struct {
 }
 
 type metadata struct {
+	ProductID      string
 	Location       model.AlarmLocation
 	Category, Name string
 	Expiry         time.Time
@@ -37,7 +40,8 @@ func (s *Service) Frame(ctx context.Context, m model.StandardMessage, source, ev
 	s.metaMu.RLock()
 	meta := s.meta[key]
 	s.metaMu.RUnlock()
-	if time.Now().Before(meta.Expiry) {
+	if time.Now().Before(meta.Expiry) && meta.ProductID != "" && (m.ProductID == "" || meta.ProductID == m.ProductID) {
+		m.ProductID = meta.ProductID
 		f.Location = meta.Location
 		f.Category = meta.Category
 		f.Name = meta.Name
@@ -47,19 +51,23 @@ func (s *Service) Frame(ctx context.Context, m model.StandardMessage, source, ev
 				f.Location = *l
 			}
 		}
-		if p, err := s.Engine.Repo.GetProduct(ctx, m.TenantID, m.ProductID); err == nil {
-			f.Category = p.Category
-		}
 		if d, err := s.Engine.Repo.GetManagedDevice(ctx, m.TenantID, m.DeviceID); err == nil {
 			f.Name = d.Name
+			if m.ProductID == "" {
+				m.ProductID = d.ProductID
+			}
+		}
+		if p, err := s.Engine.Repo.GetProduct(ctx, m.TenantID, m.ProductID); err == nil {
+			f.Category = p.Category
 		}
 		s.metaMu.Lock()
 		if s.meta == nil || len(s.meta) > 100000 {
 			s.meta = map[string]metadata{}
 		}
-		s.meta[key] = metadata{f.Location, f.Category, f.Name, time.Now().Add(15 * time.Second)}
+		s.meta[key] = metadata{m.ProductID, f.Location, f.Category, f.Name, time.Now().Add(15 * time.Second)}
 		s.metaMu.Unlock()
 	}
+	f.Message.ProductID = m.ProductID
 	f.Message.Properties = maps.Clone(m.Properties)
 	if f.Message.Properties == nil {
 		f.Message.Properties = map[string]any{}
@@ -349,7 +357,7 @@ func (s *Service) walk(ctx context.Context, p *Plan, initial Frame, resume strin
 			if f.Hops >= 3 || s.MaxHops > 0 && f.Hops >= s.MaxHops {
 				port = "LOOP_ABORTED"
 			} else if !dry {
-				port, err = s.act(ctx, p, n, &f)
+				port, err = s.executeAction(ctx, p, n, &f)
 			} else if n.Type == "action.northbound" || n.Type == "action.device_cmd" {
 				port = "success"
 			}

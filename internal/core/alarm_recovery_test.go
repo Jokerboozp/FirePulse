@@ -956,3 +956,35 @@ func TestGatewayRecoveryRechecksStillSilentChildOfflineAlarm(t *testing.T) {
 		t.Fatalf("expected independent offline alarm after gateway recovery, state=%+v alarms=%d err=%v", chState, len(alarms), err)
 	}
 }
+
+func TestArchivedBatchRestoresUnflushedState(t *testing.T) {
+	ctx := t.Context()
+	e, repo := newTestEngine(t)
+	e.SubmitRaw = func(context.Context, []model.RawMessage) error { return nil }
+	calls := 0
+	e.OnTelemetry = func(context.Context, model.StandardMessage) error { calls++; return nil }
+	first := standardTestReport("first", "t", "p", "d", "property", 1000, `{"temp":20}`)
+	last := standardTestReport("last", "t", "p", "d", "property", 3000, `{"temp":22}`)
+	if _, err := e.ProcessBatch(ctx, []model.RawMessage{first, last}, &StateCoalescer{Limit: 100}); err != nil {
+		t.Fatal(err)
+	}
+	// 模拟归档成功后进程退出，丢掉旧合并器中的待写状态。
+	fresh := StateCoalescer{Limit: 100, Write: func(ctx context.Context, states []model.DeviceState) ([]model.DeviceState, error) {
+		for _, v := range states {
+			if ok, err := repo.UpsertDeviceStateIf(ctx, v); err != nil || !ok {
+				t.Fatalf("restore: %v %v", ok, err)
+			}
+		}
+		return nil, nil
+	}}
+	if _, err := e.ProcessBatchSkip(ctx, []model.RawMessage{last}, &fresh, map[[3]string]bool{{"t", "d", last.MessageID}: true}); err != nil {
+		t.Fatal(err)
+	}
+	if err := fresh.Flush(ctx, e); err != nil {
+		t.Fatal(err)
+	}
+	v, err := repo.GetDeviceState(ctx, "t", "d")
+	if err != nil || v.LastSeenAt != 3000 || calls != 2 {
+		t.Fatalf("lastSeenAt=%d calls=%d err=%v", v.LastSeenAt, calls, err)
+	}
+}

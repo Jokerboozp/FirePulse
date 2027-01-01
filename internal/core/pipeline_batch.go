@@ -77,8 +77,8 @@ func (e *Engine) ProcessBatch(ctx context.Context, raws []model.RawMessage, stat
 	return e.ProcessBatchSkip(ctx, raws, states, nil)
 }
 
-// ProcessBatchSkip 批量解析并执行业务规则；skip 中已命中的报文仅完成解码供存储补写，
-// 不重复触发告警、规则流或设备状态变更。
+// ProcessBatchSkip 批量解析并执行业务规则；已归档的报文跳过规则副作用。
+// ClickHouse 先于状态批次落盘，恢复时仍需合并设备状态。
 func (e *Engine) ProcessBatchSkip(ctx context.Context, raws []model.RawMessage, states *StateCoalescer, skip map[[3]string]bool) ([]Decoded, error) {
 	out := make([]Decoded, 0, len(raws))
 	decoded := e.decodeGroups(ctx, raws)
@@ -127,9 +127,9 @@ func (e *Engine) ProcessBatchSkip(ctx context.Context, raws []model.RawMessage, 
 					if err = e.applyStandard(ctx, *m, components); err != nil {
 						return nil, err
 					}
-					if err = states.Update(ctx, e, *m); err != nil {
-						return nil, err
-					}
+				}
+				if err = states.Update(ctx, e, *m); err != nil {
+					return nil, err
 				}
 			}
 		}

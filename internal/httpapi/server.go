@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"github.com/redis/go-redis/v9"
 
 	aiadapter "iot-platform/internal/adapters/ai"
 	"iot-platform/internal/aiworkflow"
@@ -73,6 +74,7 @@ type Server struct {
 	access             accessCache
 	aiManifestStore    ports.AIWorkflowManifestStore
 	plugins            *plugin.Registry
+	DiagnosisCache     *redis.Client
 	autoDiagMu         sync.Mutex
 	autoDiagStorm      map[string]autoDiagnosis
 	autoDiagArea       map[string][]int64
