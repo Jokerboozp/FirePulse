@@ -109,7 +109,7 @@ func (r *Repository) deleteResource(ctx context.Context, tenant, kind, id, detac
 			},
 			"product": {
 				"SELECT EXISTS(SELECT 1 FROM device_registry WHERE tenant_id=$1 AND product_id=$2)",
-				"SELECT EXISTS(SELECT 1 FROM device_access_profile WHERE tenant_id=$1 AND (product_id=$2 OR body->'childProducts' @> jsonb_build_array(jsonb_build_object('productId',$2::text))))",
+				"SELECT EXISTS(SELECT 1 FROM device_access_profile WHERE tenant_id=$1 AND (product_id=$2 OR EXISTS(SELECT 1 FROM jsonb_array_elements(COALESCE(body->'childProducts','[]'::jsonb)) elem WHERE elem->>'productId'=$2)))",
 				"SELECT EXISTS(SELECT 1 FROM ai_knowledge_doc WHERE tenant_id=$1 AND product_id=$2)",
 				"SELECT EXISTS(SELECT 1 FROM ai_workflow_knowledge_binding WHERE tenant_id=$1 AND jsonb_exists(body->'productIds', $2))",
 				"SELECT EXISTS(SELECT 1 FROM alarm_rule WHERE tenant_id=$1 AND body->>'productId'=$2)",

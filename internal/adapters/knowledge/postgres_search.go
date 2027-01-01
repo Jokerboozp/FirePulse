@@ -49,7 +49,7 @@ func (p *Postgres) SearchKnowledge(ctx context.Context, input ports.KnowledgeSea
 	// 空集预检、语义检索与词法检索共用完全一致的范围过滤条件；
 	// 若授权范围内无分片则直接返回，无需调用 Embedding API。
 	versionLiteral := "'" + strings.ReplaceAll(version, "'", "''") + "'"
-	where := fmt.Sprintf(`version_id=%s AND tenant_id=$1 AND ($2='' OR workflow_id=$2) AND (cardinality($3::text[])=0 OR lower(product_id)=ANY($3::text[])) AND (cardinality($4::text[])=0 OR lower(category)=ANY($4::text[])) AND tags @> $5::text[] AND EXISTS(SELECT 1 FROM ai_knowledge_doc d WHERE d.id=ai_knowledge_chunk.document_id AND d.tenant_id=ai_knowledge_chunk.tenant_id AND d.workflow_id=ai_knowledge_chunk.workflow_id AND d.status<>'DELETING')`, versionLiteral)
+	where := fmt.Sprintf(`version_id=%s AND tenant_id=$1 AND ($2='' OR workflow_id=$2) AND (cardinality($3::text[])=0 OR lower(product_id)=ANY($3::text[])) AND (cardinality($4::text[])=0 OR lower(category)=ANY($4::text[])) AND (cardinality($5::text[])=0 OR NOT EXISTS(SELECT 1 FROM unnest($5::text[]) AS req_tag WHERE NOT (req_tag = ANY(tags)))) AND EXISTS(SELECT 1 FROM ai_knowledge_doc d WHERE d.id=ai_knowledge_chunk.document_id AND d.tenant_id=ai_knowledge_chunk.tenant_id AND d.workflow_id=ai_knowledge_chunk.workflow_id AND d.status<>'DELETING')`, versionLiteral)
 	args := []any{input.TenantID, input.WorkflowID, postgres.TextArray(normalizedValues(input.ProductIDs)), postgres.TextArray(normalizedValues(input.Categories)), postgres.TextArray(normalizedValues(input.Tags))}
 	var searchable bool
 	if err = p.db.WithContext(ctx).Raw(`SELECT EXISTS(SELECT 1 FROM ai_knowledge_chunk WHERE `+where+`)`, args...).Row().Scan(&searchable); err != nil {

@@ -279,7 +279,7 @@ func (p *Postgres) createVersion(ctx context.Context, tx *gorm.DB, status string
 	return id, nil
 }
 
-const initialRebuildCheckSQL = `SELECT EXISTS(SELECT 1 FROM ai_knowledge_doc WHERE status<>'DELETING' AND (status='INDEXED' OR metadata @> '{"rebuildRequired":true}'::jsonb))`
+const initialRebuildCheckSQL = `SELECT EXISTS(SELECT 1 FROM ai_knowledge_doc WHERE status<>'DELETING' AND (status='INDEXED' OR metadata->>'rebuildRequired'='true'))`
 
 func (p *Postgres) NeedsRebuild(ctx context.Context) (bool, error) {
 	if err := p.configured(); err != nil {
@@ -300,7 +300,7 @@ func (p *Postgres) NeedsRebuild(ctx context.Context) (bool, error) {
 		return true, nil
 	}
 	var missing bool
-	err = p.db.WithContext(ctx).Raw(`SELECT EXISTS(SELECT 1 FROM ai_knowledge_doc d WHERE d.status<>'DELETING' AND (d.status='INDEXED' OR d.metadata @> '{"rebuildRequired":true}'::jsonb) AND NOT EXISTS(SELECT 1 FROM ai_knowledge_chunk c WHERE c.version_id=$1 AND c.tenant_id=d.tenant_id AND c.workflow_id=d.workflow_id AND c.document_id=d.id))`, id).Row().Scan(&missing)
+	err = p.db.WithContext(ctx).Raw(`SELECT EXISTS(SELECT 1 FROM ai_knowledge_doc d WHERE d.status<>'DELETING' AND (d.status='INDEXED' OR d.metadata->>'rebuildRequired'='true') AND NOT EXISTS(SELECT 1 FROM ai_knowledge_chunk c WHERE c.version_id=$1 AND c.tenant_id=d.tenant_id AND c.workflow_id=d.workflow_id AND c.document_id=d.id))`, id).Row().Scan(&missing)
 	return missing, err
 }
 
@@ -323,7 +323,7 @@ func (p *Postgres) RebuildDocumentIDs(ctx context.Context) (map[string]bool, err
 	return ids, rows.Err()
 }
 
-const rebuildDocumentCondition = `d.status='INDEXED' OR d.metadata @> '{"rebuildRequired":true}'::jsonb OR EXISTS(SELECT 1 FROM ai_knowledge_chunk old_chunk JOIN ai_knowledge_index_version old_version ON old_version.id=old_chunk.version_id AND old_version.status='active' WHERE old_chunk.document_id=d.id AND old_chunk.tenant_id=d.tenant_id AND old_chunk.workflow_id=d.workflow_id)`
+const rebuildDocumentCondition = `d.status='INDEXED' OR d.metadata->>'rebuildRequired'='true' OR EXISTS(SELECT 1 FROM ai_knowledge_chunk old_chunk JOIN ai_knowledge_index_version old_version ON old_version.id=old_chunk.version_id AND old_version.status='active' WHERE old_chunk.document_id=d.id AND old_chunk.tenant_id=d.tenant_id AND old_chunk.workflow_id=d.workflow_id)`
 
 // ResetIndex 开启一个新的替换版本，期间线上活跃版本保持不受影响。
 // 调用方须通过 KnowledgeReindexStore 的锁串行化整个重建流程。
