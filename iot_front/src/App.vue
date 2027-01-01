@@ -13,7 +13,6 @@ import {
   Network,
   PanelLeftClose,
   PanelLeftOpen,
-  Search,
   Settings2,
   Sun,
   X
@@ -66,13 +65,13 @@ const navOpen = ref(false)
 watch(narrow, value => {
   if (!value) navOpen.value = false
 })
-// 窄屏抽屉导航：打开时聚焦菜单搜索框，关闭时把焦点还给打开按钮，键盘与读屏用户不会丢失位置。
-const menuSearch = ref(null)
+// 窄屏抽屉导航：打开时聚焦关闭按钮，关闭时把焦点还给打开按钮，键盘与读屏用户不会丢失位置。
+const navClose = ref(null)
 const navToggle = ref(null)
 watch(navOpen, async (open, wasOpen) => {
   if (!narrow.value || open === wasOpen) return
   await nextTick()
-  if (open) menuSearch.value?.focus()
+  if (open) navClose.value?.focus()
   else navToggle.value?.focus()
 })
 const contentArea = ref(null)
@@ -99,26 +98,6 @@ const visibleGroups = computed(() =>
   menuGroups.map(group => ({ ...group, items: group.items.filter(navigable) })).filter(group => group.items.length)
 )
 const firstAllowedPage = () => visibleGroups.value[0]?.items[0] || ''
-// 侧栏菜单按名称或分组筛选；回车打开第一个匹配项。
-const menuQuery = ref('')
-const shownGroups = computed(() => {
-  const query = menuQuery.value.trim().toLowerCase()
-  if (!query) return visibleGroups.value
-  return visibleGroups.value
-    .map(group => ({
-      ...group,
-      items: group.label.toLowerCase().includes(query)
-        ? group.items
-        : group.items.filter(name => pages[name].title.toLowerCase().includes(query))
-    }))
-    .filter(group => group.items.length)
-})
-function openFirstMatch() {
-  const name = shownGroups.value[0]?.items[0]
-  if (!name) return
-  menuQuery.value = ''
-  openPage(name)
-}
 
 // 实时通道跟随权限：获得告警、设备等菜单时补连，全部失去时停止，避免授权后要重新登录才有告警提醒。
 const realtimeAllowed = () => can(['menu:devices', 'menu:alarms', 'menu:dashboard', 'menu:raw', 'menu:floorplan'])
@@ -651,23 +630,11 @@ onBeforeUnmount(() => {
       <aside v-if="!immersiveWallboard" class="app-sidebar" :inert="narrow && !navOpen ? true : undefined">
         <div class="app-sidebar__brand">
           <img :src="isDark ? '/firepulse-sidebar-dark.svg' : '/firepulse-sidebar.svg'" alt="烽哨 FirePulse" />
-          <button v-if="narrow" type="button" class="app-sidebar__close" aria-label="关闭菜单" @click="navOpen = false"><X /></button>
-        </div>
-        <div v-if="!collapsed || narrow" class="app-sidebar__search">
-          <Search aria-hidden="true" />
-          <input
-            ref="menuSearch"
-            v-model="menuQuery"
-            type="search"
-            placeholder="搜索功能"
-            aria-label="搜索功能菜单"
-            @keydown.enter.prevent="openFirstMatch"
-            @keydown.esc="menuQuery = ''"
-          />
+          <button v-if="narrow" ref="navClose" type="button" class="app-sidebar__close" aria-label="关闭菜单" @click="navOpen = false"><X /></button>
         </div>
         <nav class="app-sidebar__nav" aria-label="主导航">
-          <p v-if="!shownGroups.length" class="nav-empty">没有匹配的功能</p>
-          <section v-for="group in shownGroups" :key="group.label" class="nav-group">
+          <p v-if="!visibleGroups.length" class="nav-empty">暂无可用功能</p>
+          <section v-for="group in visibleGroups" :key="group.label" class="nav-group">
             <p class="nav-group__label">{{ group.label }}</p>
             <button
               v-for="name in group.items"
