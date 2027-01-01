@@ -9,6 +9,8 @@ compose_file="$root/compose.yaml"
 deployment_options "$@"
 print_deployment_profiles
 ensure_deployment_env "$env_file"
+configure_services
 ensure_deployment_docker online
 compose_command config --quiet
 compose_command up -d --build --wait --wait-timeout "$timeout"
+stop_excluded_services

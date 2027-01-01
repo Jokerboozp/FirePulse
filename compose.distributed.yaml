@@ -13,7 +13,7 @@ x-env: &env
   IOT_DATA_PLANE: distributed
   IOT_DEV_MODE: "true"
   IOT_JWT_SECRET: ${FP_JWT:?set FP_JWT}
-  IOT_ADMIN_PASSWORD: ${FP_PASSWORD}
+  IOT_ADMIN_PASSWORD: ${FP_ADMIN_PASSWORD:-${FP_PASSWORD}}
   IOT_POSTGRES_DSN: postgres://iot:${FP_PASSWORD}@postgres:5432/iot?sslmode=disable
   IOT_KAFKA_BROKERS: redpanda:9092
   IOT_CLICKHOUSE_CLUSTER: firepulse_cluster
@@ -25,10 +25,12 @@ x-env: &env
   IOT_S3_ACCESS_KEY: firepulse
   IOT_S3_SECRET_KEY: ${FP_PASSWORD}
   IOT_REDIS_ADDR: redis:6379
-  IOT_MQTT_BROKER: tcp://emqx:1883
+  IOT_MQTT_BROKER: "${IOT_MQTT_BROKER:-}"
+  IOT_PROTOCOL_RUNNER_SOCKET: "${IOT_PROTOCOL_RUNNER_SOCKET:-}"
 x-role: &role
   image: firepulse-distributed:local
   build: .
+  volumes: ["runner-sock:/run/torchlink"]
   restart: unless-stopped
   depends_on:
     postgres: {condition: service_healthy}
@@ -37,7 +39,7 @@ x-role: &role
     topics: {condition: service_completed_successfully}
     redis: {condition: service_started}
     rustfs: {condition: service_started}
-    emqx: {condition: service_started}
+    emqx: {condition: service_started, required: false}
 services:
   postgres:
     image: iot-platform-postgres:17-pgvector-0.8.1
@@ -85,7 +87,46 @@ services:
     command: [redis-server,--appendonly,"yes"]
     volumes: ["cache:/data"]
   emqx:
+    profiles: [emqx]
     image: emqx/emqx:5.8.6
+  zlmediakit:
+    extends: {file: compose.local.yaml, service: zlmediakit}
+    networks: !override [default]
+    environment:
+      IOT_ZLM_SECRET: "${IOT_ZLM_SECRET:-}"
+    ports: !override
+      - "127.0.0.1:8000:8000/udp"
+      - "127.0.0.1:8000:8000/tcp"
+  embedding:
+    extends: {file: compose.local.yaml, service: embedding}
+    networks: !override [default]
+  reranker:
+    extends: {file: compose.local.yaml, service: reranker}
+    networks: !override [default]
+  protocol-runner:
+    restart: unless-stopped
+    network_mode: none
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    pids_limit: 256
+    tmpfs:
+      - /tmp:rw,exec,nosuid,nodev,size=512m,mode=1777
+    profiles: [protocol-runner]
+    image: firepulse-distributed:local
+    pull_policy: never
+    environment:
+      IOT_PROCESS_ROLE: "protocol-runner"
+      IOT_PROTOCOL_RUNNER_SOCKET: "/run/torchlink/runner.sock"
+      IOT_PROTOCOL_RUNNER_DIR: "/tmp/protocol-runner"
+    volumes:
+      - "runner-sock:/run/torchlink"
+    healthcheck:
+      test: ["CMD", "/app/iot-platform", "runner-healthcheck"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
   web:
     build: ./iot_front
     image: firepulse-distributed-web:local
@@ -101,7 +142,17 @@ services:
       - "127.0.0.1:${FP_INGEST_PORT:-18082}:8082"
   api:
     <<: *role
-    environment: {<<: *env, IOT_PROCESS_ROLE: api}
+    networks:
+      default:
+        aliases: [platform-api]  # ZLMediaKit 回调地址
+    environment:
+      <<: *env
+      IOT_PROCESS_ROLE: api
+      IOT_ZLM_URL: "${IOT_ZLM_URL:-}"
+      IOT_ZLM_SECRET: "${IOT_ZLM_SECRET:-}"
+      IOT_ZLM_RTC_HOST: "${IOT_ZLM_RTC_HOST:-}"
+      IOT_EMBEDDING_URL: "${IOT_EMBEDDING_URL:-}"
+      IOT_RERANK_URL: "${IOT_RERANK_URL:-}"
   ingestor:
     <<: *role
     environment: {<<: *env, IOT_PROCESS_ROLE: ingestor}
@@ -109,6 +160,7 @@ services:
     <<: *role
     environment: {<<: *env, IOT_PROCESS_ROLE: processor}
 volumes:
+  runner-sock:
   pg:
   stream:
   ch1:

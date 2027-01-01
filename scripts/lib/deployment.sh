@@ -74,7 +74,7 @@ set_env_profiles() {
   local file="$1" value="$2" tmp
   tmp="$(mktemp "$file.tmp.XXXXXX")"
   grep -Ev '^[[:space:]]*COMPOSE_PROFILES=' "$file" > "$tmp" || true
-  printf '\nCOMPOSE_PROFILES=%s\n' "$value" >> "$tmp"
+  printf 'COMPOSE_PROFILES=%s\n' "$value" >> "$tmp"
   mv "$tmp" "$file"
 }
 
@@ -183,4 +183,61 @@ compose_command() {
 deployment_hash() {
   if command -v sha256sum >/dev/null 2>&1; then sha256sum < "$1"
   else shasum -a 256 < "$1"; fi | awk '{print $1}'
+}
+
+# 只切换内置地址，保留用户配置的外部服务和凭据。宿主机 API 使用已发布端口。
+configure_services() {
+  local tmp local_host="" secret=""
+  if [[ "$compose_file" == */compose.local.yaml ]]; then local_host="$host"; fi
+  if [[ ",$enabled_profiles_csv," == *,video,* ]]; then secret="$(deployment_secret)"; fi
+  tmp="$(mktemp "$env_file.tmp.XXXXXX")"
+  awk -v profiles=",$enabled_profiles_csv," -v host="$local_host" -v secret="$secret" '
+    function endpoint(key, profile, address) {
+      bundled[key] = address
+      if (index(profiles, "," profile ",")) value[key] = address
+    }
+    BEGIN {
+      endpoint("IOT_MQTT_BROKER", "emqx", host ? "tcp://" host ":1883" : "tcp://emqx:1883")
+      endpoint("IOT_ZLM_URL", "video", host ? "http://" host ":18088" : "http://zlmediakit:80")
+      endpoint("IOT_EMBEDDING_URL", "embedding", host ? "http://" host ":18093/v1" : "http://embedding:8080/v1")
+      endpoint("IOT_RERANK_URL", "reranker", host ? "http://" host ":18094" : "http://reranker:8080")
+      if (host) {
+        if (value["IOT_EMBEDDING_URL"] || value["IOT_RERANK_URL"]) value["IOT_LOCAL_AI_HOSTS"] = "embedding,reranker," host
+      } else endpoint("IOT_PROTOCOL_RUNNER_SOCKET", "protocol-runner", "/run/torchlink/runner.sock")
+      if (secret) {
+        bundled["IOT_ZLM_SECRET"] = "change-me-zlm-secret"
+        value["IOT_ZLM_SECRET"] = secret
+      }
+    }
+    {
+      pos = index($0, "=")
+      key = substr($0, 1, pos-1)
+      if (key in bundled || key in value) {
+        old = substr($0, pos+1)
+        if (old == "" || old == bundled[key]) $0 = key "=" value[key]
+        seen[key] = 1
+      }
+      print
+    }
+    END { for (key in value) if (!seen[key] && value[key] != "") print key "=" value[key] }
+  ' "$env_file" > "$tmp"
+  mv "$tmp" "$env_file"
+  # 离线包的 COMPOSE_PROFILES 记录可用镜像，不能被单次排除覆盖。
+  if [ "${use_env_profiles:-0}" != 1 ]; then
+    set_env_profiles "$env_file" "$enabled_profiles_csv"
+  fi
+}
+
+# Compose 不会停止上次部署启用、本次被排除的服务。
+stop_excluded_services() {
+  local component
+  local -a disabled=()
+  for component in "${default_profiles[@]}"; do
+    if [[ ",$enabled_profiles_csv," != *",$component,"* ]]; then
+      disabled+=("${component/video/zlmediakit}")
+    fi
+  done
+  if [ "${#disabled[@]}" -gt 0 ]; then
+    compose_command --profile '*' stop "${disabled[@]}"
+  fi
 }

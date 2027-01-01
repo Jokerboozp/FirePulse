@@ -10,14 +10,14 @@ FirePulse 是面向消防与园区的独立物联网平台。通过 Go 协议包
 
 ## 快速开始
 
-在 Linux 环境准备 Go、Node.js 和 Docker，版本要求见 [go.mod](go.mod) 和 [package.json](iot_front/package.json)。在仓库根目录运行以下命令，首次执行会生成 `.env.local`、安装依赖并启动 PostgreSQL。
+在 Linux 环境准备 Go、Node.js 和 Docker，版本要求见 [go.mod](go.mod) 和 [package.json](iot_front/package.json)。在仓库根目录运行以下命令，首次执行会生成 `.env.local`、安装依赖并启动 PostgreSQL、EMQX、视频网关、向量与检索重排服务。
 
 ```bash
-bash scripts/setup-local.sh --minimal
+bash scripts/setup-local.sh
 go run ./cmd/iot-platform --env-file .env.local
 ```
 
-另开终端，在仓库根目录执行 `cd iot_front && npm run dev`。访问 [本地前端](http://localhost:5173)，初始登录信息见 `.env.local`。如需启动全部本地依赖，去掉 `--minimal`。
+另开终端，在仓库根目录执行 `cd iot_front && npm run dev`。访问 [本地前端](http://localhost:5173)，初始登录信息见 `.env.local`。仅需 PostgreSQL 时加 `--minimal`，跳过指定组件时加 `--exclude video,reranker`。分布式全量部署使用 [deploy-distributed.sh](docs/DEPLOYMENT.md#分布式部署)。
 
 首次体验可在「模拟设备测试」准备测试设备并上报告警，在「原始报文」核对解析结果，再到「告警中心」接警和核实。使用 AI 研判前需在「模型管理」配置可用模型。
 
