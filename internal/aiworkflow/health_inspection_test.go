@@ -51,7 +51,7 @@ func TestHealthInspectionGatewayCascadeAndCriticalElevation(t *testing.T) {
 		Properties: map[string]any{"pressure_mpa": 0.08, "water_level": 0.65},
 	})
 
-	// 在线设备存在 CRITICAL 活动告警 → 标记为 CRITICAL。
+	// 在线设备已确认但未恢复的 CRITICAL 告警 → 标记为 CRITICAL。
 	_ = repo.SaveManagedDevice(ctx, model.ManagedDevice{ID: "alarm-crit", TenantID: "t1", ProductID: "p-water", Name: "严重告警设备", DeviceRole: "DIRECT", Status: "ENABLED", AccessKey: "ak-alarm-crit"})
 	_ = repo.UpsertDeviceState(ctx, model.DeviceState{TenantID: "t1", ProductID: "p-water", DeviceID: "alarm-crit", BusinessStatus: "ALARM", LastSeenAt: now})
 	_, _, _ = repo.UpsertAlarm(ctx, model.Alarm{
@@ -59,6 +59,9 @@ func TestHealthInspectionGatewayCascadeAndCriticalElevation(t *testing.T) {
 		FirstTriggeredAt: now, LastTriggeredAt: now,
 	})
 
+	if _, err := e.Engine.SetAlarmStatus(ctx, "t1", "a-crit", "ACKED", "operator"); err != nil {
+		t.Fatal(err)
+	}
 	report, err := e.scanHealth(ctx, plugin.InspectionRequest{TenantID: "t1", Now: now}, nil)
 	if err != nil {
 		t.Fatalf("scanHealth failed: %v", err)
@@ -86,7 +89,7 @@ func TestHealthInspectionGatewayCascadeAndCriticalElevation(t *testing.T) {
 		t.Fatalf("device with >=2 HIGH findings (pressure_mpa + water_level) should be CRITICAL, got: %+v", byID["water-crit"])
 	}
 	if byID["alarm-crit"].Severity != "CRITICAL" {
-		t.Fatalf("device with active CRITICAL alarm should be CRITICAL, got: %+v", byID["alarm-crit"])
+		t.Fatalf("device with acknowledged CRITICAL alarm should be CRITICAL, got: %+v", byID["alarm-crit"])
 	}
 	if report.Counts["critical"] != 3 {
 		t.Fatalf("counts[critical] = %d, want 3 (counts=%+v)", report.Counts["critical"], report.Counts)
@@ -281,5 +284,42 @@ func TestInspectionMergesMaintenanceAndActiveStateQueries(t *testing.T) {
 	}
 	if counter.stateBatchCalls != 1 {
 		t.Fatalf("expected maintenance + active device states to merge into 1 GetDeviceStatesByIDs call, got %d", counter.stateBatchCalls)
+	}
+}
+
+func TestInspectionMaintenanceAlarmConsistencyAndPressureUnit(t *testing.T) {
+	e, repo, _ := newBusinessEngine(t, nil)
+	reg := plugin.NewRegistry(nil)
+	RegisterDefaultPlugins(reg, e.Engine)
+	e.Service.Plugins = reg
+	ctx := t.Context()
+	now := time.Now().UnixMilli()
+
+	_ = repo.SaveProduct(ctx, model.Product{ID: "p-water", TenantID: "t1", Name: "水压计", ThingModel: &model.ThingModel{
+		Properties: []model.ThingField{{Identifier: "water_pressure", Unit: "kPa", DataType: "number"}},
+	}})
+	_ = repo.SaveManagedDevice(ctx, model.ManagedDevice{ID: "d-maint", TenantID: "t1", ProductID: "p-water", Name: "检修设备", Status: "ENABLED", MaintenanceUntil: now + 60_000})
+	if _, _, err := repo.UpsertAlarm(ctx, model.Alarm{ID: "a-crit", TenantID: "t1", DeviceID: "d-maint", RuleID: "r1", AlarmLevel: "CRITICAL", AlarmType: "FIRE", Status: "ACKED", FirstTriggeredAt: now - 10_000, LastTriggeredAt: now - 10_000}); err != nil {
+		t.Fatal(err)
+	}
+	report, err := e.scanHealth(ctx, plugin.InspectionRequest{TenantID: "t1", Now: now}, nil)
+	if err != nil || len(report.Items) != 1 {
+		t.Fatalf("scanHealth failed: items=%d err=%v", len(report.Items), err)
+	}
+	item := report.Items[0]
+	if item.ActiveAlarmCount != 1 || report.Counts["activeAlarms"] != 1 || item.Severity != "CRITICAL" || strings.Contains(strings.Join(item.Findings, ";"), "暂不计入异常") {
+		t.Fatalf("inconsistent maintenance report: item=%+v counts=%+v", item, report.Counts)
+	}
+
+	// 物模型声明单位为 kPa 时，9 kPa（低于 10）也必须按 kPa 判为偏低。
+	dev := plugin.InspectionDevice{Product: model.Product{ThingModel: &model.ThingModel{
+		Properties: []model.ThingField{{Identifier: "water_pressure", Unit: "kPa", DataType: "number"}},
+	}}}
+	for _, val := range []float64{12, 9} {
+		dev.Samples.Messages = []model.StandardMessage{{Timestamp: now, Properties: map[string]any{"water_pressure": val}}}
+		findings, err := (&degradationTrendChecker{}).Check(ctx, plugin.InspectionRequest{Now: now, Page: []plugin.InspectionDevice{dev}})
+		if err != nil || len(findings) != 1 || findings[0].Severity != "HIGH" {
+			t.Fatalf("water_pressure=%.0f kPa expected 1 HIGH finding, got %+v err=%v", val, findings, err)
+		}
 	}
 }

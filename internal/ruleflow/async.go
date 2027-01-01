@@ -12,6 +12,7 @@ import (
 	"iot-platform/internal/model"
 	"iot-platform/internal/netguard"
 	"net/http"
+	"strings"
 	"time"
 )
 
@@ -192,11 +193,24 @@ func (s *Service) act(ctx context.Context, p *Plan, n Node, f *Frame) (string, e
 			return "fail", errors.New("下行服务不可用")
 		}
 		id := fmt.Sprintf("flow_%x", sha256.Sum256([]byte(p.ID+":"+n.ID+":"+m.MessageID)))
-		_, e := s.Command(ctx, p.Tenant, c.Device, model.DeviceCommand{ID: id, Confirmed: true, Type: c.Command, Data: c.Data})
+		data := c.Data
+		if data == nil {
+			data = map[string]any{}
+		}
+		cmd, e := s.Command(ctx, p.Tenant, c.Device, model.DeviceCommand{ID: id, Confirmed: true, Type: c.Command, Data: data})
 		if e != nil {
 			return "fail", e
 		}
-		return "success", nil
+		switch strings.ToUpper(strings.TrimSpace(cmd.Status)) {
+		case "", "SENT", "SUCCEEDED", "ACKED", "COMPLETED":
+			return "success", nil
+		default:
+			reason := strings.TrimSpace(cmd.LastError)
+			if reason == "" {
+				reason = fmt.Sprintf("指令下发状态异常（%s）", cmd.Status)
+			}
+			return "fail", errors.New(reason)
+		}
 	case "action.northbound":
 		if c.Mode != "" && c.Mode != "WEBHOOK" {
 			if s.Send == nil {

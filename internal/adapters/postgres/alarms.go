@@ -119,6 +119,7 @@ func (r *Repository) UpsertAlarm(ctx context.Context, v model.Alarm) (model.Alar
 				out = old
 				return nil
 			}
+			old.LastTriggerMessageAt = max(old.TriggerMessageTime(), v.LastTriggerMessageAt)
 			old.LastTriggeredAt = v.LastTriggeredAt
 			if v.TriggerID != "" {
 				old.TriggerID = v.TriggerID
@@ -139,6 +140,24 @@ func (r *Repository) UpsertAlarm(ctx context.Context, v model.Alarm) (model.Alar
 		}
 		if !isNoRows(err) {
 			return err
+		}
+		if v.TriggerID != "" {
+			var settled alarmRecordRow
+			sErr := tx.Select("body").
+				Where("tenant_id = ? AND device_id = ? AND rule_id = ? AND body->>'triggerId' = ?", v.TenantID, v.DeviceID, v.RuleID, v.TriggerID).
+				Order("last_triggered_at DESC").
+				First(&settled).Error
+			if sErr == nil {
+				var old model.Alarm
+				if err = json.Unmarshal(settled.Body, &old); err != nil {
+					return err
+				}
+				out = old
+				return nil
+			}
+			if !isNoRows(sErr) {
+				return sErr
+			}
 		}
 		body, _ := json.Marshal(v)
 		if err = tx.Exec(`INSERT INTO alarm_record(tenant_id,id,rule_id,device_id,status,level,source,last_triggered_at,body) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
@@ -229,6 +248,9 @@ func alarmFilterSQL(f ports.AlarmFilter) (string, []any) {
 	}
 	if f.DeviceID != "" {
 		add("device_id=$%d", f.DeviceID)
+	}
+	if f.OpenOnly {
+		conditions = append(conditions, "status IN ('ACTIVE','ACKED')")
 	}
 	if f.Status != "" {
 		add("status=$%d", f.Status)

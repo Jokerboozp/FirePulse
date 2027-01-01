@@ -33,6 +33,7 @@ type RawCursor struct {
 }
 
 type AlarmFilter struct {
+	OpenOnly                                  bool // 仅未解除的 ACTIVE 和 ACKED 告警
 	Summary                                   bool // 省略遥测明细，用于通知与 AI 摘要
 	TenantID, DeviceID, Status, Level, Source string
 	RootCauseCategory                         string

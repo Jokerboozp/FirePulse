@@ -15,12 +15,15 @@
 3. **告警通知**支持 Webhook、邮件、企业微信、钉钉、飞书及短信和语音 HTTP 网关。接收人按设备范围过滤，确认后停止升级。出站地址受 `IOT_NOTIFY_ALLOWED_CIDRS` 约束。可在告警中心查看失败原因、渠道和能否补发，接口为 `GET /api/v1/alarms/notifications/failed`。
 4. **现场核实**时可上传照片，记录核实结论、根因分类 `rootCauseCategory` 与详情 `rootCauseDetail`。确认、恢复和关闭时重新计算设备状态，并保留其他活动告警的影响。历史核实结果可用于后续研判和质量统计。
 
+直报和规则告警的恢复报文时间不得早于最近一次触发报文。设备直报仅在对应标志明确复位时自动恢复，缺失、`null` 和未知值不会解除告警。巡检将待接警和已接警但尚未恢复或关闭的告警都计入未解除告警。停用规则会清除持续时长计时，重新启用后从首次命中开始计时。
+
 规则列表 `GET /api/v1/rules` 在分页前按 `keyword` 匹配名称、ID、描述或告警类型，按 `status=enabled|disabled` 筛选。新增时同租户已有相同 ID 返回 409，更新使用 PUT。AI 保存的规则使用新 ID，草稿默认禁用，仅支持 `OPEN_PAGE` 动作，须人工复核后启用。
 
 ### 可视化流编排（`rule-flow`）
 
 在「告警规则」页面可切换至可视化 DAG 流编排画布（按需懒加载 `@vue-flow/core`），需完整租户设备范围的管理员权限，可通过 `IOT_ENABLED_PLUGINS=-rule-flow` 完整关闭。
 
+- 画布试运行默认采用首个触发源，也可切换触发源。`POST /api/v1/rule-flows/dry-run` 可传触发类型 `source` 和事件 `event`。未指定类型时接口沿用 `trigger.telemetry`，没有对应触发源时返回空数组。
 - **4 组 14 类节点**：触发（`trigger.telemetry`、`trigger.device_state`、`trigger.alarm_event` 含未接警超时、`trigger.cron`）、逻辑与空间（`logic.filter`、`logic.switch`、`logic.window` 持续/冷却/累计/跳变、`logic.spatial_check` 同楼层/同建筑跨设备复合确认）、流程控制（`flow.delay` 持久化延时与唤醒复检、`flow.transform` 安全字段映射）、联动输出（`action.alarm` 触发/恢复、`action.camera` 抓拍/录像、`action.device_cmd` 受控下行指令、`action.northbound` 通知/AI 归因/MQTT/Kafka/受 `netguard` 保护的 HTTPS Webhook）。
 - **编译期快慢切分与安全护栏**：保存时 Kahn 拓扑排序拒绝环路、限制节点 ≤32 / 连线 ≤64 / 深度 ≤16；Stage-1 纯内存节点在微秒级热路径执行并直通告警快路径，Stage-2 异步动作与延时交由持久化任务队列执行。内置跨流跳数熔断（`MaxHops=3`）、无副作用历史报文单步亮灯试运行（`POST /api/v1/rule-flows/dry-run`），以及 Eino AI 自然语言生成禁用态草稿（禁止生成设备控制与外部请求）。
 

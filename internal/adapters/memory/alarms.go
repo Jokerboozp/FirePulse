@@ -118,6 +118,7 @@ func (r *Repository) UpsertAlarm(_ context.Context, v model.Alarm) (model.Alarm,
 			if v.TriggerID != "" && a.TriggerID == v.TriggerID {
 				return cloneAlarm(a), false, nil
 			}
+			a.LastTriggerMessageAt = max(a.TriggerMessageTime(), v.LastTriggerMessageAt)
 			a.LastTriggeredAt = v.LastTriggeredAt
 			if v.TriggerID != "" {
 				a.TriggerID = v.TriggerID
@@ -130,6 +131,13 @@ func (r *Repository) UpsertAlarm(_ context.Context, v model.Alarm) (model.Alarm,
 			r.alarms[k] = cloneAlarm(a)
 			r.addOutbox(model.AlarmReportEvent(a, v))
 			return cloneAlarm(a), false, nil
+		}
+	}
+	if v.TriggerID != "" {
+		for _, a := range r.alarms {
+			if a.TenantID == v.TenantID && a.DeviceID == v.DeviceID && a.RuleID == v.RuleID && a.TriggerID == v.TriggerID {
+				return cloneAlarm(a), false, nil
+			}
 		}
 	}
 	v.Version = 1
@@ -240,6 +248,7 @@ func matchesAlarmFilter(v model.Alarm, f ports.AlarmFilter) bool {
 		(f.DeviceID == "" || v.DeviceID == f.DeviceID) &&
 		(f.DeviceIDs == nil || slices.Contains(f.DeviceIDs, v.DeviceID)) &&
 		(f.Status == "" || v.Status == f.Status) &&
+		(!f.OpenOnly || v.Status == "ACTIVE" || v.Status == "ACKED") &&
 		(f.Level == "" || v.AlarmLevel == f.Level) &&
 		(f.Source == "" || v.Source == f.Source) &&
 		(f.RuleID == "" || v.RuleID == f.RuleID) &&

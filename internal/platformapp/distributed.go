@@ -91,8 +91,7 @@ func (a *app) consume() {
 			lane.cur = map[dedupKey]struct{}{}
 			lane.rotatedAt = now
 		}
-		recovered := make([]bool, 0, len(batch))
-		rawJSON := make([]string, 0, len(batch))
+		accepted := batch[:0]
 		unique := make([]model.RawMessage, 0, len(batch))
 		for _, v := range batch {
 			r := v.Raw
@@ -104,17 +103,31 @@ func (a *app) consume() {
 				continue
 			}
 			lane.cur[key] = struct{}{}
-			recovered = append(recovered, v.Recovered || v.Replay != "")
-			rawJSON = append(rawJSON, v.RawJSON)
+			accepted = append(accepted, v)
 			unique = append(unique, r)
 		}
-		rows, err := a.engine.ProcessBatch(ctx, unique, &lane.state)
+		var recovered []model.RawMessage
+		for _, v := range accepted {
+			if v.Recovered && v.Replay == "" {
+				recovered = append(recovered, v.Raw)
+			}
+		}
+		var skip map[[3]string]bool
+		if len(recovered) > 0 && a.plane != nil && a.plane.history != nil {
+			var err error
+			skip, err = a.plane.history.ExistingRaw(ctx, recovered)
+			if err != nil {
+				return err
+			}
+		}
+		rows, err := a.engine.ProcessBatchSkip(ctx, unique, &lane.state, skip)
 		if err != nil {
 			return err
 		}
 		for j := range rows {
-			rows[j].Recovered = recovered[j]
-			rows[j].RawJSON = rawJSON[j]
+			rows[j].Replay = accepted[j].Replay != ""
+			rows[j].Recovered = accepted[j].Recovered && !rows[j].Replay
+			rows[j].RawJSON = accepted[j].RawJSON
 			idx, err := json.Marshal(rows[j].Index)
 			if err != nil {
 				return err

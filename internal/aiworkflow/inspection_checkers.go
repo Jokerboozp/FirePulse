@@ -243,7 +243,26 @@ func (c *degradationTrendChecker) Check(ctx context.Context, req plugin.Inspecti
 				continue
 			}
 			lowThreshold, unit := 0.15, "MPa"
-			if key == "water_pressure" && v >= 10 {
+			unitMatched := false
+			if item.Product.ThingModel != nil {
+				for _, field := range item.Product.ThingModel.Properties {
+					if field.Identifier == key {
+						u := strings.ToLower(strings.TrimSpace(field.Unit))
+						switch {
+						case strings.Contains(u, "kpa"):
+							lowThreshold, unit, unitMatched = 150, "kPa", true
+						case strings.Contains(u, "mpa"):
+							lowThreshold, unit, unitMatched = 0.15, "MPa", true
+						case u == "bar":
+							lowThreshold, unit, unitMatched = 1.5, "bar", true
+						case u == "pa":
+							lowThreshold, unit, unitMatched = 150000, "Pa", true
+						}
+						break
+					}
+				}
+			}
+			if !unitMatched && key == "water_pressure" && v >= 10 {
 				lowThreshold, unit = 150, "kPa"
 			}
 			if v < lowThreshold {
@@ -349,8 +368,8 @@ func (c *alarmNoiseChecker) Check(ctx context.Context, req plugin.InspectionRequ
 	if err != nil {
 		return nil, err
 	}
-	err = c.engine.Repo.EachAlarm(ctx, ports.AlarmFilter{TenantID: req.TenantID, DeviceIDs: ids, Status: "ACTIVE", Summary: true}, func(a model.Alarm) error {
-		if a.Status == "ACTIVE" && a.FirstTriggeredAt > 0 && a.FirstTriggeredAt < staleCutoff {
+	err = c.engine.Repo.EachAlarm(ctx, ports.AlarmFilter{TenantID: req.TenantID, DeviceIDs: ids, OpenOnly: true, Summary: true}, func(a model.Alarm) error {
+		if a.FirstTriggeredAt > 0 && a.FirstTriggeredAt < staleCutoff {
 			statsFor(a).staleActive++
 		}
 		return nil
@@ -378,7 +397,7 @@ func (c *alarmNoiseChecker) Check(ctx context.Context, req plugin.InspectionRequ
 				Category:   "alarm_noise",
 				DeviceID:   devID,
 				DeviceName: st.name,
-				Summary:    fmt.Sprintf("存在 %d 条超过 24 小时未处置的活动告警", st.staleActive),
+				Summary:    fmt.Sprintf("存在 %d 条超过 24 小时未解除的告警", st.staleActive),
 				Evidence:   map[string]any{"staleActiveAlarms": st.staleActive},
 			})
 		}

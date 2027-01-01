@@ -309,7 +309,7 @@ func (r *Repository) DevicePropertyStats(ctx context.Context, t string, start, e
 		}
 	}
 	for _, c := range r.shards {
-		rows, e := c.Query(ctx, "SELECT device,max(product),k,toInt64(count()),min(v),max(v),avg(v),stddevPop(v),toInt64(countIf("+strings.Join(conds, " OR ")+")) FROM (SELECT device,product,props FROM fp_telemetry_local FINAL WHERE tenant=? AND ts BETWEEN ? AND ?) ARRAY JOIN mapKeys(props) AS k,mapValues(props) AS v GROUP BY device,k LIMIT 200000", append(args, t, start, end)...)
+		rows, e := c.Query(ctx, "SELECT device,max(product),k,toInt64(count()),min(v),max(v),avg(v),stddevPop(v),toInt64(countIf("+strings.Join(conds, " OR ")+")) FROM (SELECT device,product,props FROM fp_telemetry_local FINAL WHERE tenant=? AND ts BETWEEN ? AND ?) ARRAY JOIN mapKeys(props) AS k,mapValues(props) AS v GROUP BY device,k", append(args, t, start, end)...)
 		if e != nil {
 			return nil, e
 		}

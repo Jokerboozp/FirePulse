@@ -121,7 +121,7 @@ func (e *Service) scanHealth(ctx context.Context, req plugin.InspectionRequest, 
 	}
 	activeAlarms := map[string]int{}
 	criticalAlarms := map[string]int{}
-	if err := e.engine.Repo.EachAlarm(ctx, ports.AlarmFilter{TenantID: tenantID, Status: "ACTIVE", Summary: true}, func(a model.Alarm) error {
+	if err := e.engine.Repo.EachAlarm(ctx, ports.AlarmFilter{TenantID: tenantID, OpenOnly: true, Summary: true}, func(a model.Alarm) error {
 		activeAlarms[a.DeviceID]++
 		if strings.EqualFold(strings.TrimSpace(a.AlarmLevel), "CRITICAL") {
 			criticalAlarms[a.DeviceID]++
@@ -197,7 +197,16 @@ func (e *Service) scanHealth(ctx context.Context, req plugin.InspectionRequest, 
 			item.BuildingID = m.BuildingID
 			item.DeviceCategory = m.Product.Category
 			item.GatewayID = strings.TrimSpace(d.GatewayID)
-			item.Findings = []string{"设备处于检修静默期，本次巡检暂不计入异常"}
+			alarmCount += item.ActiveAlarmCount
+			if includeBaseline && item.ActiveAlarmCount > 0 {
+				item.Severity = "HIGH"
+				if criticalAlarms[d.ID] > 0 {
+					item.Severity = "CRITICAL"
+				}
+				item.Findings = []string{fmt.Sprintf("设备处于检修静默期，仍存在 %d 条未关闭告警，请核实处理", item.ActiveAlarmCount)}
+			} else {
+				item.Findings = []string{"设备处于检修静默期，本次巡检暂不计入异常"}
+			}
 			items = append(items, item)
 		}
 		if len(ids) == 0 {
@@ -499,7 +508,7 @@ func healthItem(deviceID, deviceName, productID string, state model.DeviceState,
 		if severity == "INFO" || severity == "MEDIUM" {
 			severity = "HIGH"
 		}
-		findings = append(findings, fmt.Sprintf("存在 %d 条活动告警", activeAlarmCount))
+		findings = append(findings, fmt.Sprintf("存在 %d 条未解除告警", activeAlarmCount))
 	}
 	if len(findings) == 0 {
 		findings = append(findings, "最近状态正常")

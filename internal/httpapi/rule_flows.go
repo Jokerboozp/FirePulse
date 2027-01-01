@@ -64,6 +64,7 @@ func (s *Server) flowRequest(w http.ResponseWriter, r *http.Request) {
 			Flow    ruleflow.Flow         `json:"flow"`
 			Message model.StandardMessage `json:"message"`
 			Source  string                `json:"source"`
+			Event   string                `json:"event"`
 		}
 		if decode(w, r, &in) != nil {
 			return
@@ -86,7 +87,7 @@ func (s *Server) flowRequest(w http.ResponseWriter, r *http.Request) {
 		if in.Source == "" {
 			in.Source = "trigger.telemetry"
 		}
-		traces, e := svc.DryRun(ctx, p, svc.Frame(ctx, in.Message, in.Source, ""))
+		traces, e := svc.DryRun(ctx, p, svc.Frame(ctx, in.Message, in.Source, in.Event))
 		if e != nil {
 			s.fail(w, r, e, "")
 			return

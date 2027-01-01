@@ -175,11 +175,14 @@ const nodes = ref([]),
   redo = ref([]),
   settings = ref(''),
   configError = ref(''),
+  testTrigger = ref(''),
   step = ref(0),
   panel = ref('配置')
 const message = ref(JSON.stringify({ messageType: 'PROPERTY_REPORT', properties: { temperature: 60 } }, null, 2))
 const { screenToFlowCoordinate, fitView } = useVueFlow()
 const current = computed(() => nodes.value.find(n => n.id === selected.value))
+const triggers = computed(() => nodes.value.filter(n => n.data.kind.startsWith('trigger.')))
+const selectedTrigger = computed(() => triggers.value.find(n => n.id === testTrigger.value) || triggers.value[0])
 const active = computed(() => traces.value.slice(0, step.value))
 const detail = computed(() => active.value.find(t => t.nodeId === selected.value))
 const copy = v => JSON.parse(JSON.stringify(v))
@@ -198,6 +201,7 @@ function select(id) {
 function load(item, reset = true) {
   const { nodes: ns = [], edges: es = [], ...meta } = copy(item || { name: '新建联动流', status: 'DISABLED' })
   flow.value = meta
+  testTrigger.value = ''
   nodes.value = ns.map(n => ({ id: n.id, position: n.position, type: 'fire', data: { kind: n.type, config: n.config || {} } }))
   edges.value = es.map(e => ({ id: e.id, source: e.source, target: e.target, sourceHandle: e.sourcePort }))
   traces.value = []
@@ -317,7 +321,15 @@ function draft() {
 }
 function test() {
   run(async () => {
-    traces.value = await post('/dry-run', { flow: graph(), message: { ...JSON.parse(message.value), deviceId: device.value } })
+    const trigger = selectedTrigger.value?.data
+    const event = trigger?.config.event
+    const result = await post('/dry-run', {
+      flow: graph(),
+      source: trigger?.kind,
+      event: event === 'UNACKED_TIMEOUT' ? 'ACTIVE' : event,
+      message: { ...JSON.parse(message.value), deviceId: device.value }
+    })
+    traces.value = result ?? []
     step.value = traces.value.length
     if (!step.value) UiMessage.warning('没有匹配的触发源')
   })
@@ -486,6 +498,10 @@ onMounted(() =>
           </template>
         </template>
         <template v-if="panel === '试运行'">
+          <select v-if="triggers.length" v-model="testTrigger" aria-label="试运行触发源">
+            <option value="">默认使用首个触发源</option>
+            <option v-for="n in triggers" :key="n.id" :value="n.id">{{ types[n.data.kind][0] }} · {{ n.id }}</option>
+          </select>
           <DeviceFilterSelect v-model="device" placeholder="选择历史设备" />
           <select v-if="history.length" aria-label="历史报文" @change="message = JSON.stringify(history[$event.target.value], null, 2)">
             <option disabled selected>最近 50 条属性报文</option>

@@ -11,9 +11,6 @@ import (
 	"iot-platform/internal/ports"
 )
 
-// maxTelemetryStatRows 限制单个租户统计查询返回的单设备属性分组行数上限。
-const maxTelemetryStatRows = 200000
-
 func (r *Repository) DevicePropertyStats(ctx context.Context, tenant string, start, end int64, ranges []model.PropertyRange) ([]model.DevicePropertyStat, error) {
 	products, properties := make([]string, len(ranges)), make([]string, len(ranges))
 	lows, highs := make([]*float64, len(ranges)), make([]*float64, len(ranges))
@@ -34,8 +31,7 @@ func (r *Repository) DevicePropertyStats(ctx context.Context, tenant string, sta
   count(*) FILTER (WHERE v.v < r.lo OR v.v > r.hi)
  FROM v LEFT JOIN r ON r.product_id=v.product_id AND r.property=v.property
  GROUP BY v.device_id, v.property
- ORDER BY v.device_id, v.property
- LIMIT $8`, tenant, start, end, pgTextArray(products), pgTextArray(properties), pgFloat64PtrArray(lows), pgFloat64PtrArray(highs), maxTelemetryStatRows).Rows()
+ ORDER BY v.device_id, v.property`, tenant, start, end, pgTextArray(products), pgTextArray(properties), pgFloat64PtrArray(lows), pgFloat64PtrArray(highs)).Rows()
 	if err != nil {
 		return nil, err
 	}

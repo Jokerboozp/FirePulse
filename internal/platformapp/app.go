@@ -163,10 +163,10 @@ func Run() {
 	if cfg.Ingress() {
 		a.startAccess()
 	}
+	a.wireAPI()
 	if cfg.API() {
 		a.startJobs()
 	}
-	a.wireAPI()
 	a.startFlowWorkers()
 	if a.plane != nil && cfg.Process() {
 		a.runBg(a.consume)
@@ -780,15 +780,6 @@ func (a *app) startAccess() {
 	a.every(15*time.Second, func() {
 		a.storageStats()
 	})
-	var publishCommand func(context.Context, string, []byte, byte, bool) error
-	if a.mqttClient != nil {
-		publishCommand = a.mqttClient.Publish
-	}
-	var revokeUsername func(context.Context, string) error
-	if a.emqxAdmin != nil {
-		revokeUsername = a.emqxAdmin.RevokeUsername
-	}
-	a.api.SetDeviceOperations(publishCommand, revokeUsername)
 }
 
 func (a *app) storageStats() {
@@ -899,9 +890,17 @@ func (a *app) runDailyInspectionSchedule(ctx context.Context, hour, minute int) 
 
 func (a *app) wireAPI() {
 	api := a.api
+	// 独立 API 实例也负责下行与凭据吊销，只有上行订阅依赖接入角色。
+	var publishCommand func(context.Context, string, []byte, byte, bool) error
 	if a.mqttClient != nil {
+		publishCommand = a.mqttClient.Publish
 		api.SetMQTTHealth(a.mqttClient.Probe)
 	}
+	var revokeUsername func(context.Context, string) error
+	if a.emqxAdmin != nil {
+		revokeUsername = a.emqxAdmin.RevokeUsername
+	}
+	api.SetDeviceOperations(publishCommand, revokeUsername)
 	api.AIPlugins = a.aiPlugins
 	api.SetAIProviderRuntime(a.runtimeAI)
 	if a.knowledgeRuntime != nil {

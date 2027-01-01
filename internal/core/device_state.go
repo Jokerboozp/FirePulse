@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"time"
 
@@ -258,29 +259,60 @@ func (e *Engine) updateDeviceStateLocked(ctx context.Context, state model.Device
 		return e.markDeviceDisabledLocked(ctx, state.TenantID, state.ProductID, state.DeviceID, "设备已停用")
 	}
 	return e.mutateDeviceState(ctx, state.TenantID, state.DeviceID, func(current *model.DeviceState, found bool) (bool, error) {
+		if found {
+			// 陈旧快照不得回退最新上报时间或覆盖已更新的业务状态。
+			if state.LastSeenAt > 0 && state.LastSeenAt < current.LastSeenAt {
+				return false, nil
+			}
+			latestConnAt := max(current.LastConnectAt, current.LastDisconnectAt)
+			if state.LastSeenAt == 0 &&
+				((state.LastConnectAt > 0 && state.LastConnectAt < latestConnAt) ||
+					(state.LastDisconnectAt > 0 && state.LastDisconnectAt < latestConnAt)) {
+				return false, nil
+			}
+		}
 		next := state
 		if found {
 			next.ProductID = cmp.Or(next.ProductID, current.ProductID)
-			next.LastSeenAt = cmp.Or(next.LastSeenAt, current.LastSeenAt)
+			next.LastSeenAt = max(next.LastSeenAt, current.LastSeenAt)
 			next.LastMessageID = cmp.Or(next.LastMessageID, current.LastMessageID)
 			next.ReportIntervalSec = cmp.Or(next.ReportIntervalSec, current.ReportIntervalSec)
 			next.OfflineToleranceSec = cmp.Or(next.OfflineToleranceSec, current.OfflineToleranceSec)
-			next.OfflineAt = cmp.Or(next.OfflineAt, current.OfflineAt)
-			next.OfflineDetectedAt = cmp.Or(next.OfflineDetectedAt, current.OfflineDetectedAt)
+			next.OfflineAt = max(next.OfflineAt, current.OfflineAt)
+			next.OfflineDetectedAt = max(next.OfflineDetectedAt, current.OfflineDetectedAt)
+			next.OfflineRetryAt = cmp.Or(next.OfflineRetryAt, current.OfflineRetryAt)
 			next.DataStatus = cmp.Or(next.DataStatus, current.DataStatus)
 			next.ConnectionStatus = cmp.Or(next.ConnectionStatus, current.ConnectionStatus)
-			next.LastConnectAt = cmp.Or(next.LastConnectAt, current.LastConnectAt)
-			next.LastDisconnectAt = cmp.Or(next.LastDisconnectAt, current.LastDisconnectAt)
+			next.LastConnectAt = max(next.LastConnectAt, current.LastConnectAt)
+			next.LastDisconnectAt = max(next.LastDisconnectAt, current.LastDisconnectAt)
+			next.BusinessStatus = cmp.Or(next.BusinessStatus, current.BusinessStatus)
 		}
-		if !strings.EqualFold(next.BusinessStatus, "ALARM") {
-			open, err := e.Repo.HasOpenAlarm(ctx, state.TenantID, state.DeviceID)
-			if err != nil {
-				return false, err
+		open, err := e.Repo.HasOpenAlarm(ctx, state.TenantID, state.DeviceID)
+		if err != nil {
+			return false, err
+		}
+		if open {
+			next.BusinessStatus = "ALARM"
+			next.StatusSource = "ACTIVE_ALARM"
+			next.Reason = "存在活动告警"
+		} else if strings.EqualFold(next.BusinessStatus, "ALARM") {
+			// 无未关闭告警时，延迟到达或回环的 ALARM 快照不得把设备改回 ALARM。
+			if next.DataStatus == "SILENT" || (next.OfflineAt > 0 && next.LastSeenAt < next.OfflineAt) {
+				next.BusinessStatus = next.OfflineStatus()
+				next.StatusSource = "RAW_MESSAGE_TIMEOUT"
+			} else {
+				next.BusinessStatus = "ONLINE"
+				next.StatusSource = cmp.Or(current.StatusSource, "RAW_MESSAGE")
 			}
-			if open {
-				next.BusinessStatus = "ALARM"
-				next.StatusSource = "ACTIVE_ALARM"
-				next.Reason = "存在活动告警"
+			next.Reason = ""
+		}
+		if found {
+			prev := *current
+			prev.Version = 0
+			cmpNext := next
+			cmpNext.Version = 0
+			if prev == cmpNext {
+				return false, nil
 			}
 		}
 		*current = next
@@ -368,6 +400,11 @@ func (e *Engine) ScanOffline(ctx context.Context) error {
 						}
 						if gwOffline {
 							s.Reason = "所属主设备离线"
+							// 主网关恢复后仍需复查该子设备是否已上线，避免持续静默的子设备永远跳过离线扫描。
+							recheckWindow := min(max((s.ReportIntervalSec+s.OfflineToleranceSec)*1000, 60_000), 5*60*1000)
+							if retryAt := now + recheckWindow; s.OfflineRetryAt < retryAt {
+								s.OfflineRetryAt = retryAt
+							}
 						} else if s.Reason == "所属主设备离线" {
 							s.Reason = ""
 						}
@@ -465,7 +502,7 @@ func (e *Engine) maybeRaiseOfflineAlarm(ctx context.Context, state model.DeviceS
 		ID:               idgen.Prefixed("alarm"),
 		TenantID:         state.TenantID,
 		RuleID:           OfflineTimeoutRuleID,
-		TriggerID:        "offline_" + state.DeviceID,
+		TriggerID:        fmt.Sprintf("offline_%s_%d", state.DeviceID, state.OfflineAt),
 		DeviceID:         state.DeviceID,
 		DeviceName:       e.alarmDeviceName(ctx, state.TenantID, state.DeviceID),
 		AlarmType:        "DEVICE_OFFLINE",

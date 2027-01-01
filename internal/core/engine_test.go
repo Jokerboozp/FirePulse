@@ -682,6 +682,16 @@ func TestMQTTArchiveReceiptRetryAndConflict(t *testing.T) {
 	if p.calls != 2 {
 		t.Fatal("conflict emitted a receipt", p.calls)
 	}
+
+	e.SubmitRaw = func(context.Context, []model.RawMessage) error { return nil }
+	raw.MessageID = "raw-queued"
+	if err := e.IngestMQTT(t.Context(), raw); err != nil {
+		t.Fatal(err)
+	}
+	var queued map[string]any
+	if err := json.Unmarshal(p.body, &queued); err != nil || queued["status"] != "queued" || queued["archivedAt"] != nil {
+		t.Fatalf("unarchived receipt: %s err=%v", p.body, err)
+	}
 }
 
 // countingRepo 统计热路径应避免的多余查询次数。

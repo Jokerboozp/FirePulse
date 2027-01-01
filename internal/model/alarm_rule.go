@@ -129,6 +129,8 @@ type Alarm struct {
 	Confidence        float64        `json:"confidence,omitempty"`
 	MultiSource       bool           `json:"multiSource"`
 	Details           map[string]any `json:"details,omitempty"`
+	// LastTriggerMessageAt 记录最近触发报文的设备时间，独立于平台受理时间。
+	LastTriggerMessageAt int64 `json:"lastTriggerMessageAt,omitempty"`
 	// Disposition 记录现场核实结论。
 	Disposition *AlarmDisposition `json:"disposition,omitempty"`
 	// Location 为触发告警时设备或部件所处的点位位置。
@@ -264,6 +266,22 @@ func marshalAlarmEventPayload(alarm Alarm) []byte {
 	alarm.Details = nil
 	payload, _ := json.Marshal(alarm)
 	return payload
+}
+
+// TriggerMessageTime 兼容升级前仅在告警详情中保存的消息时间。
+func (a Alarm) TriggerMessageTime() int64 {
+	if a.LastTriggerMessageAt > 0 {
+		return a.LastTriggerMessageAt
+	}
+	switch m := a.Details["message"].(type) {
+	case StandardMessage:
+		return m.Timestamp
+	case map[string]any:
+		if ts, ok := m["timestamp"].(float64); ok {
+			return int64(ts)
+		}
+	}
+	return 0
 }
 
 // AlarmReportEvent 为单次已受理上报生成事件快照：保留本次上报的详情与时间，并合并已持久化告警的标识与累计触发次数。

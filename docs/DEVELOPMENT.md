@@ -16,6 +16,8 @@ go test ./...
 
 需要 PostgreSQL 集成测试时，将 `IOT_TEST_POSTGRES_DSN` 指向独立测试库。表结构变动须同步维护 [GORM 模型](../internal/adapters/postgres/models.go) 与[新增编号迁移](../internal/adapters/postgres/migrations/README.md)。
 
+ClickHouse 回放集成测试可用 `IOT_TEST_CLICKHOUSE_ADDR=127.0.0.1:9000 go test ./internal/adapters/clickhouse` 运行。请指向独立的测试实例，测试使用默认用户创建临时数据库，结束时删除该库。
+
 ## 更新生成文件
 
 - HTTP 路由或授权变化后，运行下列命令并核对[接口清单](API.md)中的方法、路径和权限差异。

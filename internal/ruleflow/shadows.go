@@ -29,7 +29,7 @@ func (s *Service) SyncShadows(ctx context.Context) error {
 		}
 	}
 	for key, w := range s.windows {
-		if now-max(w.Sent, w.Since) > 172800000 {
+		if now-max(w.Sent, w.Since, w.PreviousAt) > 172800000 {
 			delete(s.windows, key)
 		}
 	}

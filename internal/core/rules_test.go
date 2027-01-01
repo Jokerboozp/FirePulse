@@ -541,6 +541,7 @@ func TestDurationRuleResetsAcrossReplicas(t *testing.T) {
 	}
 	clock := &ruleTestClock{now: time.Unix(1000, 0)}
 	a, b := newRuleTestEngine(t, repo, clock), newRuleTestEngine(t, repo, clock)
+	b.SubmitRaw = func(context.Context, []model.RawMessage) error { return nil }
 	send := func(e *Engine, id string, seconds int64, temperature int) {
 		clock.now = time.Unix(1000+seconds, 0)
 		data, _ := json.Marshal(model.StandardMessage{MessageID: id, RawMessageID: "raw-" + id, TenantID: "tenant-a", ProductID: "sensor", DeviceID: "device-a", MessageType: model.PropertyReport, Timestamp: clock.now.UnixMilli(), Properties: map[string]any{"temperature": temperature}})
@@ -552,12 +553,24 @@ func TestDurationRuleResetsAcrossReplicas(t *testing.T) {
 	send(b, "hot-b", 1, 90)
 	send(a, "normal-a-again", 5, 20)
 	send(b, "hot-b-again", 12, 90)
+	if err := a.DisableRule(ctx, rule.TenantID, rule.ID); err != nil {
+		t.Fatal(err)
+	}
+	for _, enabled := range []bool{false, true} {
+		rule.Enabled = enabled
+		rule.Version++
+		if err := repo.SaveRule(ctx, rule); err != nil {
+			t.Fatal(err)
+		}
+		b.RulesChanged(rule.TenantID)
+	}
+	send(b, "after-reenable", 24, 90)
 	alarms, err := repo.ListAlarms(ctx, ports.AlarmFilter{TenantID: "tenant-a", DeviceID: "device-a"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(alarms) > 0 {
-		t.Fatalf("false alarm: normal report at t=5 must reset duration; new high report at t=12 raised %d alarm(s)", len(alarms))
+		t.Fatalf("normal report and rule deactivation must both reset duration, got %d alarm(s)", len(alarms))
 	}
 }
 
@@ -718,5 +731,20 @@ func TestRuleActiveWindowAndDurationPendingReset(t *testing.T) {
 	send("in-4", inside.Add(25*time.Second).UnixMilli())
 	if _, found, err := repo.GetRulePending(ctx, "t", "r-window", "d1"); err != nil || found {
 		t.Fatalf("expected pending duration cleared during maintenance, found=%v err=%v", found, err)
+	}
+
+	// 持续时长按毫秒精度判定，跨秒边界 1ms 不得误满足 1 秒规则。
+	durRule := model.AlarmRule{TenantID: "t", ID: "r-ms", DurationSeconds: 1}
+	msg := model.StandardMessage{TenantID: "t", DeviceID: "d-ms", Timestamp: 1999}
+	if ok, err := eng.durationSatisfied(ctx, durRule, msg); err != nil || ok {
+		t.Fatalf("initial hit should not satisfy duration: ok=%v err=%v", ok, err)
+	}
+	msg.Timestamp = 2000
+	if ok, err := eng.durationSatisfied(ctx, durRule, msg); err != nil || ok {
+		t.Fatalf("1ms across second boundary must not satisfy 1s rule: ok=%v err=%v", ok, err)
+	}
+	msg.Timestamp = 2999
+	if ok, err := eng.durationSatisfied(ctx, durRule, msg); err != nil || !ok {
+		t.Fatalf("1000ms elapsed should satisfy 1s rule: ok=%v err=%v", ok, err)
 	}
 }

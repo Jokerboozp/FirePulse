@@ -51,7 +51,7 @@ test('realtime alarms, fault events and quiet settings stay tenant scoped', asyn
   assert.equal(raised.alarmId, 'alarm-1')
   assert.equal(raised.deviceName, '东区烟感')
   assert.equal(raised.detail, '检测到设备异常报警，请及时处理。')
-  assert.deepEqual(alerts.alertKeys(raised), ['alarm-1', 'message-1'])
+  assert.deepEqual(alerts.alertKeys(raised), ['alarm-1'])
   assert.equal(
     alerts.parseRealtimeAlert('/iot/parsed/tenant-a/product-a/device-1/ALARM_REPORT', {
       messageId: 'message-1',
@@ -470,6 +470,61 @@ test('component alarm popup identifies the actual part and location', async () =
     }),
     null
   )
+})
+
+test('global alert popup keeps distinct formal alarms sharing triggerId', async () => {
+  const alerts = await import('../src/globalAlert.js')
+  const code = setupScript(new URL('../src/components/GlobalAlertPopup.vue', import.meta.url))
+  const ctx = {
+    computed,
+    defineAsyncComponent: fn => fn,
+    onBeforeUnmount() {},
+    onMounted() {},
+    reactive,
+    ref,
+    ...alerts,
+    session: { tenant: 't', user: 'u' },
+    defineEmits: () => () => {},
+    defineExpose() {},
+    window: { localStorage: { getItem: () => JSON.stringify({ soundEnabled: false, popupEnabled: true }) } }
+  }
+  const { handleRealtime, popupAlerts } = vm.runInNewContext(`${code}\n;({ handleRealtime, popupAlerts })`, ctx)
+  handleRealtime({
+    detail: {
+      topic: '/iot/alarm/raised/t',
+      payload: { alarmId: 'a1', triggerId: 'msg_r1', alarmLevel: 'MEDIUM', deviceId: 'd', status: 'ACTIVE', alarmType: 'DEVICE_FAULT' }
+    }
+  })
+  handleRealtime({
+    detail: {
+      topic: '/iot/alarm/raised/t',
+      payload: { alarmId: 'a2', triggerId: 'msg_r1', alarmLevel: 'CRITICAL', deviceId: 'd', status: 'ACTIVE', alarmType: 'FIRE' }
+    }
+  })
+  assert.deepEqual(
+    Array.from(popupAlerts.value, item => `${item.alarmId}:${item.alarmLevel}`),
+    ['a2:CRITICAL', 'a1:MEDIUM']
+  )
+  // 同一设备离线 -> 恢复 -> 再次离线时，新离线告警仍应弹窗提示。
+  handleRealtime({
+    detail: {
+      topic: '/iot/alarm/raised/t',
+      payload: { alarmId: 'a3', triggerId: 'offline_dev', alarmLevel: 'MEDIUM', deviceId: 'dev', status: 'ACTIVE', alarmType: 'DEVICE_OFFLINE' }
+    }
+  })
+  handleRealtime({
+    detail: {
+      topic: '/iot/alarm/recovered/t',
+      payload: { alarmId: 'a3', triggerId: 'offline_dev', deviceId: 'dev', status: 'RECOVERED', alarmType: 'DEVICE_OFFLINE' }
+    }
+  })
+  handleRealtime({
+    detail: {
+      topic: '/iot/alarm/raised/t',
+      payload: { alarmId: 'a4', triggerId: 'offline_dev', alarmLevel: 'MEDIUM', deviceId: 'dev', status: 'ACTIVE', alarmType: 'DEVICE_OFFLINE' }
+    }
+  })
+  assert.equal(popupAlerts.value[0].alarmId, 'a4')
 })
 
 test('AI history cannot restore data from a previous authorization scope', async () => {

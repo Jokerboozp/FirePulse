@@ -22,10 +22,6 @@ func (e *Engine) clearDuration(ctx context.Context, rule model.AlarmRule, msg mo
 	if rule.DurationSeconds <= 0 {
 		return nil
 	}
-	if e.SubmitRaw != nil {
-		e.pendingDuration.Delete([3]string{rule.TenantID, rule.ID, msg.DeviceID})
-		return nil
-	}
 	return e.Repo.DeleteRulePending(ctx, rule.TenantID, rule.ID, msg.DeviceID)
 }
 
@@ -34,19 +30,18 @@ func (e *Engine) durationSatisfied(ctx context.Context, rule model.AlarmRule, ms
 	if tsMs <= 0 {
 		tsMs = e.Clock.Now().UnixMilli()
 	}
-	now := tsMs / 1000
-	if e.SubmitRaw != nil {
-		since, _ := e.pendingDuration.LoadOrStore([3]string{rule.TenantID, rule.ID, msg.DeviceID}, now)
-		return now-since.(int64) >= rule.DurationSeconds, nil
-	}
 	since, found, err := e.Repo.GetRulePending(ctx, rule.TenantID, rule.ID, msg.DeviceID)
 	if err != nil {
 		return false, err
 	}
 	if !found {
-		return false, e.Repo.SaveRulePending(ctx, rule.TenantID, rule.ID, msg.DeviceID, now)
+		return false, e.Repo.SaveRulePending(ctx, rule.TenantID, rule.ID, msg.DeviceID, tsMs)
 	}
-	return now-since >= rule.DurationSeconds, nil
+	// 兼容升级前以秒为单位持久化的历史计时记录。
+	if tsMs >= 1e11 && since >= 1e9 && since < 1e11 {
+		since *= 1000
+	}
+	return tsMs-since >= rule.DurationSeconds*1000, nil
 }
 
 // ruleInCooldown 判断同一规则与设备最近已恢复或已关闭的告警是否仍处于 CooldownSeconds 冷却期内。
@@ -99,7 +94,7 @@ func (e *Engine) raiseRuleAlarm(ctx context.Context, rule model.AlarmRule, msg m
 			return model.Alarm{}, false, err
 		}
 	}
-	a := model.Alarm{ID: idgen.Prefixed("alarm"), TenantID: msg.TenantID, RuleID: rule.ID, TriggerID: msg.MessageID, DeviceID: msg.DeviceID, DeviceName: e.alarmDeviceName(ctx, msg.TenantID, msg.DeviceID), AlarmType: rule.AlarmType, AlarmLevel: rule.Level, Status: "ACTIVE", Source: "device", CityCode: tag(msg, "cityCode", "unknown"), DistrictCode: tag(msg, "districtCode", "unknown"), BuildingID: tag(msg, "buildingId", "unknown"), DeviceType: tag(msg, "deviceType", msg.ProductID), AreaID: tag(msg, "areaId", ""), FirstTriggeredAt: now, LastTriggeredAt: now, TriggerCount: 1, Content: alarmContent(msg, rule.Description, rule.Name), Details: map[string]any{"message": msg, "ruleName": rule.Name}}
+	a := model.Alarm{ID: idgen.Prefixed("alarm"), TenantID: msg.TenantID, RuleID: rule.ID, TriggerID: msg.MessageID, LastTriggerMessageAt: msg.Timestamp, DeviceID: msg.DeviceID, DeviceName: e.alarmDeviceName(ctx, msg.TenantID, msg.DeviceID), AlarmType: rule.AlarmType, AlarmLevel: rule.Level, Status: "ACTIVE", Source: "device", CityCode: tag(msg, "cityCode", "unknown"), DistrictCode: tag(msg, "districtCode", "unknown"), BuildingID: tag(msg, "buildingId", "unknown"), DeviceType: tag(msg, "deviceType", msg.ProductID), AreaID: tag(msg, "areaId", ""), FirstTriggeredAt: now, LastTriggeredAt: now, TriggerCount: 1, Content: alarmContent(msg, rule.Description, rule.Name), Details: map[string]any{"message": msg, "ruleName": rule.Name}}
 	if hops, ok := ctx.Value(flowHopKey{}).(int); ok {
 		a.Details["flowHopCount"] = hops
 	}
@@ -501,9 +496,10 @@ func (e *Engine) RecentUIActions(ctx context.Context, tenantID string) []model.U
 
 const alarmRecoveryBatchSize = 200
 
-func (e *Engine) recoverAlarm(ctx context.Context, tenant, alarmID string) (model.Alarm, bool, error) {
+func (e *Engine) recoverAlarm(ctx context.Context, tenant, alarmID string, match func(model.Alarm) bool) (model.Alarm, bool, error) {
 	a, written, err := e.mutateAlarmWithOutbox(ctx, tenant, alarmID, func(a *model.Alarm) (bool, []model.OutboxEvent, error) {
-		if a.Status != "ACTIVE" && a.Status != "ACKED" {
+		// 每次版本冲突重试都按最新触发时间判断，避免覆盖并发收到的新告警。
+		if (a.Status != "ACTIVE" && a.Status != "ACKED") || (match != nil && !match(*a)) {
 			return false, nil, nil
 		}
 		a.Status = "RECOVERED"
@@ -537,13 +533,12 @@ func (e *Engine) recoverMatchingAlarms(ctx context.Context, filter ports.AlarmFi
 			if match != nil && !match(listed) {
 				continue
 			}
-			alarm, written, err := e.recoverAlarm(ctx, listed.TenantID, listed.ID)
+			alarm, written, err := e.recoverAlarm(ctx, listed.TenantID, listed.ID, match)
 			if err != nil {
 				return err
 			}
-			// recoverAlarm 成功后该告警已不再处于 ACTIVE/ACKED
-			// （可能是本次恢复，也可能是并发写入者已先关闭或恢复）。
-			removed = true
+			// 详情可能包含摘要中没有的时间信息，跳过的记录仍占据当前页。
+			removed = removed || written || (alarm.Status != "ACTIVE" && alarm.Status != "ACKED")
 			if written && onRecovered != nil {
 				onRecovered(alarm)
 			}
@@ -593,7 +588,7 @@ func (e *Engine) recoverRuleAlarm(ctx context.Context, rule model.AlarmRule, msg
 		DeviceID: msg.DeviceID,
 		RuleID:   rule.ID,
 	}, func(listed model.Alarm) bool {
-		return listed.RuleID == rule.ID
+		return listed.RuleID == rule.ID && msg.Timestamp >= listed.TriggerMessageTime()
 	})
 }
 

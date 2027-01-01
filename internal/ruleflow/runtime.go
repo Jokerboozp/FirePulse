@@ -243,13 +243,13 @@ func (s *Service) DryRun(ctx context.Context, p *Plan, f Frame) ([]Trace, error)
 }
 func (s *Service) walk(ctx context.Context, p *Plan, initial Frame, resume string, dry bool) ([]Trace, error) {
 	var active map[string]Frame
-	var traces []Trace
+	traces := []Trace{}
 	if resume != "" {
 		active = map[string]Frame{resume: initial}
 	} else {
 		starts := p.Triggers[initial.Source]
 		if len(starts) == 0 {
-			return nil, nil
+			return traces, nil
 		}
 		active = make(map[string]Frame, len(starts)+2)
 		for _, id := range starts {

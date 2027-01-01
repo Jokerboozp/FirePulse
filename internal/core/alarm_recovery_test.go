@@ -805,3 +805,154 @@ func TestScanOfflineContinuesAfterSingleAlarmFailureAndSupportsCustomProtocol(t 
 		t.Fatalf("expected custom parser COMMAND_REPLY to complete command, got %+v", cmds)
 	}
 }
+
+func TestDirectRecoveryRequiresExplicitClearAfterLatestTrigger(t *testing.T) {
+	ctx := t.Context()
+	e, repo := newTestEngine(t)
+	if err := e.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	send := func(id, kind string, at int64, data string, wantOpen bool) {
+		t.Helper()
+		raw := standardTestReport(id, "t", "p", "d", kind, at, data)
+		raw.ReceivedAt = 5000
+		if _, _, err := e.IngestRaw(ctx, raw); err != nil {
+			t.Fatal(err)
+		}
+		if open, err := repo.HasOpenAlarm(ctx, "t", "d"); err != nil || open != wantOpen {
+			t.Fatalf("%s: open=%v err=%v", id, open, err)
+		}
+	}
+	send("first", "alarm", 1000, `{"fireAlarm":true}`, true)
+	send("repeat", "alarm", 3000, `{"fireAlarm":true}`, true)
+	send("late", "property", 2000, `{"fireAlarm":false}`, true)
+	send("unknown", "property", 4000, `{"fireAlarm":"unknown"}`, true)
+	send("null", "property", 4100, `{"fireAlarm":null}`, true)
+	send("clear", "property", 4200, `{"fireAlarm":false}`, false)
+}
+
+func TestBatchRecoveryAndLateState(t *testing.T) {
+	ctx := t.Context()
+	e, repo := newTestEngine(t)
+	e.SubmitRaw = func(context.Context, []model.RawMessage) error { return nil }
+	s := StateCoalescer{Limit: 100, Write: func(ctx context.Context, states []model.DeviceState) ([]model.DeviceState, error) {
+		var conflicts []model.DeviceState
+		for _, v := range states {
+			ok, err := repo.UpsertDeviceStateIf(ctx, v)
+			if err != nil {
+				return nil, err
+			}
+			if !ok {
+				conflicts = append(conflicts, v)
+			}
+		}
+		return conflicts, nil
+	}}
+	raws := []model.RawMessage{
+		standardTestReport("raise", "t", "p", "a", "alarm", 1000, `{"fireAlarm":true}`),
+		standardTestReport("clear", "t", "p", "a", "property", 2000, `{"fireAlarm":false}`),
+		standardTestReport("one", "t", "p", "b", "property", 1000, `{"temp":20}`),
+		standardTestReport("two", "t", "p", "b", "property", 3000, `{"temp":22}`),
+		standardTestReport("late", "t", "p", "b", "state", 2000, `{"connectionStatus":"DISCONNECTED"}`),
+		standardTestReport("ready", "t", "p", "c", "property", 1000, `{"temp":20}`),
+		standardTestReport("component", "t", "p", "c", "event", 2000, `{"components":[{"id":"loop","alarms":{"FIRE":true}}]}`),
+	}
+	rows, err := e.ProcessBatch(ctx, raws, &s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range rows {
+		if r.Message == nil {
+			t.Fatal(r.Index.ParseError)
+		}
+	}
+	if err = s.Flush(ctx, e); err != nil {
+		t.Fatal(err)
+	}
+	if a, err := repo.GetDeviceState(ctx, "t", "a"); err != nil || a.BusinessStatus != "ONLINE" || a.LastSeenAt != 2000 {
+		t.Errorf("recovered device: %+v err=%v", a, err)
+	}
+	if b, err := repo.GetDeviceState(ctx, "t", "b"); err != nil || b.LastSeenAt != 3000 || b.ConnectionStatus == "DISCONNECTED" {
+		t.Errorf("late state: %+v err=%v", b, err)
+	}
+	if c, err := repo.GetDeviceState(ctx, "t", "c"); err != nil || c.BusinessStatus != "ALARM" {
+		t.Errorf("component alarm: %+v err=%v", c, err)
+	}
+}
+
+func TestStaleStateSnapshotAndRedeliveryAfterRecovery(t *testing.T) {
+	ctx := t.Context()
+	e, r := newTestEngine(t)
+	e.SubmitRaw = func(context.Context, []model.RawMessage) error { return nil }
+	rawAlarm := standardTestReport("x", "t", "p", "d", "alarm", 1000, `{"fireAlarm":true}`)
+	if _, err := e.ProcessBatch(ctx, []model.RawMessage{rawAlarm}, &StateCoalescer{Limit: 100}); err != nil {
+		t.Fatal(err)
+	}
+	alarms, err := r.ListAlarms(ctx, ports.AlarmFilter{TenantID: "t"})
+	if err != nil || len(alarms) != 1 {
+		t.Fatalf("expected 1 alarm, got %d err=%v", len(alarms), err)
+	}
+	if _, err := e.SetAlarmStatus(ctx, "t", alarms[0].ID, "RECOVERED", "operator"); err != nil {
+		t.Fatal(err)
+	}
+	// 相同报文重投不得重新触发已恢复告警。
+	if _, err := e.ProcessBatch(ctx, []model.RawMessage{rawAlarm}, &StateCoalescer{Limit: 100}); err != nil {
+		t.Fatal(err)
+	}
+	alarms, _ = r.ListAlarms(ctx, ports.AlarmFilter{TenantID: "t"})
+	open, _ := r.HasOpenAlarm(ctx, "t", "d")
+	if len(alarms) != 1 || open {
+		t.Fatalf("redelivery recreated recovered alarm: count=%d open=%t", len(alarms), open)
+	}
+	// 推进最新上报时间后，陈旧或回环的 ALARM 快照不得覆盖最新状态。
+	if err := e.touchState(ctx, model.StandardMessage{TenantID: "t", ProductID: "p", DeviceID: "d", MessageType: model.PropertyReport, Timestamp: 2000}); err != nil {
+		t.Fatal(err)
+	}
+	for _, snap := range []model.DeviceState{
+		{TenantID: "t", ProductID: "p", DeviceID: "d", LastSeenAt: 1000, BusinessStatus: "ALARM", DataStatus: "ACTIVE"},
+		{TenantID: "t", ProductID: "p", DeviceID: "d", LastSeenAt: 2000, BusinessStatus: "ALARM", DataStatus: "ACTIVE"},
+	} {
+		if err := e.UpdateDeviceState(ctx, snap); err != nil {
+			t.Fatal(err)
+		}
+		st, err := r.GetDeviceState(ctx, "t", "d")
+		if err != nil || st.LastSeenAt != 2000 || st.BusinessStatus != "ONLINE" {
+			t.Fatalf("stale/echoed snapshot corrupted state: %+v err=%v", st, err)
+		}
+	}
+}
+
+func TestGatewayRecoveryRechecksStillSilentChildOfflineAlarm(t *testing.T) {
+	ctx := t.Context()
+	e, r := newTestEngine(t)
+	clk := &ruleTestClock{now: time.Unix(1200, 0)}
+	e.Clock = clk
+	_ = r.SaveProduct(ctx, model.Product{ID: "p", TenantID: "t", Status: "ENABLED", OfflineAlarmEnabled: true})
+	_ = r.SaveManagedDevice(ctx, model.ManagedDevice{ID: "gw", TenantID: "t", ProductID: "p", DeviceRole: "GATEWAY", Status: "ENABLED", AccessKey: "gw"})
+	_ = r.SaveManagedDevice(ctx, model.ManagedDevice{ID: "ch", TenantID: "t", ProductID: "p", DeviceRole: "CHILD", GatewayID: "gw", Status: "ENABLED", AccessKey: "ch"})
+	_ = r.UpsertDeviceState(ctx, model.DeviceState{TenantID: "t", DeviceID: "gw", ProductID: "p", BusinessStatus: "OFFLINE", DataStatus: "SILENT", LastSeenAt: 900000, OfflineAt: 990000, ReportIntervalSec: 60, OfflineToleranceSec: 30})
+	_ = r.UpsertDeviceState(ctx, model.DeviceState{TenantID: "t", DeviceID: "ch", ProductID: "p", BusinessStatus: "ONLINE", DataStatus: "ACTIVE", LastSeenAt: 1000000, ReportIntervalSec: 60, OfflineToleranceSec: 30})
+
+	if err := e.ScanOffline(ctx); err != nil {
+		t.Fatal(err)
+	}
+	chState, _ := r.GetDeviceState(ctx, "t", "ch")
+	if chState.Reason != "所属主设备离线" || chState.OfflineCheckAt() == 0 {
+		t.Fatalf("expected suppressed child to schedule recheck, got %+v checkAt=%d", chState, chState.OfflineCheckAt())
+	}
+	// 主网关恢复上线后，持续失联的子设备在复查窗口到期时应产生独立离线告警。
+	for range 5 {
+		clk.now = clk.now.Add(time.Minute)
+		if err := e.touchState(ctx, model.StandardMessage{TenantID: "t", DeviceID: "gw", ProductID: "p", MessageType: model.PropertyReport, Timestamp: clk.now.UnixMilli()}); err != nil {
+			t.Fatal(err)
+		}
+		if err := e.ScanOffline(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	chState, _ = r.GetDeviceState(ctx, "t", "ch")
+	alarms, err := r.ListAlarms(ctx, ports.AlarmFilter{TenantID: "t", DeviceID: "ch", RuleID: OfflineTimeoutRuleID})
+	if err != nil || len(alarms) != 1 || chState.Reason != "" {
+		t.Fatalf("expected independent offline alarm after gateway recovery, state=%+v alarms=%d err=%v", chState, len(alarms), err)
+	}
+}

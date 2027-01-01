@@ -64,6 +64,7 @@ func rawIndex(r model.RawMessage) model.RawArchiveIndex {
 
 type Decoded struct {
 	Recovered bool
+	Replay    bool // 主动 REINGEST，允许刷新已有解析结果。
 	Raw       model.RawMessage
 	RawJSON   string
 	Index     model.RawArchiveIndex
@@ -73,6 +74,12 @@ type Decoded struct {
 }
 
 func (e *Engine) ProcessBatch(ctx context.Context, raws []model.RawMessage, states *StateCoalescer) ([]Decoded, error) {
+	return e.ProcessBatchSkip(ctx, raws, states, nil)
+}
+
+// ProcessBatchSkip 批量解析并执行业务规则；skip 中已命中的报文仅完成解码供存储补写，
+// 不重复触发告警、规则流或设备状态变更。
+func (e *Engine) ProcessBatchSkip(ctx context.Context, raws []model.RawMessage, states *StateCoalescer, skip map[[3]string]bool) ([]Decoded, error) {
 	out := make([]Decoded, 0, len(raws))
 	decoded := e.decodeGroups(ctx, raws)
 	for i, r := range raws {
@@ -116,11 +123,13 @@ func (e *Engine) ProcessBatch(ctx context.Context, raws []model.RawMessage, stat
 				idx.Parsed = true
 				idx.ParsedMessageType = string(m.MessageType)
 				idx.Parser = m.Parser
-				if err = e.applyStandard(ctx, *m, components); err != nil {
-					return nil, err
-				}
-				if err = states.Update(ctx, e, *m); err != nil {
-					return nil, err
+				if !skip[[3]string{r.TenantID, r.DeviceID, r.MessageID}] {
+					if err = e.applyStandard(ctx, *m, components); err != nil {
+						return nil, err
+					}
+					if err = states.Update(ctx, e, *m); err != nil {
+						return nil, err
+					}
 				}
 			}
 		}

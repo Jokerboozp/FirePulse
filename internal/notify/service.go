@@ -286,12 +286,17 @@ func (s *Service) deliver(ctx context.Context, t Task) error {
 	if err != nil {
 		return s.retry(ctx, t, err)
 	}
-	if t.RetryCount > 0 && !t.RetryRelevant(alarm) {
+	retrying := t.Attempts > 0 || t.RetryCount > 0
+	if retrying && !t.RetryRelevant(alarm) {
 		return finish(StatusCancelled, "告警状态已变化，停止补发")
 	}
 	// 告警一旦被处理即停止后续升级通知。
 	if t.Kind == KindTrigger && t.Stage > 0 && alarm.Status != "ACTIVE" {
 		return finish(StatusCancelled, "告警已被处理，停止升级通知")
+	}
+	// 免打扰顺延或队列排队期间告警已变化时，停止发送过期通知。
+	if !t.RetryRelevant(alarm) {
+		return finish(StatusCancelled, "告警状态已变化，停止发送")
 	}
 	policy, err := s.Store.GetPolicy(ctx, t.TenantID, t.PolicyID)
 	if errors.Is(err, ErrNotFound) || err == nil && (!policy.Enabled || t.Stage >= len(policy.Stages)) {
@@ -323,7 +328,7 @@ func (s *Service) deliver(ctx context.Context, t Task) error {
 	if !slices.Contains(stage.ChannelIDs, t.ChannelID) || t.Kind == KindRecovery && !policy.NotifyRecovery {
 		return finish(StatusCancelled, "当前策略已取消该通知")
 	}
-	if t.RetryCount > 0 {
+	if retrying || t.NextAt > t.CreatedAt {
 		product := ""
 		if len(policy.ProductIDs) > 0 {
 			product, err = s.Directory.DeviceProduct(ctx, t.TenantID, alarm.DeviceID)
@@ -698,7 +703,7 @@ func (s *Service) SendSummary(ctx context.Context, tenant string, items []model.
 	return errors.Join(failures...)
 }
 
-// RetryRelevant 根据告警当前生命周期状态判断人工补发是否仍有效。
+// RetryRelevant 根据告警当前生命周期状态判断自动重试或人工补发是否仍有效。
 func (t Task) RetryRelevant(a model.Alarm) bool {
 	return t.Kind == KindTrigger && a.Status == "ACTIVE" || t.Kind == KindRecovery && a.Status == "RECOVERED"
 }

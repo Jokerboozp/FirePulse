@@ -275,10 +275,10 @@ export function parseRealtimeAlert(topic, payload) {
 }
 
 export function alertKeys(alert) {
-  if (alert?.componentId && alert?.alarmId) return [String(alert.alarmId)]
+  if (alert?.alarmId) return [String(alert.alarmId)]
   return [
     ...new Set(
-      [alert?.alarmId, alert?.triggerId, alert?.messageId, alert?.rawMessageId, alert?.standardMessageId, alert?.id]
+      [alert?.rawMessageId, alert?.standardMessageId, alert?.messageId, alert?.triggerId, alert?.id]
         .filter(Boolean)
         .map(String)
     )

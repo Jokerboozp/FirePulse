@@ -839,3 +839,47 @@ func TestTCPIdleTimeoutUsesMaxQueryInterval(t *testing.T) {
 		t.Fatalf("default idle timeout: got %s, want %s", got, listenerIdle)
 	}
 }
+
+func TestDialSessionReportedInActiveDevicesBeforeFirstUplink(t *testing.T) {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	repo := memory.NewRepository()
+	_ = repo.SaveProduct(ctx, model.Product{ID: "p", TenantID: "t", Status: "ENABLED"})
+	_ = repo.SaveManagedDevice(ctx, model.ManagedDevice{ID: "d", TenantID: "t", ProductID: "p", Status: "ENABLED", AccessKey: "d"})
+	_ = repo.CreateProtocolRelease(ctx, model.ProtocolRelease{
+		TenantID: "t", ProtocolID: "proto", Version: "1", Transport: "TCP", Status: "PUBLISHED",
+		ParserType: parser.GoProtocolParserName, Artifact: map[string]any{"runtime": protocolworker.Runtime},
+		Capabilities: []string{"ingress", "decode", "encode"},
+	})
+	_ = repo.SaveProductProtocolBinding(ctx, model.ProductProtocolBinding{TenantID: "t", ProductID: "p", ProtocolID: "proto", Version: "1"})
+	p := model.DeviceAccessProfile{
+		ID: "dial", TenantID: "t", ProductID: "p", DeviceID: "d", Mode: "listener", Network: "tcp",
+		ConnectionMode: "dial", Host: "127.0.0.1", Port: listener.Addr().(*net.TCPAddr).Port, Enabled: true, TimeoutMs: 1000,
+	}
+	_ = repo.SaveDeviceAccessProfile(ctx, p)
+	r := NewListeners(repo, "", func(context.Context, model.RawMessage) error { return nil }, nil)
+	r.reconcile(ctx)
+	defer r.stop()
+
+	_ = listener.(*net.TCPListener).SetDeadline(time.Now().Add(3 * time.Second))
+	conn, err := listener.Accept()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+
+	wantKey := model.DeviceKey("t", "d")
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if keys := r.ActiveDevices(); len(keys) == 1 && keys[0] == wantKey {
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Fatalf("expected active dial device %q before first uplink, got %v", wantKey, r.ActiveDevices())
+}

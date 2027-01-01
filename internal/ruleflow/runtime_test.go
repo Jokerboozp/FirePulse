@@ -2,8 +2,13 @@ package ruleflow
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
+	"iot-platform/internal/adapters/memory"
 	"iot-platform/internal/model"
+	"iot-platform/internal/onboarding"
 	"testing"
+	"time"
 )
 
 func TestSpatialDryRunIsolationAndBoundaries(t *testing.T) {
@@ -85,6 +90,9 @@ func TestLoopGuardSwitchWindowAndTransform(t *testing.T) {
 	s := &Service{MaxHops: 3}
 	ctx := context.Background()
 	high := Frame{Source: "trigger.telemetry", Name: "温感1号", At: 100000, Message: model.StandardMessage{TenantID: "a", DeviceID: "d1", Properties: map[string]any{"temperature": 80.0}}}
+	if empty, err := s.DryRun(ctx, p, Frame{Source: "trigger.device_state"}); err != nil || empty == nil || len(empty) != 0 {
+		t.Fatalf("unmatched trigger must return an empty trace array: %#v err=%v", empty, err)
+	}
 	tr, err := s.DryRun(ctx, p, high)
 	if err != nil || len(tr) != 4 || tr[1].Port != "case_1" || tr[2].Output["summary"] != "温感1号:80" || tr[3].Port != "out" {
 		t.Fatalf("switch/transform unexpected: %+v %v", tr, err)
@@ -134,6 +142,70 @@ func BenchmarkStage1HotPath(b *testing.B) {
 	for b.Loop() {
 		if err := s.Dispatch(ctx, msg, "trigger.telemetry", "", "", 0); err != nil {
 			b.Fatal(err)
+		}
+	}
+}
+
+func TestDeltaWindowSurvivesShadowSync(t *testing.T) {
+	s := &Service{}
+	p := &Plan{Flow: Flow{ID: "flow", Tenant: "t", Revision: 1}}
+	n := Node{ID: "jump", Type: "logic.window", Config: Config{Property: "temp", Within: 60, Delta: 10}}
+	f := Frame{Message: model.StandardMessage{DeviceID: "d", Properties: map[string]any{"temp": 20.0}}, At: time.Now().UnixMilli() - 10000}
+	if ok, err := s.window(p, n, f, false); ok || err != nil {
+		t.Fatal(ok, err)
+	}
+	if err := s.SyncShadows(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	f.At += 10000
+	f.Message.Properties["temp"] = 40.0
+	if ok, err := s.window(p, n, f, false); !ok || err != nil {
+		t.Fatal("missed jump", err)
+	}
+}
+
+func TestDeviceCommandActionRespectsDispatchStatusAndEmptyData(t *testing.T) {
+	for _, empty := range []bool{false, true} {
+		ctx := t.Context()
+		r := memory.NewRepository()
+		if err := r.SaveProduct(ctx, model.Product{ID: "p", TenantID: "t", Status: "ENABLED"}); err != nil {
+			t.Fatal(err)
+		}
+		if err := r.SaveManagedDevice(ctx, model.ManagedDevice{ID: "d", TenantID: "t", ProductID: "p", Status: "ENABLED", SecretHash: "test", Connector: "MQTT"}); err != nil {
+			t.Fatal(err)
+		}
+		calls := 0
+		svc := &onboarding.Service{Repo: r, PublishCommand: func(context.Context, string, []byte, byte, bool) error {
+			calls++
+			if !empty {
+				return errors.New("broker offline")
+			}
+			return nil
+		}}
+		s := &Service{Command: svc.SendCommand}
+		data := map[string]any{}
+		if !empty {
+			data["x"] = 1.0
+		}
+		n := Node{ID: "n", Type: "action.device_cmd", Config: Config{Device: "d", Command: "read", Data: data}}
+		raw, err := json.Marshal(n)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var saved Node
+		if err := json.Unmarshal(raw, &saved); err != nil {
+			t.Fatal(err)
+		}
+		p, err := Compile(Flow{ID: "f", Name: "f", Tenant: "t", Nodes: []Node{{ID: "s", Type: "trigger.telemetry"}, saved}, Edges: []Edge{{"e", "s", "out", "n"}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		port, err := s.act(ctx, p, saved, &Frame{Message: model.StandardMessage{TenantID: "t", MessageID: "m"}})
+		if empty && (port != "success" || err != nil || calls != 1) {
+			t.Fatalf("empty data command failed after JSON round-trip: port=%s calls=%d err=%v", port, calls, err)
+		}
+		if !empty && (port != "fail" || err == nil) {
+			t.Fatalf("UNKNOWN command status must take fail branch: port=%s err=%v", port, err)
 		}
 	}
 }

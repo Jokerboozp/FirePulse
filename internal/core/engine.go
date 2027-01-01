@@ -23,13 +23,13 @@ import (
 )
 
 type Engine struct {
-	DecodeBatch     int
-	SubmitReplay    func(context.Context, string, model.RawMessage) error
-	pendingDuration sync.Map
-	OnState         func(context.Context, model.DeviceState) error
-	SubmitRaw       func(context.Context, []model.RawMessage) error
-	OnTelemetry     func(context.Context, model.StandardMessage) error
-	managed         lookupCache[managedStatus]
+	DecodeBatch  int
+	SubmitReplay func(context.Context, string, model.RawMessage) error
+
+	OnState     func(context.Context, model.DeviceState) error
+	SubmitRaw   func(context.Context, []model.RawMessage) error
+	OnTelemetry func(context.Context, model.StandardMessage) error
+	managed     lookupCache[managedStatus]
 
 	standardLocks [256]sync.Mutex
 	stateLocks    [64]sync.Mutex

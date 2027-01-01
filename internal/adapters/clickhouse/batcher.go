@@ -3,6 +3,7 @@ package clickhouse
 import (
 	"context"
 	"iot-platform/internal/core"
+	"slices"
 	"sync"
 	"time"
 )
@@ -75,8 +76,16 @@ func NewBatcher(r *Repository, limit int, interval time.Duration) *Batcher {
 				}
 				batch := pending
 				pending = nil
+				// 回放会重新计算受影响的小时桶，前后两批都要与其串行。
+				replay := slices.ContainsFunc(batch, func(v core.Decoded) bool { return v.Replay })
+				if replay {
+					inflight.Wait()
+				}
 				inflight.Add(1)
 				jobs <- batch
+				if replay {
+					inflight.Wait()
+				}
 				tick.Reset(interval)
 			}
 			for {

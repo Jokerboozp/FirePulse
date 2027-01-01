@@ -119,7 +119,7 @@ type rate struct {
 // 若序列在首次事件发生时才出现，increase() 会漏掉首次增量从而导致首条失败不触发告警。
 func New() *Registry {
 	counters := map[string]uint64{}
-	for _, name := range []string{"raw_archive_success_total", "raw_archive_failed_total", "raw_publish_failed_total", "parse_failed_total", "parse_success_total", "alarm_trigger_total", "ai_analysis_success_total", "ai_analysis_failed_total", "ai_analysis_timeout_total", "mqtt_archive_receipt_total", "dlq_published_total", "retention_failed_total", "retention_deleted_total", "notification_sent_total", "notification_failed_total", "event_publish_failed_total", "audit_write_failed_total", "partition_maintenance_failed_total", "parsed_mqtt_publish_failed_total", "consumer_retry_total", "retention_partitions_dropped_total"} {
+	for _, name := range []string{"raw_archive_success_total", "raw_archive_failed_total", "raw_publish_failed_total", "parse_failed_total", "parse_success_total", "alarm_trigger_total", "ai_analysis_success_total", "ai_analysis_failed_total", "ai_analysis_timeout_total", "mqtt_archive_receipt_total", "mqtt_queue_receipt_total", "dlq_published_total", "retention_failed_total", "retention_deleted_total", "notification_sent_total", "notification_failed_total", "event_publish_failed_total", "audit_write_failed_total", "partition_maintenance_failed_total", "parsed_mqtt_publish_failed_total", "consumer_retry_total", "retention_partitions_dropped_total"} {
 		counters[name] = 0
 	}
 	gauges := map[string]float64{"raw_publish_stalled": 0, "mqtt_subscription_count": 0}

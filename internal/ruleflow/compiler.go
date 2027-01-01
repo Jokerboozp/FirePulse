@@ -172,8 +172,13 @@ func Compile(f Flow) (*Plan, error) {
 		case "action.device_cmd", "action.northbound":
 			p.Async[n.ID] = true
 			out = map[string]bool{"success": true, "fail": true}
-			if n.Type == "action.device_cmd" && (c.Device == "" || c.Command == "") {
-				return nil, fmt.Errorf("需要目标设备及指令")
+			if n.Type == "action.device_cmd" {
+				if c.Device == "" || c.Command == "" {
+					return nil, fmt.Errorf("需要目标设备及指令")
+				}
+				if n.Config.Data == nil {
+					n.Config.Data = map[string]any{}
+				}
 			}
 			if n.Type == "action.northbound" {
 				switch c.Mode {

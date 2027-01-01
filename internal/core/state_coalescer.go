@@ -40,7 +40,16 @@ func (s *StateCoalescer) Update(ctx context.Context, e *Engine, m model.Standard
 			s.pending[k] = v
 		}
 	}
-	if !ok || m.MessageType == model.AlarmReport || m.MessageType == model.StateChange {
+	// 部件告警还可通过 EVENT_REPORT 上报，必须一并核对未解除告警。
+	_, components := m.Event["components"]
+	if !ok || v.BusinessStatus != "ONLINE" || v.DataStatus != "ACTIVE" ||
+		m.MessageType == model.AlarmReport || m.MessageType == model.StateChange || components {
+		// 特殊消息将从持久层重新读取状态，不能丢弃尚未提交的更新。
+		if last, dirty := s.last[k]; dirty && last.Timestamp > m.Timestamp {
+			if err := e.completeStandard(ctx, last, 0); err != nil {
+				return err
+			}
+		}
 		delete(s.pending, k)
 		delete(s.last, k)
 		if err := e.completeStandard(ctx, m, 0); err != nil {

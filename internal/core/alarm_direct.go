@@ -17,7 +17,7 @@ func (e *Engine) raiseDirectAlarm(ctx context.Context, msg model.StandardMessage
 	now := e.Clock.Now().UnixMilli()
 	alarmType, level := directAlarmMetadata(msg)
 	a := model.Alarm{
-		ID: idgen.Prefixed("alarm"), TenantID: msg.TenantID, RuleID: directAlarmRulePrefix + alarmType, TriggerID: msg.MessageID,
+		ID: idgen.Prefixed("alarm"), TenantID: msg.TenantID, RuleID: directAlarmRulePrefix + alarmType, TriggerID: msg.MessageID, LastTriggerMessageAt: msg.Timestamp,
 		DeviceID: msg.DeviceID, DeviceName: e.alarmDeviceName(ctx, msg.TenantID, msg.DeviceID), AlarmType: alarmType, AlarmLevel: level, Status: "ACTIVE", Source: "device",
 		CityCode: tag(msg, "cityCode", "unknown"), DistrictCode: tag(msg, "districtCode", "unknown"),
 		BuildingID: tag(msg, "buildingId", "unknown"), DeviceType: tag(msg, "deviceType", msg.ProductID),
@@ -205,11 +205,27 @@ var directRecoveryFlags = []struct {
 	{"MANUAL_ALARM", []string{"alarm"}},
 }
 
+// 未知值和缺失值均不能作为恢复证据。仅接受协议明确表达的否定值。
+func explicitlyCleared(value any) bool {
+	switch v := value.(type) {
+	case bool:
+		return !v
+	case string:
+		switch strings.ToLower(strings.TrimSpace(v)) {
+		case "false", "0", "no", "off":
+			return true
+		}
+	case float64, float32, int, int64, uint, uint64:
+		return !truthy(v)
+	}
+	return false
+}
+
 func recoveryFlagsCleared(msg model.StandardMessage, keys []string) bool {
 	found := false
 	for _, key := range keys {
 		if value, ok := messageValue(msg, key); ok {
-			if truthy(value) {
+			if !explicitlyCleared(value) {
 				return false
 			}
 			found = true
@@ -247,6 +263,6 @@ func (e *Engine) recoverDirectAlarms(ctx context.Context, msg model.StandardMess
 		ExcludeComponent: true,
 		AlarmTypes:       clearedTypes,
 	}, func(listed model.Alarm) bool {
-		return !strings.Contains(listed.RuleID, ":external:")
+		return !strings.Contains(listed.RuleID, ":external:") && msg.Timestamp >= listed.TriggerMessageTime()
 	})
 }

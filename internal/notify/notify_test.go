@@ -247,14 +247,20 @@ func TestFailedDeliveryRetriesThenFails(t *testing.T) {
 	_, _ = f.store.SavePolicy(ctx, Policy{ID: "p", TenantID: "t", Name: "p", Enabled: true, Stages: []Stage{{ChannelIDs: []string{"hook"}}}})
 	f.report(t, fireAlarm("a1"))
 	f.report(t, fireAlarm("a2"))
+	f.report(t, fireAlarm("a3"))
 	_ = f.svc.DeliverDue(ctx)
 	tasks, _ := f.store.ListAlarmTasks(ctx, "t", "a1")
 	if tasks[0].Status != StatusPending || tasks[0].Attempts != 1 || !strings.Contains(tasks[0].LastError, "HTTP 500") {
 		t.Fatalf("first failure %+v", tasks[0])
 	}
+	f.dir.setStatus("a3", "RECOVERED")
 	f.now = f.now.Add(time.Hour)
 	_ = f.svc.DeliverDue(ctx)
 	tasks, _ = f.store.ListAlarmTasks(ctx, "t", "a1")
+	cancelled, err := f.store.ListAlarmTasks(ctx, "t", "a3")
+	if err != nil || len(cancelled) != 1 || cancelled[0].Status != StatusCancelled {
+		t.Fatalf("obsolete automatic retry: %+v %v", cancelled, err)
+	}
 	if tasks[0].Status != StatusFailed {
 		t.Fatalf("final %+v", tasks[0])
 	}
@@ -559,13 +565,22 @@ func TestNotifyQuietHoursAndConcurrentDeliverDue(t *testing.T) {
 		t.Fatalf("due non-CRITICAL task should defer to %d, got %+v", wantEnd, tasks)
 	}
 
-	// 免打扰结束后，此前顺延的两条非 CRITICAL 通知均应发出。
+	// 免打扰时段内已恢复的告警，免打扰结束后应取消而非补发触发通知。
+	recoveredQuiet := fireAlarm("a-med-recovered")
+	recoveredQuiet.AlarmLevel = "MEDIUM"
+	f.report(t, recoveredQuiet)
+	f.dir.setStatus("a-med-recovered", "RECOVERED")
+
+	// 免打扰结束后，仍为 ACTIVE 的两条非 CRITICAL 通知应发出，已恢复的应取消。
 	f.now = time.Date(2026, 6, 2, 7, 1, 0, 0, model.ReportZone)
 	if err := f.svc.DeliverDue(ctx); err != nil {
 		t.Fatal(err)
 	}
 	if hook.count() != 8 {
 		t.Fatalf("expected deferred non-CRITICAL notifications delivered after quiet hours, total=%d", hook.count())
+	}
+	if tasks, _ := f.store.ListAlarmTasks(ctx, "t", "a-med-recovered"); len(tasks) != 1 || tasks[0].Status != StatusCancelled {
+		t.Fatalf("expected deferred recovered alarm cancelled, got %+v", tasks)
 	}
 }
 

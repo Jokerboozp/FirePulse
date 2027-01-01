@@ -15,10 +15,11 @@ import (
 const Raw = "fp.raw.ingest"
 
 type Stream struct {
-	client   *kgo.Client
-	rows     int
-	assigned *sync.Map
-	revokeCh chan chan struct{}
+	client     *kgo.Client
+	rows       int
+	assigned   *sync.Map
+	revokeCh   chan chan struct{}
+	stopRevoke context.CancelFunc
 }
 
 func Open(ctx context.Context, p config.Plane) (*Stream, error) {
@@ -32,6 +33,8 @@ func Open(ctx context.Context, p config.Plane) (*Stream, error) {
 	opts := []kgo.Opt{kgo.SeedBrokers(p.Brokers...), kgo.ProducerBatchCompression(codec), kgo.RequiredAcks(kgo.AllISRAcks()), kgo.ProducerLinger(2 * time.Millisecond), kgo.MaxBufferedBytes(64 << 20)}
 	assigned := new(sync.Map)
 	revokeCh := make(chan chan struct{}, 1)
+	// Close 也会触发撤销回调，消费循环退出后不能再等待 checkpoint。
+	revoking, stopRevoke := context.WithCancel(ctx)
 	if p.Process() {
 		opts = append(opts,
 			kgo.OnPartitionsAssigned(func(_ context.Context, _ *kgo.Client, parts map[string][]int32) {
@@ -45,8 +48,10 @@ func Open(ctx context.Context, p config.Plane) (*Stream, error) {
 				case revokeCh <- done:
 					select {
 					case <-done:
+					case <-revoking.Done():
 					case <-rctx.Done():
 					}
+				case <-revoking.Done():
 				case <-rctx.Done():
 				}
 			}),
@@ -61,15 +66,22 @@ func Open(ctx context.Context, p config.Plane) (*Stream, error) {
 	}
 	c, err := kgo.NewClient(opts...)
 	if err != nil {
+		stopRevoke()
 		return nil, err
 	}
 	if err = c.Ping(ctx); err != nil {
+		stopRevoke()
 		c.Close()
 		return nil, err
 	}
-	return &Stream{c, p.BatchRows, assigned, revokeCh}, nil
+	return &Stream{c, p.BatchRows, assigned, revokeCh, stopRevoke}, nil
 }
-func (s *Stream) Close() { s.client.Close() }
+
+func (s *Stream) Close() {
+	s.stopRevoke()
+	s.client.Close()
+}
+
 func (s *Stream) Publish(ctx context.Context, raws []model.RawMessage) error {
 	records := make([]*kgo.Record, len(raws))
 	for i, r := range raws {
@@ -102,6 +114,7 @@ const Lanes = 16
 // Partition handoffs flush and commit pending state via OnPartitionsRevoked so
 // multiple PollRecords calls can pipeline without deadlocking rebalances.
 func (s *Stream) Run(ctx context.Context, interval time.Duration, process func(context.Context, int, []Input) error, flush func(context.Context) error) error {
+	defer s.stopRevoke()
 	ctx, stop := context.WithCancelCause(ctx)
 	var workers, outstanding sync.WaitGroup
 	var queues [Lanes]chan []*kgo.Record
@@ -147,8 +160,11 @@ func (s *Stream) Run(ctx context.Context, interval time.Duration, process func(c
 			commitCtx, commitCancel := context.WithTimeout(ctx, 5*time.Second)
 			err := s.client.CommitRecords(commitCtx, offsets...)
 			commitCancel()
-			if err != nil && ctx.Err() != nil {
-				return context.Cause(ctx)
+			if err != nil {
+				if ctx.Err() != nil {
+					return context.Cause(ctx)
+				}
+				return fmt.Errorf("commit raw offsets: %w", err)
 			}
 		}
 		clear(pending)

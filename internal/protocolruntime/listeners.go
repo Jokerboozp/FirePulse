@@ -589,8 +589,15 @@ func (r *Listeners) ActiveDevices() []string {
 	for _, h := range hosts {
 		p := h.snapshot()
 		h.mu.Lock()
+		seen := make(map[string]struct{}, len(h.identified)+1)
 		for id := range h.identified {
+			seen[id] = struct{}{}
 			keys = append(keys, model.DeviceKey(p.TenantID, id))
+		}
+		if p.ConnectionMode == "dial" && p.DeviceID != "" && len(h.sessions) > 0 {
+			if _, ok := seen[p.DeviceID]; !ok {
+				keys = append(keys, model.DeviceKey(p.TenantID, p.DeviceID))
+			}
 		}
 		h.mu.Unlock()
 	}
