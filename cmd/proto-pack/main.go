@@ -257,6 +257,25 @@ func sha256File(path string) (string, error) {
 	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
+// 样例进程即使退出失败也可能返回结构化协议错误，优先解析输出。
+func runSample(binPath string, request []byte, response any) (runErr, parseErr error, detail string) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, binPath)
+	cmd.Stdin = bytes.NewReader(append(request, '\n'))
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	runErr = cmd.Run()
+	parseErr = json.Unmarshal(bytes.TrimSpace(stdout.Bytes()), response)
+	if parseErr != nil && runErr != nil {
+		detail = strings.TrimSpace(stderr.String())
+		if detail == "" {
+			detail = strings.TrimSpace(stdout.String())
+		}
+	}
+	return runErr, parseErr, detail
+}
+
 func verifySamples(binPath string, manifest protocolsdk.Manifest) error {
 	for i, sample := range manifest.Samples {
 		label := strings.TrimSpace(sample.Name)
@@ -296,15 +315,6 @@ func verifySamples(binPath string, manifest protocolsdk.Manifest) error {
 		if err != nil {
 			return fmt.Errorf("sample %q: marshal decode request: %w", label, err)
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		cmd := exec.CommandContext(ctx, binPath)
-		cmd.Stdin = bytes.NewReader(append(reqBytes, '\n'))
-		var stdout, stderr bytes.Buffer
-		cmd.Stdout = &stdout
-		cmd.Stderr = &stderr
-		runErr := cmd.Run()
-		cancel()
-
 		var resp struct {
 			Error           string `json:"error"`
 			StandardMessage *struct {
@@ -312,12 +322,9 @@ func verifySamples(binPath string, manifest protocolsdk.Manifest) error {
 				Properties  map[string]any `json:"properties"`
 			} `json:"standardMessage"`
 		}
-		if parseErr := json.Unmarshal(bytes.TrimSpace(stdout.Bytes()), &resp); parseErr != nil {
+		runErr, parseErr, detail := runSample(binPath, reqBytes, &resp)
+		if parseErr != nil {
 			if runErr != nil {
-				detail := strings.TrimSpace(stderr.String())
-				if detail == "" {
-					detail = strings.TrimSpace(stdout.String())
-				}
 				return fmt.Errorf("sample %q: decode failed: %w (%s)", label, runErr, detail)
 			}
 			return fmt.Errorf("sample %q: invalid decode output: %w", label, parseErr)
@@ -364,27 +371,15 @@ func verifySamples(binPath string, manifest protocolsdk.Manifest) error {
 		if err != nil {
 			return fmt.Errorf("operationSample %q: marshal request: %w", label, err)
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		cmd := exec.CommandContext(ctx, binPath)
-		cmd.Stdin = bytes.NewReader(append(reqBytes, '\n'))
-		var stdout, stderr bytes.Buffer
-		cmd.Stdout = &stdout
-		cmd.Stderr = &stderr
-		runErr := cmd.Run()
-		cancel()
-
 		var resp struct {
 			Error    string `json:"error"`
 			DeviceID string `json:"deviceId"`
 			Consumed int    `json:"consumed"`
 			Reply    string `json:"reply"`
 		}
-		if parseErr := json.Unmarshal(bytes.TrimSpace(stdout.Bytes()), &resp); parseErr != nil {
+		runErr, parseErr, detail := runSample(binPath, reqBytes, &resp)
+		if parseErr != nil {
 			if runErr != nil {
-				detail := strings.TrimSpace(stderr.String())
-				if detail == "" {
-					detail = strings.TrimSpace(stdout.String())
-				}
 				return fmt.Errorf("operationSample %q (%s): failed: %w (%s)", label, op.Operation, runErr, detail)
 			}
 			return fmt.Errorf("operationSample %q (%s): invalid output: %w", label, op.Operation, parseErr)

@@ -14,7 +14,6 @@ import (
 	"github.com/gorilla/websocket"
 
 	"iot-platform/internal/auth"
-	"iot-platform/internal/devicescope"
 	"iot-platform/internal/model"
 	"iot-platform/internal/ruleflow"
 )
@@ -200,11 +199,10 @@ func (s *Server) nodeREDPublicMetadata(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) nodeREDSettings(w http.ResponseWriter, r *http.Request) {
-	c := claims(r)
-	if c.TenantID == "" || devicescope.Limited(r.Context()) {
-		problem(w, http.StatusForbidden, "流编排需要完整租户设备范围")
+	if !requireFlowScope(w, r) {
 		return
 	}
+	c := claims(r)
 	perms := "*"
 	if c.ManagedUser && c.Role != "admin" {
 		if granted, ok := r.Context().Value(permissionsKey{}).(map[string]bool); ok && !granted["POST /api/v1/rule-flows"] {
@@ -283,9 +281,7 @@ func (s *Server) nodeREDUserSettings(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) nodeREDNodes(w http.ResponseWriter, r *http.Request) {
-	c := claims(r)
-	if c.TenantID == "" || devicescope.Limited(r.Context()) {
-		problem(w, http.StatusForbidden, "流编排需要完整租户设备范围")
+	if !requireFlowScope(w, r) {
 		return
 	}
 	types := []string{
@@ -325,13 +321,8 @@ func (s *Server) nodeREDFlows(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	c := claims(r)
 	t := c.TenantID
-	if t == "" || devicescope.Limited(ctx) {
-		problem(w, http.StatusForbidden, "流编排需要完整租户设备范围")
-		return
-	}
-	svc := s.Flows
-	if svc == nil || svc.DB == nil {
-		problem(w, http.StatusServiceUnavailable, "流编排存储未就绪")
+	svc := s.flowService(w, r)
+	if svc == nil {
 		return
 	}
 	if r.Method == http.MethodGet {
@@ -356,7 +347,7 @@ func (s *Server) nodeREDFlows(w http.ResponseWriter, r *http.Request) {
 			s.fail(w, r, err, "")
 			return
 		}
-		rev, _ := ruleflow.ToNodeRED(flows)
+		rev := ruleflow.NodeREDRevision(flows)
 		write(w, http.StatusOK, map[string]any{"rev": rev})
 		return
 	}
@@ -387,7 +378,7 @@ func (s *Server) nodeREDFlows(w http.ResponseWriter, r *http.Request) {
 
 	// 先对所有工作区做完整编译与权限预检，避免部分成功。
 	for _, f := range toSave {
-		if err := s.validateFlowNodes(ctx, c, t, f, false); err != nil {
+		if err := s.validateFlowNodes(ctx, c, f); err != nil {
 			write(w, http.StatusBadRequest, map[string]any{"code": "invalid_flow", "message": fmt.Sprintf("流「%s」校验未通过：%s", f.Name, err.Error())})
 			return
 		}
@@ -432,9 +423,7 @@ func (s *Server) nodeREDFlowsState(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) nodeREDTemplates(w http.ResponseWriter, r *http.Request) {
-	c := claims(r)
-	if c.TenantID == "" || devicescope.Limited(r.Context()) {
-		problem(w, http.StatusForbidden, "流编排需要完整租户设备范围")
+	if !requireFlowScope(w, r) {
 		return
 	}
 	templates := ruleflow.BuiltinSceneTemplates()
@@ -459,13 +448,8 @@ func (s *Server) nodeREDInject(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	c := claims(r)
 	t := c.TenantID
-	if t == "" || devicescope.Limited(ctx) {
-		problem(w, http.StatusForbidden, "流编排需要完整租户设备范围")
-		return
-	}
-	svc := s.Flows
-	if svc == nil || svc.DB == nil {
-		problem(w, http.StatusServiceUnavailable, "流编排存储未就绪")
+	svc := s.flowService(w, r)
+	if svc == nil {
 		return
 	}
 	nodeID := ruleflow.SanitizeNodeREDID(r.PathValue("id"))
@@ -611,7 +595,7 @@ func defaultDryRunProperties(trigger ruleflow.Node) map[string]any {
 	}
 }
 
-func (s *Server) validateFlowNodes(ctx context.Context, c auth.Claims, tenant string, f ruleflow.Flow, isAIDraft bool) error {
+func (s *Server) validateFlowNodes(ctx context.Context, c auth.Claims, f ruleflow.Flow) error {
 	canCmd := !c.ManagedUser || slices.Contains(c.Permissions, "POST /api/v2/device-access-profiles/:id/devices/:deviceId/commands")
 	if c.ManagedUser {
 		if granted, ok := ctx.Value(permissionsKey{}).(map[string]bool); ok {
@@ -620,20 +604,14 @@ func (s *Server) validateFlowNodes(ctx context.Context, c auth.Claims, tenant st
 	}
 	for _, n := range f.Nodes {
 		if n.Type == "action.device_cmd" {
-			if isAIDraft || !canCmd {
+			if !canCmd {
 				return fmt.Errorf("缺少设备控制授权")
 			}
 			if n.Config.Device != "@trigger" {
-				if _, err := s.engine.Repo.GetManagedDevice(ctx, tenant, n.Config.Device); err != nil {
+				if _, err := s.engine.Repo.GetManagedDevice(ctx, c.TenantID, n.Config.Device); err != nil {
 					return fmt.Errorf("目标设备 %q 不存在或无权限访问", n.Config.Device)
 				}
 			}
-		}
-		if (n.Type == "action.northbound" || n.Type == "output.http") && isAIDraft {
-			return fmt.Errorf("AI 草稿禁止自动配置外部 HTTP 请求")
-		}
-		if (n.Type == "output.kafka" || n.Type == "output.mqtt") && isAIDraft && strings.TrimSpace(n.Config.Brokers) != "" {
-			return fmt.Errorf("AI 草稿禁止自动填写外部自定义 Broker 地址")
 		}
 		if n.Type == "action.camera" && !s.plugins.Enabled("cameras") {
 			return fmt.Errorf("视频模块未启用")

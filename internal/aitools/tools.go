@@ -270,15 +270,12 @@ func QueryDevices(ctx context.Context, engine *core.Engine, opts Options, in Dev
 		siteErr   error
 		wg        sync.WaitGroup
 	)
-	wg.Add(2)
-	go func() {
-		defer wg.Done()
+	wg.Go(func() {
 		products, prodErr = engine.Repo.ListProducts(ctx, tenant)
-	}()
-	go func() {
-		defer wg.Done()
+	})
+	wg.Go(func() {
 		siteState, siteErr = engine.Repo.LoadSiteState(ctx, tenant)
-	}()
+	})
 	wg.Wait()
 	if prodErr != nil {
 		recordAudit(ctx, engine, ToolQueryDevices, auditIn, nil, prodErr)
@@ -800,27 +797,9 @@ func alarmPage(ctx context.Context, engine *core.Engine, filter ports.AlarmFilte
 		filter.Start = time.Now().Add(-90 * 24 * time.Hour).UnixMilli()
 	}
 	filter.Limit, filter.Offset = limit, offset
-	var (
-		items             []model.Alarm
-		total             int
-		listErr, countErr error
-		wg                sync.WaitGroup
-	)
-	wg.Add(2)
-	go func() {
-		defer wg.Done()
-		items, listErr = engine.Repo.ListAlarms(ctx, filter)
-	}()
-	go func() {
-		defer wg.Done()
-		total, countErr = engine.Repo.CountAlarms(ctx, filter)
-	}()
-	wg.Wait()
-	if listErr != nil {
-		return nil, listErr
-	}
-	if countErr != nil {
-		return nil, countErr
+	items, total, err := engine.AlarmPage(ctx, filter)
+	if err != nil {
+		return nil, err
 	}
 	next := offset + len(items)
 	if next >= total {

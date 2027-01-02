@@ -22,26 +22,7 @@ const isEditing = ref(false)
 const saving = ref(false)
 const bindingHint = ref('')
 
-const form = reactive({
-  id: '',
-  productId: '',
-  protocolId: '',
-  protocolVersion: '',
-  connectionMode: 'listen',
-  network: 'tcp',
-  wireFormat: 'modbus_tcp',
-  host: '0.0.0.0',
-  publicHost: '',
-  port: 26875,
-  deviceId: '',
-  unitId: 1,
-  idleTimeoutSec: 60,
-  frameMaxBytes: 0,
-  autoRegister: false,
-  enabled: true,
-  childProducts: [],
-  queries: []
-})
+const form = reactive(profileForm())
 
 const productMap = computed(() => {
   const map = new Map()
@@ -116,33 +97,18 @@ async function syncProductBinding(productId) {
 
 function openCreate() {
   isEditing.value = false
-  Object.assign(form, {
+  Object.assign(form, profileForm({
     id: `ap_${createClientId().replaceAll('-', '').slice(0, 10)}`,
-    productId: products.value[0]?.id || '',
-    protocolId: '',
-    protocolVersion: '',
-    connectionMode: 'listen',
-    network: 'tcp',
-    wireFormat: 'modbus_tcp',
-    host: '0.0.0.0',
+    productId: products.value[0]?.id,
     publicHost: typeof window !== 'undefined' ? window.location.hostname : '',
-    port: 26875,
-    deviceId: '',
-    unitId: 1,
-    idleTimeoutSec: 60,
-    frameMaxBytes: 0,
-    autoRegister: false,
-    enabled: true,
-    childProducts: [],
-    queries: []
-  })
+    enabled: true
+  }))
   if (form.productId) void syncProductBinding(form.productId)
   dialogOpen.value = true
 }
 
-function openEdit(row) {
-  isEditing.value = true
-  Object.assign(form, {
+function profileForm(row = { id: '', enabled: true }) {
+  return {
     id: row.id,
     productId: row.productId || '',
     protocolId: row.protocolId || '',
@@ -165,7 +131,12 @@ function openEdit(row) {
       intervalSec: Number(q.intervalSec) || 30,
       paramsJson: q.params ? JSON.stringify(q.params) : '{}'
     }))
-  })
+  }
+}
+
+function openEdit(row) {
+  isEditing.value = true
+  Object.assign(form, profileForm(row))
   if (!form.protocolId && form.productId) void syncProductBinding(form.productId)
   else bindingHint.value = form.protocolId ? `${form.protocolId} @ ${form.protocolVersion}` : ''
   dialogOpen.value = true
@@ -185,7 +156,7 @@ async function saveProfile() {
   if (!form.protocolId || !form.protocolVersion) return UiMessage.warning('所选产品尚未绑定已发布的 TCP/UDP Go 协议包')
   if (form.connectionMode === 'dial' && !form.deviceId) return UiMessage.warning('主动连接模式须选择目标网关/主设备')
 
-  let parsedQueries = []
+  let parsedQueries
   try {
     parsedQueries = form.queries
       .filter(q => String(q.type || '').trim())

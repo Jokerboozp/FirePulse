@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os/exec"
 	"path/filepath"
 	"reflect"
@@ -453,14 +454,8 @@ func (p ExternalParser) ProbeServe(ctx context.Context, config map[string]any, r
 	if err != nil {
 		return err
 	}
-	single := map[string]any{}
-	for key, value := range config {
-		single[key] = value
-	}
-	plain := map[string]any{}
-	for key, value := range artifact {
-		plain[key] = value
-	}
+	single := maps.Clone(config)
+	plain := maps.Clone(artifact)
 	delete(plain, "workerMode")
 	single["artifact"] = plain
 	want, err := p.Invoke(ctx, single, request)
@@ -468,26 +463,13 @@ func (p ExternalParser) ProbeServe(ctx context.Context, config map[string]any, r
 		return err
 	}
 	if currentExecutor() != nil && !p.Local {
-		serveCfg := map[string]any{}
-		for key, value := range config {
-			serveCfg[key] = value
-		}
-		serveArt := map[string]any{}
-		for key, value := range plain {
-			serveArt[key] = value
-		}
+		serveCfg := maps.Clone(config)
+		serveArt := maps.Clone(plain)
 		serveArt["workerMode"] = WorkerModeServe
 		serveCfg["artifact"] = serveArt
-		for attempt := 0; attempt < 2; attempt++ {
-			got, callErr := p.Invoke(ctx, serveCfg, request)
-			if callErr != nil {
-				return callErr
-			}
-			if !sameResponse(want, got) {
-				return errors.New("resident response differs from a fresh worker")
-			}
-		}
-		return nil
+		return checkResidentResponses(want, func() ([]byte, error) {
+			return p.Invoke(ctx, serveCfg, request)
+		})
 	}
 	path, err := p.artifactPath(artifact)
 	if err != nil {
@@ -504,8 +486,14 @@ func (p ExternalParser) ProbeServe(ctx context.Context, config map[string]any, r
 		return err
 	}
 	defer proc.kill()
-	for attempt := 0; attempt < 2; attempt++ {
-		got, callErr := proc.call(ctx, input)
+	return checkResidentResponses(want, func() ([]byte, error) {
+		return proc.call(ctx, input)
+	})
+}
+
+func checkResidentResponses(want []byte, invoke func() ([]byte, error)) error {
+	for range 2 {
+		got, callErr := invoke()
 		if callErr != nil {
 			return callErr
 		}

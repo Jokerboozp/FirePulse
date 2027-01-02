@@ -50,11 +50,11 @@
 | 层级 | 路径 | 职责与边界 |
 |---|---|---|
 | **精简内核（Core Kernel）** | `cmd/iot-platform/`、`internal/platformapp/`、`internal/plugin/`、`internal/httpapi/`、`internal/auth/`、`internal/devicescope/`、`internal/core/`、`internal/sites/`、`internal/notify/`、`internal/model/`、`internal/ports/`、`internal/config/`、`internal/netguard/`、`internal/ratelimit/` | 进程装配（单二进制四角色拆分）、基于 Gin 的 HTTP 路由与中间件、插件注册与能力裁剪、租户与设备范围权限、单位建筑楼层点位、设备/告警状态机、状态合并、业务通知与安全边界 |
-| **可视化流编排** | `internal/ruleflow/` | 可选 `rule-flow` 插件：DAG 无环编译器、Stage-1/Stage-2 快慢切分、14 类消防节点、Redis 跨分区同楼层热影子、持久化延时与循环熔断、单步 Dry-Run 与 AI 草稿生成 |
+| **可视化流编排** | `internal/ruleflow/` | 可选 `rule-flow` 插件：Node-RED 数据流编排、DAG 编译与执行、设备数据清洗转换、条件分流、Kafka / MQTT / HTTP 转发、单步 Dry-Run 与 AI 草稿生成 |
 | **云端 AI 与知识库** | `internal/aiworkflow/`、`internal/adapters/ai/eino/`、`internal/aitools/`、`internal/aiprompt/`、`internal/aioutput/`、`internal/mcpserver/`、`internal/adapters/knowledge/`、`internal/adapters/embedding/` | 可插拔告警归因（`DiagnosisProvider`）、两段式智能巡检（`InspectionChecker`）、知识库 RAG 与只读受控 AI 工具 |
 | **协议包 SDK 与运行态** | `pkg/protocolsdk/`、`cmd/proto-pack/`、`internal/parser/`、`internal/protocolworker/`、`internal/protocolruntime/`、`internal/protocolrunner/`、`internal/onboarding/` | 类 JetLinks Go 协议包 SDK（零第三方依赖，支持 `decodeBatch`）、本地打包、内置标准协议包、常驻 Worker 池、TCP/UDP 监听、跨节点下行路由与可选隔离运行器（Unix Socket gRPC `Invoke`/`InvokeBatch`） |
 | **存储与传输适配** | `internal/adapters/postgres/`、`internal/adapters/local/`、`internal/adapters/memory/`、`internal/adapters/mqtt/`、`internal/adapters/kafka/`、`internal/adapters/clickhouse/`、`internal/adapters/s3/`、`internal/durablequeue/`、`internal/retention/` | 默认单机模式为 PostgreSQL（`pgvector` + `pg_bigm` + PG Bus）+ 本地文件卷；分布式模式为 Kafka/Redpanda + ClickHouse 分片 + S3 + Redis + PG 控制面；可选 MQTT（EMQX，分布式自动 `$share` 共享订阅） |
-| **前端、压测与部署** | `iot_front/`、`cmd/bench-ingest/`、`scripts/`、`compose*.yaml`、`deploy/` | Vue 3 + Vite + TypeScript（Reka UI / Tailwind / Lucide / 按需懒加载 `@vue-flow/core` 流画布）、按 `/api/v1/capabilities` 动态裁剪导航、高吞吐压测工具与单机/分布式编排 |
+| **前端、压测与部署** | `iot_front/`、`cmd/bench-ingest/`、`scripts/`、`compose*.yaml`、`deploy/` | Vue 3 + Vite + TypeScript（Reka UI / Tailwind / Lucide / 按需加载 Node-RED 数据流画布）、按 `/api/v1/capabilities` 动态裁剪导航、高吞吐压测工具与单机/分布式编排 |
 
 修改业务时沿“页面 / API → 业务逻辑 → 依赖接口 → 存储或外部适配器”追踪完整链路。多个页面出现同类症状，优先查共享 API、公共状态和仓储实现。
 

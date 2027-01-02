@@ -37,15 +37,8 @@ func (r *Repository) RegisterProtocolChild(ctx context.Context, expected model.D
 		created bool
 	)
 	err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		var profRow deviceAccessProfileRow
-		if err := tx.Clauses(clause.Locking{Strength: "SHARE"}).
-			Select("body").
-			Where("tenant_id = ? AND id = ?", expected.TenantID, expected.ID).
-			First(&profRow).Error; err != nil {
-			return err
-		}
-		var current model.DeviceAccessProfile
-		if err := json.Unmarshal(profRow.Body, &current); err != nil {
+		current, err := registrationProfile(tx, expected)
+		if err != nil {
 			return err
 		}
 		parent, err := r.scanManagedDevice(tx.Raw(`SELECT body,secret_hash FROM device_registry WHERE tenant_id=$1 AND id=$2 FOR UPDATE`, expected.TenantID, parentID).Row())
@@ -68,15 +61,8 @@ func (r *Repository) RegisterProtocolChild(ctx context.Context, expected model.D
 				productID = v.ProductID
 			}
 		}
-		var childProd iotProductRow
-		if err := tx.Clauses(clause.Locking{Strength: "SHARE"}).
-			Select("body").
-			Where("tenant_id = ? AND id = ?", expected.TenantID, productID).
-			First(&childProd).Error; err != nil {
-			return err
-		}
-		var product model.Product
-		if err := json.Unmarshal(childProd.Body, &product); err != nil {
+		product, err := registrationProduct(tx, expected.TenantID, productID)
+		if err != nil {
 			return err
 		}
 		d, err := model.ProtocolChildDevice(expected, current, parent, product, identity, time.Now().UnixMilli())

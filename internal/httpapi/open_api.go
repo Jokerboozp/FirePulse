@@ -68,7 +68,7 @@ func (s *Server) openAPIRoutes() {
 	open("GET", "/alarms", model.APICapabilityAlarmsRead, "GET", "/api/v1/alarms", s.alarms)
 	open("GET", "/alarms/:id", model.APICapabilityAlarmsRead, "GET", "/api/v1/alarms/:id", s.alarm, "id")
 	open("POST", "/alarms/:id/actions", model.APICapabilityAlarmsHandle, "POST", "/api/v1/alarms/:id/actions", s.openAlarmAction, "id")
-	open("POST", "/alarms/:id/disposition", model.APICapabilityAlarmsHandle, "POST", "/api/v1/alarms/:id/disposition", s.openAlarmDisposition, "id")
+	open("POST", "/alarms/:id/disposition", model.APICapabilityAlarmsHandle, "POST", "/api/v1/alarms/:id/disposition", s.verifyAlarm, "id")
 	open("GET", "/devices", model.APICapabilityMessagesRead, "GET", "/api/v1/device-registry", s.deviceRegistry)
 	open("GET", "/devices/:deviceId/latest", model.APICapabilityMessagesRead, "GET", "/api/v1/devices/:deviceId/latest", s.deviceLatest, "deviceId")
 	open("GET", "/devices/:deviceId/properties/history", model.APICapabilityMessagesRead, "GET", "/api/v1/devices/:deviceId/properties/history", s.history, "deviceId")
@@ -406,34 +406,6 @@ func (s *Server) openAlarmAction(w http.ResponseWriter, r *http.Request) {
 	write(w, 200, v)
 }
 
-func (s *Server) openAlarmDisposition(w http.ResponseWriter, r *http.Request) {
-	var in struct {
-		model.AlarmDisposition
-		DispatchID *string `json:"dispatchId"`
-	}
-	if decode(w, r, &in) != nil {
-		return
-	}
-	disp, msg := normalizeAlarmDisposition(in.AlarmDisposition)
-	if msg != "" {
-		problem(w, 422, msg)
-		return
-	}
-	key, _ := r.Context().Value(apiKeyContextKey{}).(model.APIKey)
-	a, err := s.engine.VerifyAlarm(r.Context(), claims(r).TenantID, r.PathValue("id"), disp, in.DispatchID, claims(r).Username)
-	switch {
-	case errors.Is(err, devicescope.ErrDenied):
-		scopeDenied(w, r, "无权处置该设备的告警")
-	case errors.Is(err, model.ErrNotFound):
-		problem(w, 404, "告警不存在")
-	case err != nil:
-		problem(w, 422, err.Error())
-	default:
-		s.audit(r, "openapi.alarm.disposition", "alarm", a.ID, map[string]any{"result": disp.Result, "apiKeyId": key.ID})
-		write(w, 200, a)
-	}
-}
-
 type apiKeyInput struct {
 	Name         string   `json:"name"`
 	Username     string   `json:"username"`
@@ -498,13 +470,21 @@ func (s *Server) saveAccessState(w http.ResponseWriter, r *http.Request, state m
 	return true
 }
 
-func (s *Server) createAPIKey(w http.ResponseWriter, r *http.Request) {
+func readAPIKeyInput(w http.ResponseWriter, r *http.Request) (apiKeyInput, bool) {
 	var in apiKeyInput
 	if decode(w, r, &in) != nil {
-		return
+		return in, false
 	}
 	if err := in.validate(); err != nil {
 		problem(w, 422, err.Error())
+		return in, false
+	}
+	return in, true
+}
+
+func (s *Server) createAPIKey(w http.ResponseWriter, r *http.Request) {
+	in, ok := readAPIKeyInput(w, r)
+	if !ok {
 		return
 	}
 	state, ok := s.accessState(w, r)
@@ -548,29 +528,34 @@ func apiKeyTargetWithinCaller(r *http.Request, state model.AccessState, username
 	return grantsWithinCaller(r, state, targetUser.Permissions, targetUser.RoleIDs)
 }
 
-func (s *Server) updateAPIKey(w http.ResponseWriter, r *http.Request) {
-	var in apiKeyInput
-	if decode(w, r, &in) != nil {
-		return
-	}
-	if err := in.validate(); err != nil {
-		problem(w, 422, err.Error())
-		return
-	}
+func (s *Server) apiKeyForChange(w http.ResponseWriter, r *http.Request, action string) (model.AccessState, int) {
 	state, ok := s.accessState(w, r)
+	if !ok {
+		return state, -1
+	}
+	id := r.PathValue("id")
+	index := slices.IndexFunc(state.APIKeys, func(k model.APIKey) bool { return k.ID == id })
+	if index < 0 {
+		problem(w, 404, "开放接口密钥不存在")
+		return state, -1
+	}
+	if !apiKeyTargetWithinCaller(r, state, state.APIKeys[index].Username) {
+		problem(w, 403, "不能"+action+"高于自身权限账户的开放接口密钥")
+		return state, -1
+	}
+	return state, index
+}
+
+func (s *Server) updateAPIKey(w http.ResponseWriter, r *http.Request) {
+	in, ok := readAPIKeyInput(w, r)
 	if !ok {
 		return
 	}
-	index := slices.IndexFunc(state.APIKeys, func(k model.APIKey) bool { return k.ID == r.PathValue("id") })
+	state, index := s.apiKeyForChange(w, r, "修改")
 	if index < 0 {
-		problem(w, 404, "开放接口密钥不存在")
 		return
 	}
 	key := &state.APIKeys[index]
-	if !apiKeyTargetWithinCaller(r, state, key.Username) {
-		problem(w, 403, "不能修改高于自身权限账户的开放接口密钥")
-		return
-	}
 	if in.Username != "" && in.Username != key.Username {
 		problem(w, 422, "绑定用户创建后不能修改，请新建密钥")
 		return
@@ -589,20 +574,11 @@ func (s *Server) updateAPIKey(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) deleteAPIKey(w http.ResponseWriter, r *http.Request) {
-	state, ok := s.accessState(w, r)
-	if !ok {
-		return
-	}
-	id := r.PathValue("id")
-	index := slices.IndexFunc(state.APIKeys, func(k model.APIKey) bool { return k.ID == id })
+	state, index := s.apiKeyForChange(w, r, "删除")
 	if index < 0 {
-		problem(w, 404, "开放接口密钥不存在")
 		return
 	}
-	if !apiKeyTargetWithinCaller(r, state, state.APIKeys[index].Username) {
-		problem(w, 403, "不能删除高于自身权限账户的开放接口密钥")
-		return
-	}
+	id := state.APIKeys[index].ID
 	state.APIKeys = slices.Delete(state.APIKeys, index, index+1)
 	if !s.saveAccessState(w, r, state) {
 		return
@@ -612,17 +588,8 @@ func (s *Server) deleteAPIKey(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) rotateAPIKey(w http.ResponseWriter, r *http.Request) {
-	state, ok := s.accessState(w, r)
-	if !ok {
-		return
-	}
-	index := slices.IndexFunc(state.APIKeys, func(k model.APIKey) bool { return k.ID == r.PathValue("id") })
+	state, index := s.apiKeyForChange(w, r, "轮换")
 	if index < 0 {
-		problem(w, 404, "开放接口密钥不存在")
-		return
-	}
-	if !apiKeyTargetWithinCaller(r, state, state.APIKeys[index].Username) {
-		problem(w, 403, "不能轮换高于自身权限账户的开放接口密钥")
 		return
 	}
 	secret := randomHex(24)

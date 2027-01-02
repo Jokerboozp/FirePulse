@@ -21,19 +21,16 @@ func (s *Server) devices(w http.ResponseWriter, r *http.Request) {
 		listErr, countErr error
 		wg                sync.WaitGroup
 	)
-	wg.Add(2)
-	go func() {
-		defer wg.Done()
+	wg.Go(func() {
 		if unregisteredOnly {
 			items, total, listErr = s.engine.Repo.ListUnregisteredDeviceStatesPage(r.Context(), tenantID, pagination.PageSize, pagination.Offset)
 		} else {
 			items, total, listErr = s.engine.Repo.ListDeviceStatesPage(r.Context(), tenantID, pagination.PageSize, pagination.Offset)
 		}
-	}()
-	go func() {
-		defer wg.Done()
+	})
+	wg.Go(func() {
 		_, online, countErr = s.engine.Repo.CountDeviceStates(r.Context(), tenantID, unregisteredOnly)
-	}()
+	})
 	wg.Wait()
 	if listErr != nil {
 		s.fail(w, r, listErr, "")
@@ -56,19 +53,15 @@ func (s *Server) deviceLatest(w http.ResponseWriter, r *http.Request) {
 		latestErr error
 		wg        sync.WaitGroup
 	)
-	wg.Add(3)
-	go func() {
-		defer wg.Done()
+	wg.Go(func() {
 		v, stateErr = s.engine.Repo.GetDeviceState(r.Context(), tenant, device)
-	}()
-	go func() {
-		defer wg.Done()
+	})
+	wg.Go(func() {
 		disabled = s.engine.DeviceOrGatewayDisabled(r.Context(), tenant, device)
-	}()
-	go func() {
-		defer wg.Done()
+	})
+	wg.Go(func() {
 		latest, latestErr = s.engine.Repo.GetLatestMessage(r.Context(), tenant, device)
-	}()
+	})
 	wg.Wait()
 	if stateErr != nil {
 		problem(w, 404, "device state not found")

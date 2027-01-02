@@ -90,6 +90,15 @@ func SpreadsheetRows(data []byte) ([][]string, error) {
 	return rows, nil
 }
 
+func readOfficePart(f *zip.File) ([]byte, error) {
+	r, err := f.Open()
+	if err != nil {
+		return nil, err
+	}
+	defer r.Close()
+	return io.ReadAll(io.LimitReader(r, 32<<20))
+}
+
 func minimalSpreadsheetRows(data []byte) ([][]string, error) {
 	zr, err := zip.NewReader(bytes.NewReader(data), int64(len(data)))
 	if err != nil {
@@ -101,12 +110,7 @@ func minimalSpreadsheetRows(data []byte) ([][]string, error) {
 		name := strings.ToLower(f.Name)
 		switch {
 		case name == "xl/sharedstrings.xml":
-			r, err := f.Open()
-			if err != nil {
-				return nil, err
-			}
-			b, err := io.ReadAll(io.LimitReader(r, 32<<20))
-			_ = r.Close()
+			b, err := readOfficePart(f)
 			if err != nil {
 				return nil, err
 			}
@@ -139,12 +143,7 @@ func minimalSpreadsheetRows(data []byte) ([][]string, error) {
 	sort.Slice(sheets, func(i, j int) bool { return sheets[i].Name < sheets[j].Name })
 	var rows [][]string
 	for _, f := range sheets {
-		r, err := f.Open()
-		if err != nil {
-			return nil, err
-		}
-		b, err := io.ReadAll(io.LimitReader(r, 32<<20))
-		_ = r.Close()
+		b, err := readOfficePart(f)
 		if err != nil {
 			return nil, err
 		}
@@ -262,14 +261,9 @@ func extractOfficeXML(data []byte) (string, error) {
 		if !isExtractableOfficeXML(name) {
 			continue
 		}
-		r, openErr := f.Open()
-		if openErr != nil {
-			return "", openErr
-		}
-		b, readErr := io.ReadAll(io.LimitReader(r, 32<<20))
-		_ = r.Close()
-		if readErr != nil {
-			return "", readErr
+		b, err := readOfficePart(f)
+		if err != nil {
+			return "", err
 		}
 		out.WriteString(cleanMarkupText(string(b)))
 		out.WriteByte('\n')

@@ -1,18 +1,14 @@
 <script setup>
 import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
-import { ArrowLeft, BookOpen, FlaskConical, History, Maximize2, Minimize2, Sparkles } from '@lucide/vue'
+import { BookOpen, FlaskConical, History, Maximize2, Minimize2, Sparkles } from '@lucide/vue'
 import { api, formatTime, notifyError } from '../../api'
 import { useUnsavedGuard } from '../../composables/unsavedGuard.js'
 import { can } from '../../permissions'
 import { useSessionStore } from '../../stores/session'
-import { confirmed } from '../../deleteAction'
 import { UiMessage } from '../../ui/feedback.js'
 import DeviceFilterSelect from '../DeviceFilterSelect.vue'
 
-const props = defineProps({
-  standalone: { type: Boolean, default: false }
-})
-const emit = defineEmits(['close'])
+defineEmits(['navigate'])
 const session = useSessionStore()
 
 const frameRef = ref(null)
@@ -111,7 +107,7 @@ const dryRunForm = reactive({
 })
 
 function submitCustomDryRun() {
-  let parsedProps = {}
+  let parsedProps
   try {
     parsedProps = JSON.parse(dryRunForm.propertiesJson || '{}')
     if (!parsedProps || typeof parsedProps !== 'object' || Array.isArray(parsedProps)) {
@@ -173,26 +169,7 @@ function handleFrameMessage(ev) {
   }
 }
 
-async function confirmDiscardIfDirty() {
-  if (!editorDirty.value) return true
-  return confirmed(
-    '画布中存在尚未点击「部署生效」的数据流改动，现在离开将丢失未部署修改，确认离开吗？',
-    '未部署修改提醒',
-    {
-      type: 'warning',
-      confirmButtonText: '放弃修改并离开',
-      cancelButtonText: '继续编排'
-    }
-  )
-}
-
 useUnsavedGuard(() => editorDirty.value)
-
-async function handleBack() {
-  if (!(await confirmDiscardIfDirty())) return
-  fullscreen.value = false
-  emit('close')
-}
 
 function handleKeydown(ev) {
   if (ev.key === 'Escape' && fullscreen.value && !templateDialog.value && !aiDialog.value && !dryRunDialog.value && !traceDialog.value) {
@@ -212,10 +189,9 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <section class="nodered-studio" :class="{ 'is-fullscreen': fullscreen, 'is-standalone': props.standalone }">
+  <section class="nodered-studio" :class="{ 'is-fullscreen': fullscreen }">
     <header class="nodered-studio__bar">
       <div class="nodered-studio__left">
-        <ui-button v-if="!props.standalone" size="small" @click="handleBack"><ArrowLeft />返回</ui-button>
         <div class="nodered-studio__title">
           <strong>数据流编排（ETL · 清洗转换 · Kafka / MQTT 转发）</strong>
           <span class="nodered-studio__badge" :class="{ 'is-ready': editorReady, 'is-dirty': editorDirty }">
@@ -244,7 +220,7 @@ onBeforeUnmount(() => {
       <iframe
         ref="frameRef"
         class="nodered-studio__frame"
-        src="/nodered/index.html?v=20270102d"
+        src="/nodered/index.html?v=20270102e"
         title="FirePulse Node-RED 数据流编排器"
       />
     </div>
@@ -382,18 +358,13 @@ onBeforeUnmount(() => {
 .nodered-studio {
   display: flex;
   flex-direction: column;
-  height: calc(100vh - 116px);
-  min-height: 600px;
+  flex: 1;
+  height: auto;
+  min-height: 0;
   background: #ffffff;
   border: 1px solid var(--border-subtle, #e2e8f0);
   border-radius: 12px;
   overflow: hidden;
-}
-
-.nodered-studio.is-standalone {
-  flex: 1;
-  height: auto;
-  min-height: 0;
 }
 
 .nodered-studio.is-fullscreen {

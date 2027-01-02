@@ -162,36 +162,25 @@ function isPropertyHistoryArray(data) {
 
 function buildChartFromRecent(item) {
   const raw = Array.isArray(item.recent10m) ? item.recent10m : Array.isArray(item.points) ? item.points : []
-  const points = raw
-    .map(p => [Number(p.timestamp ?? p.ts ?? 0), Number(p.value)])
-    .filter(([t, v]) => Number.isFinite(t) && t > 0 && Number.isFinite(v))
-    .sort((a, b) => a[0] - b[0])
-  if (points.length < 2) return null
-  const vals = points.map(p => p[1])
   const titleName = item.name && item.property && item.name !== item.property ? `${item.name} (${item.property})` : item.name || item.property
-  return {
-    deviceId: titleName || '测点',
-    property: item.unit ? `单位 ${item.unit}` : '近期采样',
-    count: points.length,
-    first: vals[0],
-    min: Math.min(...vals),
-    max: Math.max(...vals),
-    latest: vals[vals.length - 1],
-    points
-  }
+  return buildSampleChart(raw, p => p.timestamp ?? p.ts, titleName, item.unit, '近期采样')
 }
 
 function buildChartFromPointsObject(data) {
   if (!data || typeof data !== 'object' || Array.isArray(data) || !Array.isArray(data.points)) return null
-  const points = data.points
-    .map(p => [Number(p.ts ?? p.timestamp ?? 0), Number(p.value)])
+  return buildSampleChart(data.points, p => p.ts ?? p.timestamp, data.name || data.property, data.unit, '采样趋势')
+}
+
+function buildSampleChart(raw, timestamp, title, unit, fallbackLabel) {
+  const points = raw
+    .map(p => [Number(timestamp(p) ?? 0), Number(p.value)])
     .filter(([t, v]) => Number.isFinite(t) && t > 0 && Number.isFinite(v))
     .sort((a, b) => a[0] - b[0])
   if (points.length < 2) return null
   const vals = points.map(p => p[1])
   return {
-    deviceId: data.name || data.property || '测点',
-    property: data.unit ? `单位 ${data.unit}` : '采样趋势',
+    deviceId: title || '测点',
+    property: unit ? `单位 ${unit}` : fallbackLabel,
     count: points.length,
     first: vals[0],
     min: Math.min(...vals),

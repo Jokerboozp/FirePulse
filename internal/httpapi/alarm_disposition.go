@@ -74,6 +74,9 @@ func (s *Server) verifyAlarm(w http.ResponseWriter, r *http.Request) {
 	case err != nil:
 		problem(w, 422, err.Error())
 	default:
+		if key, ok := requestAPIKeyRecord(r.Context()); ok {
+			s.audit(r, "openapi.alarm.disposition", "alarm", a.ID, map[string]any{"result": disp.Result, "apiKeyId": key.ID})
+		}
 		write(w, 200, a)
 	}
 }

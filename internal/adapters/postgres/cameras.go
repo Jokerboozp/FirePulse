@@ -290,26 +290,16 @@ func (s cameraStore) DeleteCamera(ctx context.Context, tenantID, id string) erro
 }
 
 func (s cameraStore) ListCameraBindings(ctx context.Context, tenantID, cameraID string) ([]cameras.CameraBinding, error) {
-	var rows []cameraBindingRow
-	if err := s.r.db.WithContext(ctx).
-		Where("tenant_id = ? AND camera_id = ?", tenantID, cameraID).
-		Order("priority ASC, id ASC").
-		Find(&rows).Error; err != nil {
-		return nil, err
-	}
-	out := make([]cameras.CameraBinding, len(rows))
-	for i, r := range rows {
-		out[i] = rowToCameraBinding(r)
-	}
-	return out, nil
+	return listCameraBindings(s.r.db.WithContext(ctx).Where("tenant_id = ? AND camera_id = ?", tenantID, cameraID))
 }
 
 func (s cameraStore) ListTenantBindings(ctx context.Context, tenantID string) ([]cameras.CameraBinding, error) {
+	return listCameraBindings(s.r.db.WithContext(ctx).Where("tenant_id = ?", tenantID))
+}
+
+func listCameraBindings(query *gorm.DB) ([]cameras.CameraBinding, error) {
 	var rows []cameraBindingRow
-	if err := s.r.db.WithContext(ctx).
-		Where("tenant_id = ?", tenantID).
-		Order("priority ASC, id ASC").
-		Find(&rows).Error; err != nil {
+	if err := query.Order("priority ASC, id ASC").Find(&rows).Error; err != nil {
 		return nil, err
 	}
 	out := make([]cameras.CameraBinding, len(rows))

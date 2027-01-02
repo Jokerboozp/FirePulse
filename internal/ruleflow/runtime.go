@@ -357,6 +357,59 @@ func cleanProperties(in map[string]any, c Config) (map[string]any, string) {
 	return props, "clean"
 }
 
+func (f Frame) transformProperties(c Config) map[string]any {
+	var props map[string]any
+	if c.Replace || f.Message.Properties == nil {
+		props = map[string]any{
+			"messageType":    string(f.Message.MessageType),
+			"deviceCategory": f.Category,
+		}
+	} else {
+		props = maps.Clone(f.Message.Properties)
+	}
+	for oldKey, newKey := range c.Rename {
+		oldKey, newKey = strings.TrimSpace(oldKey), strings.TrimSpace(newKey)
+		if oldKey == "" || newKey == "" || oldKey == newKey {
+			continue
+		}
+		if val, exists := f.Message.Properties[oldKey]; exists {
+			props[newKey] = val
+			if !c.Replace {
+				delete(props, oldKey)
+			}
+		}
+	}
+	for _, comp := range c.Computes {
+		target, src := strings.TrimSpace(comp.Target), strings.TrimSpace(comp.Source)
+		if target == "" || src == "" {
+			continue
+		}
+		// 优先使用重命名或前序计算后的值，字段不存在时才回退到原始报文。
+		rawVal, exists := props[src]
+		if !exists {
+			rawVal = f.Message.Properties[src]
+		}
+		v, ok := toFloat(rawVal)
+		if !ok {
+			continue
+		}
+		scale := comp.Scale
+		if scale == 0 {
+			scale = 1
+		}
+		res := v*scale + comp.Offset
+		if comp.Round != nil && *comp.Round >= 0 && *comp.Round <= 8 {
+			factor := math.Pow10(*comp.Round)
+			res = math.Round(res*factor) / factor
+		}
+		props[target] = res
+	}
+	for k, v := range c.Fields {
+		props[k] = f.renderValue(v)
+	}
+	return props
+}
+
 func (s *Service) dedup(p *Plan, n Node, f Frame, dry bool) bool {
 	c := n.Config
 	key := fmt.Sprintf("%s/%d/%s/%s", p.ID, p.Revision, n.ID, model.DeviceKey(p.Tenant, f.Message.DeviceID))
@@ -609,65 +662,7 @@ func (s *Service) walk(ctx context.Context, p *Plan, initial Frame, resume strin
 				port = ""
 			}
 		case "flow.transform":
-			input := f
-			var props map[string]any
-			if c.Replace || f.Message.Properties == nil {
-				props = map[string]any{
-					"messageType":    string(m.MessageType),
-					"deviceCategory": f.Category,
-				}
-			} else {
-				props = maps.Clone(f.Message.Properties)
-			}
-			for oldKey, newKey := range c.Rename {
-				oldKey, newKey = strings.TrimSpace(oldKey), strings.TrimSpace(newKey)
-				if oldKey == "" || newKey == "" || oldKey == newKey {
-					continue
-				}
-				if val, exists := input.Message.Properties[oldKey]; exists {
-					props[newKey] = val
-					if !c.Replace {
-						delete(props, oldKey)
-					}
-				}
-			}
-			for _, comp := range c.Computes {
-				target, src := strings.TrimSpace(comp.Target), strings.TrimSpace(comp.Source)
-				if target == "" || src == "" {
-					continue
-				}
-				if rawVal, exists := props[src]; exists {
-					if v, isNum := toFloat(rawVal); isNum {
-						scale := comp.Scale
-						if scale == 0 {
-							scale = 1
-						}
-						res := v*scale + comp.Offset
-						if comp.Round != nil && *comp.Round >= 0 && *comp.Round <= 8 {
-							factor := math.Pow10(*comp.Round)
-							res = math.Round(res*factor) / factor
-						}
-						props[target] = res
-					}
-				} else if rawVal, exists := input.Message.Properties[src]; exists {
-					if v, isNum := toFloat(rawVal); isNum {
-						scale := comp.Scale
-						if scale == 0 {
-							scale = 1
-						}
-						res := v*scale + comp.Offset
-						if comp.Round != nil && *comp.Round >= 0 && *comp.Round <= 8 {
-							factor := math.Pow10(*comp.Round)
-							res = math.Round(res*factor) / factor
-						}
-						props[target] = res
-					}
-				}
-			}
-			for k, v := range c.Fields {
-				props[k] = input.renderValue(v)
-			}
-			f.Message.Properties = props
+			f.Message.Properties = f.transformProperties(c)
 		case "flow.delay":
 			if !dry && c.Recheck {
 				if f.AlarmID != "" {

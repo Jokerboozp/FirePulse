@@ -1,3 +1,4 @@
+/* global $ */
 (function () {
   "use strict";
 
@@ -35,55 +36,23 @@
     { token: "{{timestamp}}", label: "时间戳" }
   ];
 
-  var catalog = {
-    loaded: false,
-    loading: null,
-    products: [],
-    devices: [],
-    units: []
-  };
-
-  function getToken() {
-    try {
-      return window.localStorage.getItem("iot_token") || "";
-    } catch (_) {
-      return "";
+  // 同一编辑器的节点共享请求和结果。鉴权由 boot.js 的 ajaxPrefilter 统一处理。
+  var catalogRequest;
+  function fetchPlatformCatalog() {
+    if (catalogRequest) return catalogRequest;
+    function load(url, key) {
+      return $.ajax({ url: url, headers: { Accept: "application/json" }, cache: false }).then(
+        function (res) { return (res && (res[key] || res.items)) || (Array.isArray(res) ? res : []); },
+        function () { return []; }
+      );
     }
-  }
-
-  function fetchPlatformCatalog(force) {
-    if (catalog.loaded && !force) {
-      return $.Deferred().resolve(catalog).promise();
-    }
-    if (catalog.loading && !force) {
-      return catalog.loading;
-    }
-    var headers = { Accept: "application/json" };
-    var token = getToken();
-    if (token) {
-      headers.Authorization = "Bearer " + token;
-    }
-    var pReq = $.ajax({ url: "/api/v1/products?page=1&pageSize=200", headers: headers, cache: false }).then(
-      function (res) { return (res && res.items) || (Array.isArray(res) ? res : []); },
-      function () { return []; }
-    );
-    var dReq = $.ajax({ url: "/api/v1/device-registry?page=1&pageSize=500", headers: headers, cache: false }).then(
-      function (res) { return (res && res.items) || (Array.isArray(res) ? res : []); },
-      function () { return []; }
-    );
-    var sReq = $.ajax({ url: "/api/v1/sites", headers: headers, cache: false }).then(
-      function (res) { return (res && res.units) || (res && res.items) || (Array.isArray(res) ? res : []); },
-      function () { return []; }
-    );
-    catalog.loading = $.when(pReq, dReq, sReq).then(function (products, devices, units) {
-      catalog.products = products || [];
-      catalog.devices = devices || [];
-      catalog.units = units || [];
-      catalog.loaded = true;
-      catalog.loading = null;
-      return catalog;
+    catalogRequest = $.when(
+      load("/api/v1/products?page=1&pageSize=200", "items"),
+      load("/api/v1/sites", "units")
+    ).then(function (products, units) {
+      return { products: products, units: units };
     });
-    return catalog.loading;
+    return catalogRequest;
   }
 
   function escapeHtml(str) {
@@ -96,11 +65,9 @@
 
   function populateSelect($sel, options, currentVal, emptyLabel) {
     $sel.empty();
-    if (emptyLabel !== null && emptyLabel !== undefined) {
-      $sel.append($("<option>", { value: "", text: emptyLabel }));
-    }
     var seen = {};
     if (emptyLabel !== null && emptyLabel !== undefined) {
+      $sel.append($("<option>", { value: "", text: emptyLabel }));
       seen[""] = true;
     }
     (options || []).forEach(function (opt) {
@@ -125,7 +92,7 @@
       populateSelect($cat, DEVICE_CATEGORIES.slice(1), node.deviceCategory || "", "全部设备品类");
     }
 
-    fetchPlatformCatalog(false).then(function (cat) {
+    fetchPlatformCatalog().then(function (cat) {
       if ($prod.length && $prod.is("select")) {
         var prodOpts = cat.products.map(function (p) {
           var suffix = p.category ? " · " + p.category : "";
@@ -178,10 +145,10 @@
     });
   }
 
-  function collectProductChips() {
+  function collectProductChips(products) {
     var chips = [];
     var seen = {};
-    catalog.products.forEach(function (p) {
+    products.forEach(function (p) {
       var tm = p.thingModel || {};
       (tm.properties || []).forEach(function (prop) {
         var id = prop.identifier || prop.id || prop.field;
@@ -203,9 +170,9 @@
 
   function renderChips($container, $input, mode) {
     if (!$container.length || !$input.length) return;
-    fetchPlatformCatalog(false).then(function () {
+    fetchPlatformCatalog().then(function (cat) {
       $container.empty();
-      var list = mode === "template" ? TEMPLATE_VAR_CHIPS : collectProductChips();
+      var list = mode === "template" ? TEMPLATE_VAR_CHIPS : collectProductChips(cat.products);
       list.forEach(function (item) {
         var text = mode === "template" ? item.label + " " + item.token : item.label;
         var $chip = $("<span>", { class: "fp-chip", text: text });

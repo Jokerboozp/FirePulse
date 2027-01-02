@@ -14,17 +14,31 @@ import (
 	"time"
 )
 
+func requireFlowScope(w http.ResponseWriter, r *http.Request) bool {
+	if claims(r).TenantID == "" || devicescope.Limited(r.Context()) {
+		problem(w, http.StatusForbidden, "流编排需要完整租户设备范围")
+		return false
+	}
+	return true
+}
+
+func (s *Server) flowService(w http.ResponseWriter, r *http.Request) *ruleflow.Service {
+	if !requireFlowScope(w, r) {
+		return nil
+	}
+	if s.Flows == nil || s.Flows.DB == nil {
+		problem(w, http.StatusServiceUnavailable, "流编排存储未就绪")
+		return nil
+	}
+	return s.Flows
+}
+
 func (s *Server) flowRequest(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	c := claims(r)
 	t := c.TenantID
-	if t == "" || devicescope.Limited(ctx) {
-		problem(w, 403, "流编排需要完整租户设备范围")
-		return
-	}
-	svc := s.Flows
-	if svc == nil || svc.DB == nil {
-		problem(w, 503, "流编排存储未就绪")
+	svc := s.flowService(w, r)
+	if svc == nil {
 		return
 	}
 	path := strings.TrimPrefix(r.URL.Path, "/api/v1/rule-flows")
@@ -169,9 +183,7 @@ func (s *Server) flowRequest(w http.ResponseWriter, r *http.Request) {
 		if decode(w, r, &f) != nil {
 			return
 		}
-		if r.URL.Query().Get("keepStatus") == "true" && f.Status == "ENABLED" {
-			f.Status = "ENABLED"
-		} else {
+		if r.URL.Query().Get("keepStatus") != "true" || f.Status != "ENABLED" {
 			f.Status = "DISABLED"
 		}
 		f.Origin = "MANUAL"

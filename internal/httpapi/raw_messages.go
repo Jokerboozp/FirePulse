@@ -51,15 +51,12 @@ func (s *Server) listRaw(w http.ResponseWriter, r *http.Request) {
 		listErr, countErr error
 		wg                sync.WaitGroup
 	)
-	wg.Add(2)
-	go func() {
-		defer wg.Done()
+	wg.Go(func() {
 		items, listErr = s.engine.Repo.ListRawIndexes(r.Context(), filter)
-	}()
-	go func() {
-		defer wg.Done()
+	})
+	wg.Go(func() {
 		total, countErr = s.engine.Repo.CountRawIndexes(r.Context(), filter)
-	}()
+	})
 	wg.Wait()
 	if listErr != nil {
 		s.fail(w, r, listErr, "")
@@ -117,15 +114,23 @@ func (s *Server) rawIndexError(w http.ResponseWriter, r *http.Request, err error
 	s.fail(w, r, err, "读取原始报文索引失败")
 }
 
-func (s *Server) rawDetail(w http.ResponseWriter, r *http.Request) {
+func (s *Server) readRawMessage(w http.ResponseWriter, r *http.Request) (model.RawArchiveIndex, model.RawMessage, bool) {
 	idx, err := s.engine.Repo.GetRawIndex(r.Context(), claims(r).TenantID, r.PathValue("id"))
 	if err != nil {
 		s.rawIndexError(w, r, err, "raw message not found")
-		return
+		return idx, model.RawMessage{}, false
 	}
 	raw, err := s.engine.GetRaw(r.Context(), idx)
 	if err != nil {
 		s.fail(w, r, err, "raw archive could not be read")
+		return idx, model.RawMessage{}, false
+	}
+	return idx, raw, true
+}
+
+func (s *Server) rawDetail(w http.ResponseWriter, r *http.Request) {
+	idx, raw, ok := s.readRawMessage(w, r)
+	if !ok {
 		return
 	}
 	result := map[string]any{"archive": idx, "message": raw, "parseStatus": "UNPARSED", "parseError": idx.ParseError}
@@ -140,14 +145,8 @@ func (s *Server) rawDetail(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) downloadRaw(w http.ResponseWriter, r *http.Request) {
-	idx, err := s.engine.Repo.GetRawIndex(r.Context(), claims(r).TenantID, r.PathValue("id"))
-	if err != nil {
-		s.rawIndexError(w, r, err, "raw message not found")
-		return
-	}
-	raw, err := s.engine.GetRaw(r.Context(), idx)
-	if err != nil {
-		s.fail(w, r, err, "raw archive could not be read")
+	idx, raw, ok := s.readRawMessage(w, r)
+	if !ok {
 		return
 	}
 	body, err := json.MarshalIndent(raw, "", "  ")
@@ -195,17 +194,20 @@ func (s *Server) downloadRawBatch(w http.ResponseWriter, r *http.Request) {
 	// 将并发度限制为 8，避免批量 ZIP 导出产生 500x2 次串行往返，
 	// 同时控制数据库连接池与归档 I/O 压力。
 	sem := make(chan struct{}, min(8, len(ids)))
-	var wg sync.WaitGroup
-	for i, id := range ids {
-		wg.Add(1)
-		sem <- struct{}{}
-		go func(pos int, msgID string) {
-			defer wg.Done()
-			defer func() { <-sem }()
-			items[pos].index, items[pos].err = s.engine.Repo.GetRawIndex(ctx, tenantID, msgID)
-		}(i, id)
+	fetch := func(load func(int)) {
+		var wg sync.WaitGroup
+		for i := range ids {
+			sem <- struct{}{}
+			wg.Go(func() {
+				defer func() { <-sem }()
+				load(i)
+			})
+		}
+		wg.Wait()
 	}
-	wg.Wait()
+	fetch(func(i int) {
+		items[i].index, items[i].err = s.engine.Repo.GetRawIndex(ctx, tenantID, ids[i])
+	})
 	totalPayloadSize := 0
 	for i, id := range ids {
 		if err := items[i].err; err != nil {
@@ -218,16 +220,9 @@ func (s *Server) downloadRawBatch(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	for i := range ids {
-		wg.Add(1)
-		sem <- struct{}{}
-		go func(pos int) {
-			defer wg.Done()
-			defer func() { <-sem }()
-			items[pos].message, items[pos].err = s.engine.GetRaw(ctx, items[pos].index)
-		}(i)
-	}
-	wg.Wait()
+	fetch(func(i int) {
+		items[i].message, items[i].err = s.engine.GetRaw(ctx, items[i].index)
+	})
 	for i, id := range ids {
 		if items[i].err != nil {
 			s.fail(w, r, items[i].err, "raw archive could not be read: "+id)

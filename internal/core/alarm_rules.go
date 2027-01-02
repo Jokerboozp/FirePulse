@@ -139,11 +139,7 @@ func (e *Engine) raiseRuleAlarm(ctx context.Context, rule model.AlarmRule, msg m
 			}
 		}
 	}
-	if e.SubmitRaw != nil {
-		e.wakeOutbox()
-	} else {
-		e.flushOutbox(ctx)
-	}
+	e.dispatchOutbox(ctx)
 	// 告警处于 ACTIVE/ACKED 期间会对记录去重，但新到达的匹配消息仍须执行规则联动动作；
 	// 完全重复的消息保持相同的触发 ID 与触发次数，不得重复执行联动动作。
 	if reportChanged {
@@ -561,11 +557,7 @@ func (e *Engine) recoverOpenAlarms(ctx context.Context, base ports.AlarmFilter, 
 	recovered := false
 	defer func() {
 		if recovered {
-			if e.SubmitRaw != nil {
-				e.wakeOutbox()
-			} else {
-				e.flushOutbox(ctx)
-			}
+			e.dispatchOutbox(ctx)
 		}
 	}()
 	base.Summary = true
@@ -629,40 +621,10 @@ func (e *Engine) DisableRule(ctx context.Context, tenant, ruleID string) error {
 }
 
 func (e *Engine) closeRuleAlarms(ctx context.Context, tenant, ruleID string) error {
-	const batchSize = 1000
-	affectedDevices := make(map[string]struct{})
-	defer func() {
-		if len(affectedDevices) > 0 {
-			if e.SubmitRaw != nil {
-				e.wakeOutbox()
-			} else {
-				e.flushOutbox(ctx)
-			}
-		}
-	}()
 	externalPrefix := ruleID + ":external:"
-	for _, status := range []string{"ACTIVE", "ACKED"} {
-		filters := []ports.AlarmFilter{
-			{TenantID: tenant, Status: status, RuleID: ruleID, Summary: true, Limit: batchSize},
-			{TenantID: tenant, Status: status, RuleIDPrefix: externalPrefix, Summary: true, Limit: batchSize},
-		}
-		for _, filter := range filters {
-			err := e.recoverMatchingAlarms(ctx, filter, func(listed model.Alarm) bool {
-				return listed.RuleID == ruleID || strings.HasPrefix(listed.RuleID, externalPrefix)
-			}, func(alarm model.Alarm) {
-				affectedDevices[alarm.DeviceID] = struct{}{}
-			})
-			if err != nil {
-				return err
-			}
-		}
-	}
-	for deviceID := range affectedDevices {
-		if err := e.syncDeviceBusinessStatus(ctx, tenant, "", deviceID); err != nil {
-			return err
-		}
-	}
-	return nil
+	return e.recoverRuleDevices(ctx, tenant, func(a model.Alarm) bool {
+		return a.RuleID == ruleID || strings.HasPrefix(a.RuleID, externalPrefix)
+	}, ports.AlarmFilter{RuleID: ruleID}, ports.AlarmFilter{RuleIDPrefix: externalPrefix})
 }
 
 // CloseFlowAlarms 在联动流停用、删除或移除告警动作节点时自动恢复关联未关闭告警并重算设备状态。
@@ -681,32 +643,28 @@ func (e *Engine) CloseFlowAlarms(ctx context.Context, tenant, flowID string, nod
 		}
 		return nil
 	}
-	const batchSize = 1000
 	prefix := "flow_" + flowID + "_"
+	return e.recoverRuleDevices(ctx, tenant, func(a model.Alarm) bool {
+		return strings.HasPrefix(a.RuleID, prefix)
+	}, ports.AlarmFilter{RuleIDPrefix: prefix})
+}
+
+// 规则和流停用时，按最新告警复核匹配条件，全部恢复后每台设备只重算一次。
+func (e *Engine) recoverRuleDevices(ctx context.Context, tenant string, match func(model.Alarm) bool, filters ...ports.AlarmFilter) error {
 	affectedDevices := make(map[string]struct{})
 	defer func() {
 		if len(affectedDevices) > 0 {
-			if e.SubmitRaw != nil {
-				e.wakeOutbox()
-			} else {
-				e.flushOutbox(ctx)
-			}
+			e.dispatchOutbox(ctx)
 		}
 	}()
+	recordDevice := func(a model.Alarm) { affectedDevices[a.DeviceID] = struct{}{} }
 	for _, status := range []string{"ACTIVE", "ACKED"} {
-		err := e.recoverMatchingAlarms(ctx, ports.AlarmFilter{
-			TenantID:     tenant,
-			Status:       status,
-			RuleIDPrefix: prefix,
-			Summary:      true,
-			Limit:        batchSize,
-		}, func(listed model.Alarm) bool {
-			return strings.HasPrefix(listed.RuleID, prefix)
-		}, func(alarm model.Alarm) {
-			affectedDevices[alarm.DeviceID] = struct{}{}
-		})
-		if err != nil {
-			return err
+		for _, filter := range filters {
+			filter.TenantID, filter.Status = tenant, status
+			filter.Summary, filter.Limit = true, 1000
+			if err := e.recoverMatchingAlarms(ctx, filter, match, recordDevice); err != nil {
+				return err
+			}
 		}
 	}
 	for deviceID := range affectedDevices {

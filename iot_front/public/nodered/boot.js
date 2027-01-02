@@ -1,3 +1,4 @@
+/* global $, RED */
 (function () {
   "use strict";
 
@@ -7,38 +8,6 @@
     } catch (_) {
       return "";
     }
-  }
-
-  function rewriteLocaleUrl(url) {
-    if (typeof url !== "string") return url;
-    var localeMatch = /\/api\/v1\/rule-flows\/nodered\/locales\/([a-zA-Z0-9_-]+)(?:\?lng=([a-zA-Z0-9_-]+))?/.exec(url);
-    if (!localeMatch) return url;
-    var ns = localeMatch[1];
-    var rawLng = (localeMatch[2] || "zh-CN").toLowerCase();
-    var lng = rawLng.indexOf("en") === 0 ? "en-US" : "zh-CN";
-    if (ns === "editor" || ns === "infotips" || ns === "jsonata" || ns === "node-red") {
-      return "/nodered/locales/" + lng + "/" + ns + ".json?v=20270102c";
-    }
-    return url;
-  }
-
-  // i18nextHttpBackend 直接使用 XMLHttpRequest / fetch 而非 jQuery $.ajax，统一拦截确保简体中文包 100% 命中。
-  if (typeof window.XMLHttpRequest !== "undefined") {
-    var origOpen = window.XMLHttpRequest.prototype.open;
-    window.XMLHttpRequest.prototype.open = function (method, url) {
-      var args = Array.prototype.slice.call(arguments);
-      args[1] = rewriteLocaleUrl(url);
-      return origOpen.apply(this, args);
-    };
-  }
-  if (typeof window.fetch === "function") {
-    var origFetch = window.fetch;
-    window.fetch = function (input, init) {
-      if (typeof input === "string") {
-        input = rewriteLocaleUrl(input);
-      }
-      return origFetch.call(this, input, init);
-    };
   }
 
   function syncRedAuthToken() {
@@ -58,18 +27,14 @@
       }
       // 清除可能被鼠标中键误隐藏的标签页记录，避免标签页隐藏后无法直观找回。
       window.localStorage.removeItem("hiddenTabs");
-    } catch (_) {}
-    return token;
+    } catch (_) {
+      // 浏览器禁用本地存储时，仍允许编辑器继续初始化。
+    }
   }
 
   $.ajaxPrefilter(function (options, originalOptions, jqXHR) {
     var url = options.url || "";
-    var rewritten = rewriteLocaleUrl(url);
-    if (rewritten !== url) {
-      options.url = rewritten;
-      return;
-    }
-    // 为同源 /api/ 请求统一注入最新平台 JWT，支持令牌无感刷新。
+    // 为同源 API 请求统一注入最新平台 JWT。
     if (/^(https?:\/\/[^/]+)?\/api\//.test(url) || !/^\s*(https?:|\/|\.)/.test(url)) {
       var token = readLiveToken();
       if (token) {
@@ -430,26 +395,21 @@
     });
 
     // 监听工作区加载完成与脏状态变化，挂载标签页关闭按钮并通知外层 Vue 工作台保护未部署改动。
-    var booted = false;
     var checkTimer = setInterval(function () {
-      if (RED.workspaces && RED.events && !booted) {
-        if ($("#red-ui-loading-progress").is(":hidden")) {
-          booted = true;
-          clearInterval(checkTimer);
-          ensureInitialWorkspace();
-          mountWorkspaceTabCloseButtons();
-          setTimeout(function () {
-            scrollWorkspaceIntoView(RED.workspaces.active());
-          }, 40);
-          RED.events.on("nodes:change", function (state) {
-            notifyParent({ type: "firepulse:dirty", dirty: !!(state && state.dirty) });
-          });
-          RED.events.on("workspace:change", function (ev) {
-            notifyParent({ type: "firepulse:workspace", activeWorkspace: ev && ev.workspace });
-          });
-          notifyParent({ type: "firepulse:ready", dirty: false, activeWorkspace: RED.workspaces.active() });
-        }
-      }
+      if (!RED.workspaces || !RED.events || !$("#red-ui-loading-progress").is(":hidden")) return;
+      clearInterval(checkTimer);
+      ensureInitialWorkspace();
+      mountWorkspaceTabCloseButtons();
+      setTimeout(function () {
+        scrollWorkspaceIntoView(RED.workspaces.active());
+      }, 40);
+      RED.events.on("nodes:change", function (state) {
+        notifyParent({ type: "firepulse:dirty", dirty: !!(state && state.dirty) });
+      });
+      RED.events.on("workspace:change", function (ev) {
+        notifyParent({ type: "firepulse:workspace", activeWorkspace: ev && ev.workspace });
+      });
+      notifyParent({ type: "firepulse:ready", dirty: false, activeWorkspace: RED.workspaces.active() });
     }, 250);
   });
 })();

@@ -5,10 +5,32 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync"
 
 	"iot-platform/internal/idgen"
 	"iot-platform/internal/model"
+	"iot-platform/internal/ports"
 )
+
+// AlarmPage 用同一请求上下文和筛选条件并行读取告警列表与总数，优先返回列表错误。
+func (e *Engine) AlarmPage(ctx context.Context, filter ports.AlarmFilter) ([]model.Alarm, int, error) {
+	var (
+		items             []model.Alarm
+		total             int
+		listErr, countErr error
+		wg                sync.WaitGroup
+	)
+	wg.Go(func() { items, listErr = e.Repo.ListAlarms(ctx, filter) })
+	wg.Go(func() { total, countErr = e.Repo.CountAlarms(ctx, filter) })
+	wg.Wait()
+	if listErr != nil {
+		return nil, 0, listErr
+	}
+	if countErr != nil {
+		return nil, 0, countErr
+	}
+	return items, total, nil
+}
 
 func (e *Engine) alarmLocation(ctx context.Context, tenant, deviceID, componentID string) *model.AlarmLocation {
 	if e.Locator == nil {

@@ -220,34 +220,41 @@ func existing(ctx context.Context, c clickhouse.Conn, rows []core.Decoded, telem
 		}
 		keys[v.Raw.TenantID] = append(keys[v.Raw.TenantID], id)
 	}
+	if err := collectExisting(ctx, c, table, keys, out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func collectExisting(ctx context.Context, c clickhouse.Conn, table string, keys map[string][]string, out map[[3]string]bool) error {
 	for t, ids := range keys {
 		batch, e := ext.NewTable("recovery_ids", ext.Column("id", "String"))
 		if e != nil {
-			return nil, e
+			return e
 		}
 		for _, id := range ids {
 			if e = batch.Append(id); e != nil {
-				return nil, e
+				return e
 			}
 		}
 		rs, e := c.Query(clickhouse.Context(ctx, clickhouse.WithExternalTable(batch)), "SELECT device,id FROM "+table+" WHERE tenant=? AND id IN (SELECT id FROM recovery_ids)", t)
 		if e != nil {
-			return nil, e
+			return e
 		}
 		for rs.Next() {
 			var d, id string
 			if e = rs.Scan(&d, &id); e != nil {
 				rs.Close()
-				return nil, e
+				return e
 			}
 			out[[3]string{t, d, id}] = true
 		}
 		rs.Close()
 		if e = rs.Err(); e != nil {
-			return nil, e
+			return e
 		}
 	}
-	return out, nil
+	return nil
 }
 
 // ExistingRaw 返回已归档到 fp_raw_message_local 的原始报文键集合，
@@ -266,36 +273,13 @@ func (r *Repository) ExistingRaw(ctx context.Context, raws []model.RawMessage) (
 		byShard[s][raw.TenantID] = append(byShard[s][raw.TenantID], raw.MessageID)
 	}
 	for s, keys := range byShard {
-		for t, ids := range keys {
-			batch, e := ext.NewTable("recovery_ids", ext.Column("id", "String"))
-			if e != nil {
-				return nil, e
-			}
-			for _, id := range ids {
-				if e = batch.Append(id); e != nil {
-					return nil, e
-				}
-			}
-			rs, e := r.shards[s].Query(clickhouse.Context(ctx, clickhouse.WithExternalTable(batch)), "SELECT device,id FROM fp_raw_message_local WHERE tenant=? AND id IN (SELECT id FROM recovery_ids)", t)
-			if e != nil {
-				return nil, e
-			}
-			for rs.Next() {
-				var d, id string
-				if e = rs.Scan(&d, &id); e != nil {
-					rs.Close()
-					return nil, e
-				}
-				out[[3]string{t, d, id}] = true
-			}
-			rs.Close()
-			if e = rs.Err(); e != nil {
-				return nil, e
-			}
+		if err := collectExisting(ctx, r.shards[s], "fp_raw_message_local", keys, out); err != nil {
+			return nil, err
 		}
 	}
 	return out, nil
 }
+
 func (r *Repository) Health(ctx context.Context) error {
 	if err := r.Repository.Health(ctx); err != nil {
 		return err

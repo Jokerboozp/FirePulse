@@ -9,6 +9,15 @@ import (
 
 const outboxBatch = 100
 
+// 分布式处理节点唤醒后台中继，单机在当前请求内投递。
+func (e *Engine) dispatchOutbox(ctx context.Context) {
+	if e.SubmitRaw != nil {
+		e.wakeOutbox()
+		return
+	}
+	e.flushOutbox(ctx)
+}
+
 // flushOutbox 发布随告警变更一并提交的发件箱事件。投递语义为至少一次，
 // 消费端按告警与触发标识做幂等去重。若已有排空任务在运行，唤醒信号会让中继在本次结束后再执行一轮。
 func (e *Engine) flushOutbox(ctx context.Context) {
