@@ -23,7 +23,9 @@
 
 「告警规则」页面保持表单式告警配置；设备数据清洗、转换、条件分流与外部消息转发由独立的「数据流编排」（`/data-flows`，菜单 ID `dataFlows`，位于「协议与调试」分组）承担，内嵌原生 Node-RED 可视化画布，需完整租户设备范围及 `menu:dataFlows` 授权，可通过 `IOT_ENABLED_PLUGINS=-rule-flow` 完整关闭。
 
-- 画布支持一键注入模拟报文试运行及 WebSocket 实时调试轨迹推送。`POST /api/v1/rule-flows/dry-run` 可传触发类型 `source` 和事件 `event`（未指定类型时沿用 `trigger.telemetry`，无匹配触发源时返回空数组）。
+- 部署时按租户核对版本，在同一事务中保存或删除多个工作区。未修改的工作区保留原版本和排队任务。删除已保存的数据流需关闭对应标签页后部署。生成 AI 草稿前请先部署本地改动。
+- 只读账户可查看拓扑，接口隐藏转发账号、密码、Broker 地址、HTTP 地址和请求头。配置设备控制动作另需设备指令权限。
+- 画布试运行仅从选中的输入节点注入模拟报文，独立于线上去重状态，支持 WebSocket 实时调试轨迹推送。`POST /api/v1/rule-flows/dry-run` 可传触发类型 `source` 和事件 `event`（未指定类型时沿用 `trigger.telemetry`，无匹配触发源时返回空数组）。
 - **4 组 12 类数据 ETL 与北向转发节点**：数据源输入（`trigger.telemetry`、`trigger.device_state`、`trigger.cron`）、数据清洗与转换（`flow.clean` 空值/黑名单剔除、默认值补齐与物理量程 `clean`/`dirty` 双端口分流或 `CLAMP` 钳位、`flow.dedup` 死区去重与最大静默保活、`flow.transform` 字段重命名、线性单位换算四舍五入与空间/设备元数据富化）、条件过滤与分流（`logic.filter`、`logic.switch` 多路动态端口、`logic.window` 频控采样/累计/跳变检测）、数据转发输出（`output.kafka`、`output.mqtt`、`output.http` 受 `netguard` 保护的 Webhook）。
 - **编译期快慢切分与回环安全护栏**：保存时 Kahn 拓扑排序拒绝环路、限制节点 ≤32 / 连线 ≤64 / 深度 ≤16；Stage-1 纯内存清洗、去重、转换与条件路由在微秒级热路径完成，Stage-2 外部转发动作交由持久化任务队列异步投递。`output.kafka` 与 `output.mqtt` 均校验并拦截平台内部上行/控制 Topic（如 `fp.raw.ingest`、`/iot/up/*`、`/iot/raw/*`），防止消息死循环；Eino AI 自然语言生成的草稿默认停用，并禁止自动填入外部 HTTP URL 或自定义外部 Broker 地址。
 

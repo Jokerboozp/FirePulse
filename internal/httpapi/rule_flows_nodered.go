@@ -4,6 +4,7 @@ import (
 	"context"
 	"embed"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"slices"
@@ -29,7 +30,6 @@ type nodeREDCommsHub struct {
 
 type nodeREDClient struct {
 	tenant string
-	conn   *websocket.Conn
 	send   chan []byte
 }
 
@@ -204,10 +204,8 @@ func (s *Server) nodeREDSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	c := claims(r)
 	perms := "*"
-	if c.ManagedUser && c.Role != "admin" {
-		if granted, ok := r.Context().Value(permissionsKey{}).(map[string]bool); ok && !granted["POST /api/v1/rule-flows"] {
-			perms = "read"
-		}
+	if !flowWriteAllowed(r.Context(), c, flowEditPermission) {
+		perms = "read"
 	}
 	write(w, http.StatusOK, map[string]any{
 		"httpNodeRoot":   "/",
@@ -326,7 +324,7 @@ func (s *Server) nodeREDFlows(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if r.Method == http.MethodGet {
-		flows, err := svc.List(ctx, t)
+		flows, err := visibleFlows(ctx, svc, c)
 		if err != nil {
 			s.fail(w, r, err, "")
 			return
@@ -359,6 +357,10 @@ func (s *Server) nodeREDFlows(w http.ResponseWriter, r *http.Request) {
 	if decode(w, r, &in) != nil {
 		return
 	}
+	if in.Flows == nil {
+		problem(w, http.StatusBadRequest, "部署请求必须包含 flows 数组")
+		return
+	}
 	existing, err := svc.List(ctx, t)
 	if err != nil {
 		s.fail(w, r, err, "")
@@ -388,28 +390,21 @@ func (s *Server) nodeREDFlows(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	for _, del := range toDelete {
-		if err := svc.Delete(ctx, t, del.ID, del.Revision); err != nil {
-			s.fail(w, r, err, "")
-			return
-		}
-		s.audit(r, "flow.delete", "rule_flow", del.ID, map[string]any{"via": "nodered"})
+	saved, newRev, err := svc.Deploy(ctx, t, currentRev, toSave, toDelete)
+	if errors.Is(err, model.ErrConcurrentUpdate) {
+		write(w, http.StatusConflict, map[string]any{"code": "version_mismatch", "message": "流程已被其他会话更新，请合并或刷新后重新部署"})
+		return
 	}
-	for _, f := range toSave {
-		saved, err := svc.Save(ctx, f)
-		if err != nil {
-			s.fail(w, r, err, "")
-			return
-		}
-		s.audit(r, "flow.save", "rule_flow", saved.ID, map[string]any{"revision": saved.Revision, "status": saved.Status, "via": "nodered"})
-	}
-
-	updated, err := svc.List(ctx, t)
 	if err != nil {
 		s.fail(w, r, err, "")
 		return
 	}
-	newRev := ruleflow.NodeREDRevision(updated)
+	for _, del := range toDelete {
+		s.audit(r, "flow.delete", "rule_flow", del.ID, map[string]any{"via": "nodered"})
+	}
+	for _, f := range saved {
+		s.audit(r, "flow.save", "rule_flow", f.ID, map[string]any{"revision": f.Revision, "status": f.Status, "via": "nodered"})
+	}
 	if s.nodeRED != nil {
 		s.nodeRED.broadcast(t, []map[string]any{
 			{"topic": "notification/runtime-deploy", "data": map[string]any{"revision": newRev}},
@@ -468,8 +463,7 @@ func (s *Server) nodeREDInject(w http.ResponseWriter, r *http.Request) {
 
 	var candidateFlows []ruleflow.Flow
 	if len(in.Flows) > 0 {
-		existing, _ := svc.List(ctx, t)
-		parsed, _, err := ruleflow.FromNodeRED(t, in.Flows, existing)
+		parsed, _, err := ruleflow.FromNodeRED(t, in.Flows, nil)
 		if err != nil {
 			problem(w, http.StatusUnprocessableEntity, err.Error())
 			return
@@ -514,6 +508,12 @@ func (s *Server) nodeREDInject(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if !slices.Contains(plan.Triggers[triggerNode.Type], nodeID) {
+		problem(w, http.StatusUnprocessableEntity, "试运行必须从输入节点开始")
+		return
+	}
+	// 此处的计划仅用于本次试运行，避免同时触发同一画布中的其他同类输入。
+	plan.Triggers[triggerNode.Type] = []string{nodeID}
 	msg := in.Message
 	msg.TenantID = t
 	if in.DeviceID != "" {
@@ -596,15 +596,9 @@ func defaultDryRunProperties(trigger ruleflow.Node) map[string]any {
 }
 
 func (s *Server) validateFlowNodes(ctx context.Context, c auth.Claims, f ruleflow.Flow) error {
-	canCmd := !c.ManagedUser || slices.Contains(c.Permissions, "POST /api/v2/device-access-profiles/:id/devices/:deviceId/commands")
-	if c.ManagedUser {
-		if granted, ok := ctx.Value(permissionsKey{}).(map[string]bool); ok {
-			canCmd = granted["POST /api/v2/device-access-profiles/:id/devices/:deviceId/commands"]
-		}
-	}
 	for _, n := range f.Nodes {
 		if n.Type == "action.device_cmd" {
-			if !canCmd {
+			if !flowWriteAllowed(ctx, c, flowCommandPermission) {
 				return fmt.Errorf("缺少设备控制授权")
 			}
 			if n.Config.Device != "@trigger" {
@@ -697,11 +691,10 @@ func (s *Server) nodeREDCommsWS(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	_ = conn.SetReadDeadline(time.Time{})
+	_ = conn.SetReadDeadline(verified.ExpiresAt.Time)
 
 	client := &nodeREDClient{
 		tenant: verified.TenantID,
-		conn:   conn,
 		send:   make(chan []byte, 64),
 	}
 	if s.nodeRED != nil {
@@ -709,29 +702,34 @@ func (s *Server) nodeREDCommsWS(w http.ResponseWriter, r *http.Request) {
 		defer s.nodeRED.remove(client)
 	}
 
+	// 心跳、调试轨迹和重新认证应答共用一个写锁，避免并发写 WebSocket。
+	var writeMu sync.Mutex
+	send := func(data []byte) error {
+		writeMu.Lock()
+		defer writeMu.Unlock()
+		_ = conn.SetWriteDeadline(time.Now().Add(8 * time.Second))
+		return conn.WriteMessage(websocket.TextMessage, data)
+	}
 	done := make(chan struct{})
+	defer close(done)
 	go func() {
 		ticker := time.NewTicker(15 * time.Second)
 		defer ticker.Stop()
 		for {
+			var data []byte
 			select {
 			case <-done:
 				return
 			case <-r.Context().Done():
+				_ = conn.Close()
 				return
-			case msg := <-client.send:
-				_ = conn.SetWriteDeadline(time.Now().Add(8 * time.Second))
-				if err := conn.WriteMessage(websocket.TextMessage, msg); err != nil {
-					_ = conn.Close()
-					return
-				}
+			case data = <-client.send:
 			case now := <-ticker.C:
-				hb, _ := json.Marshal([]map[string]any{{"topic": "hb", "data": now.UnixMilli()}})
-				_ = conn.SetWriteDeadline(time.Now().Add(8 * time.Second))
-				if err := conn.WriteMessage(websocket.TextMessage, hb); err != nil {
-					_ = conn.Close()
-					return
-				}
+				data, _ = json.Marshal([]map[string]any{{"topic": "hb", "data": now.UnixMilli()}})
+			}
+			if err := send(data); err != nil {
+				_ = conn.Close()
+				return
 			}
 		}
 	}()
@@ -739,22 +737,23 @@ func (s *Server) nodeREDCommsWS(w http.ResponseWriter, r *http.Request) {
 	for {
 		_, data, err := conn.ReadMessage()
 		if err != nil {
-			close(done)
 			return
 		}
 		var frame struct {
 			Auth string `json:"auth"`
 		}
-		if json.Unmarshal(data, &frame) == nil && frame.Auth != "" {
-			if _, reauthOK := s.verifyNodeREDToken(r.Context(), frame.Auth); reauthOK {
-				_ = conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
-				_ = conn.WriteJSON(map[string]string{"auth": "ok"})
-			} else {
-				_ = conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
-				_ = conn.WriteJSON(map[string]string{"auth": "fail"})
-				close(done)
-				return
-			}
+		if json.Unmarshal(data, &frame) != nil || frame.Auth == "" {
+			continue
+		}
+		// 续期不能切换已订阅的租户或账户，换身份需重新建立连接。
+		renewed, valid := s.verifyNodeREDToken(r.Context(), frame.Auth)
+		if !valid || renewed.TenantID != verified.TenantID || renewed.Username != verified.Username || renewed.TokenUse != verified.TokenUse {
+			_ = send([]byte(`{"auth":"fail"}`))
+			return
+		}
+		_ = conn.SetReadDeadline(renewed.ExpiresAt.Time)
+		if err := send([]byte(`{"auth":"ok"}`)); err != nil {
+			return
 		}
 	}
 }

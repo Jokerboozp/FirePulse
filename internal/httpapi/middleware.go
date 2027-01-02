@@ -60,6 +60,7 @@ func (s *Server) authorize(role string) gin.HandlerFunc {
 				c.Abort()
 				return
 			}
+			claimsValue.ManagedUser = true
 			allowed = allowsRoute(permissions, c.Request.Method, c.FullPath())
 			scope := access.scopeFor(user, permissions, claimsValue.TenantID)
 			c.Request = c.Request.WithContext(devicescope.With(c.Request.Context(), scope))

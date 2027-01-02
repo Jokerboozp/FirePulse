@@ -4,15 +4,44 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"iot-platform/internal/auth"
 	"iot-platform/internal/devicescope"
 	"iot-platform/internal/model"
 	"iot-platform/internal/ruleflow"
 	"net/http"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
 )
+
+const (
+	flowEditPermission    = "POST /api/v1/rule-flows"
+	flowCommandPermission = "POST /api/v2/device-access-profiles/:id/devices/:deviceId/commands"
+)
+
+// 托管账户的有效权限由中间件按本次请求计算。
+func flowWriteAllowed(ctx context.Context, c auth.Claims, permission string) bool {
+	if granted, ok := ctx.Value(permissionsKey{}).(map[string]bool); ok {
+		return granted[permission]
+	}
+	return c.TokenUse == "" && !c.ManagedUser && (c.Role == "admin" || c.Role == "operator")
+}
+
+// 只读用户可以查看拓扑，但不能读取转发凭据和可能带有令牌的请求地址。
+func visibleFlows(ctx context.Context, svc *ruleflow.Service, c auth.Claims) ([]ruleflow.Flow, error) {
+	flows, err := svc.List(ctx, c.TenantID)
+	if err != nil || flowWriteAllowed(ctx, c, flowEditPermission) {
+		return flows, err
+	}
+	for _, f := range flows {
+		for i := range f.Nodes {
+			cfg := &f.Nodes[i].Config
+			cfg.Password, cfg.Username, cfg.URL, cfg.Brokers = "", "", "", ""
+			cfg.Headers = nil
+		}
+	}
+	return flows, nil
+}
 
 func requireFlowScope(w http.ResponseWriter, r *http.Request) bool {
 	if claims(r).TenantID == "" || devicescope.Limited(r.Context()) {
@@ -52,7 +81,7 @@ func (s *Server) flowRequest(w http.ResponseWriter, r *http.Request) {
 			write(w, 200, rows)
 			return
 		}
-		flows, e := svc.List(ctx, t)
+		flows, e := visibleFlows(ctx, svc, c)
 		if e != nil {
 			s.fail(w, r, e, "")
 			return
@@ -196,7 +225,7 @@ func (s *Server) flowRequest(w http.ResponseWriter, r *http.Request) {
 			break
 		}
 		if n.Type == "action.device_cmd" {
-			if path == "/ai-draft" || c.ManagedUser && !slices.Contains(c.Permissions, "POST /api/v2/device-access-profiles/:id/devices/:deviceId/commands") {
+			if path == "/ai-draft" || !flowWriteAllowed(ctx, c, flowCommandPermission) {
 				problem(w, 403, "缺少设备控制授权")
 				return
 			}

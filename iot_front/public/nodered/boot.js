@@ -33,9 +33,9 @@
   }
 
   $.ajaxPrefilter(function (options, originalOptions, jqXHR) {
-    var url = options.url || "";
-    // 为同源 API 请求统一注入最新平台 JWT。
-    if (/^(https?:\/\/[^/]+)?\/api\//.test(url) || !/^\s*(https?:|\/|\.)/.test(url)) {
+    var url = new URL(options.url || "", window.location.href);
+    // 相对请求会由 Node-RED 转为 API 路径，绝不向跨域地址附加平台凭据。
+    if (url.origin === window.location.origin && (url.pathname.startsWith("/api/") || !/^\s*(https?:|\/|\.)/.test(options.url))) {
       var token = readLiveToken();
       if (token) {
         jqXHR.setRequestHeader("Authorization", "Bearer " + token);
@@ -270,8 +270,18 @@
       headers: { Accept: "application/json" },
       cache: false,
       url: "flows",
+      error: function () {
+        RED.notify("草稿已保存，加载画布失败，请刷新后查看", { type: "error" });
+      },
       success: function (res) {
-        if (!res) return;
+        if (!res || !Array.isArray(res.flows)) {
+          RED.notify("草稿已保存，加载画布失败，请刷新后查看", { type: "error" });
+          return;
+        }
+        if (RED.nodes.dirty()) {
+          RED.notify("草稿已保存。画布有未部署改动，已保留本地编辑，请合并后查看草稿。", { type: "warning" });
+          return;
+        }
         RED.nodes.clear();
         RED.nodes.version(res.rev);
         RED.nodes.import(res.flows || []);
@@ -284,7 +294,7 @@
         setTimeout(function () {
           scrollWorkspaceIntoView(focusFlowId || RED.workspaces.active());
         }, 40);
-        notifyParent({ type: "firepulse:ready", dirty: false, activeWorkspace: RED.workspaces.active() });
+        notifyParent({ type: "firepulse:ready", dirty: RED.nodes.dirty(), activeWorkspace: RED.workspaces.active() });
       }
     });
   }
@@ -296,7 +306,7 @@
   }
 
   window.addEventListener("message", function (ev) {
-    if (ev.origin !== window.location.origin || !ev.data || typeof ev.data !== "object") return;
+    if (ev.source !== window.parent || ev.origin !== window.location.origin || !ev.data || typeof ev.data !== "object") return;
     var msg = ev.data;
     if (msg.type === "firepulse:sync-token") {
       syncRedAuthToken();
@@ -403,13 +413,13 @@
       setTimeout(function () {
         scrollWorkspaceIntoView(RED.workspaces.active());
       }, 40);
-      RED.events.on("nodes:change", function (state) {
+      RED.events.on("workspace:dirty", function (state) {
         notifyParent({ type: "firepulse:dirty", dirty: !!(state && state.dirty) });
       });
       RED.events.on("workspace:change", function (ev) {
         notifyParent({ type: "firepulse:workspace", activeWorkspace: ev && ev.workspace });
       });
-      notifyParent({ type: "firepulse:ready", dirty: false, activeWorkspace: RED.workspaces.active() });
+      notifyParent({ type: "firepulse:ready", dirty: RED.nodes.dirty(), activeWorkspace: RED.workspaces.active() });
     }, 250);
   });
 })();

@@ -202,7 +202,7 @@ func (s *Service) window(p *Plan, n Node, f Frame, dry bool) (bool, error) {
 	}
 	now := f.At
 	if c.Delta > 0 {
-		value, ok := f.Message.Properties[c.Property].(float64)
+		value, ok := toFloat(f.Message.Properties[c.Property])
 		if !ok {
 			return false, nil
 		}
@@ -367,6 +367,15 @@ func (f Frame) transformProperties(c Config) map[string]any {
 	} else {
 		props = maps.Clone(f.Message.Properties)
 	}
+	// 先移除旧字段，再从原报文一次性映射，交换字段和链式重命名均不依赖 map 顺序。
+	if !c.Replace {
+		for oldKey, newKey := range c.Rename {
+			oldKey, newKey = strings.TrimSpace(oldKey), strings.TrimSpace(newKey)
+			if oldKey != "" && newKey != "" && oldKey != newKey {
+				delete(props, oldKey)
+			}
+		}
+	}
 	for oldKey, newKey := range c.Rename {
 		oldKey, newKey = strings.TrimSpace(oldKey), strings.TrimSpace(newKey)
 		if oldKey == "" || newKey == "" || oldKey == newKey {
@@ -374,9 +383,6 @@ func (f Frame) transformProperties(c Config) map[string]any {
 		}
 		if val, exists := f.Message.Properties[oldKey]; exists {
 			props[newKey] = val
-			if !c.Replace {
-				delete(props, oldKey)
-			}
 		}
 	}
 	for _, comp := range c.Computes {
@@ -412,6 +418,11 @@ func (f Frame) transformProperties(c Config) map[string]any {
 
 func (s *Service) dedup(p *Plan, n Node, f Frame, dry bool) bool {
 	c := n.Config
+	prop := strings.TrimSpace(c.Property)
+	if dry {
+		_, has := f.Message.Properties[prop]
+		return prop == "" || has
+	}
 	key := fmt.Sprintf("%s/%d/%s/%s", p.ID, p.Revision, n.ID, model.DeviceKey(p.Tenant, f.Message.DeviceID))
 	now := f.At
 	if now == 0 {
@@ -425,7 +436,6 @@ func (s *Service) dedup(p *Plan, n Node, f Frame, dry bool) bool {
 	prev, existed := s.dedups[key]
 	silenceExpired := c.MaxSilence > 0 && existed && now-prev.SentAt >= c.MaxSilence*1000
 
-	prop := strings.TrimSpace(c.Property)
 	if prop != "" {
 		raw, has := f.Message.Properties[prop]
 		if !has {
@@ -435,14 +445,14 @@ func (s *Service) dedup(p *Plan, n Node, f Frame, dry bool) bool {
 			pass := !existed || !prev.HasNumeric || silenceExpired ||
 				(c.Deadband > 0 && math.Abs(val-prev.Numeric) >= c.Deadband) ||
 				(c.Deadband == 0 && val != prev.Numeric)
-			if pass && !dry {
+			if pass {
 				s.dedups[key] = dedupState{Numeric: val, HasNumeric: true, SentAt: now}
 			}
 			return pass
 		}
 		fp := fmt.Sprint(raw)
 		pass := !existed || silenceExpired || fp != prev.Fingerprint
-		if pass && !dry {
+		if pass {
 			s.dedups[key] = dedupState{Fingerprint: fp, SentAt: now}
 		}
 		return pass
@@ -452,7 +462,7 @@ func (s *Service) dedup(p *Plan, n Node, f Frame, dry bool) bool {
 	b, _ := json.Marshal(cleaned)
 	fp := string(b)
 	pass := !existed || silenceExpired || fp != prev.Fingerprint
-	if pass && !dry {
+	if pass {
 		s.dedups[key] = dedupState{Fingerprint: fp, SentAt: now}
 	}
 	return pass

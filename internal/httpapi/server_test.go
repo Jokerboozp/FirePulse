@@ -15,6 +15,8 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"github.com/gorilla/websocket"
+	"gorm.io/gorm"
 
 	"iot-platform/internal/adapters/local"
 	"iot-platform/internal/adapters/memory"
@@ -27,6 +29,7 @@ import (
 	"iot-platform/internal/model"
 	"iot-platform/internal/parser"
 	"iot-platform/internal/ports"
+	"iot-platform/internal/ruleflow"
 )
 
 func TestAIProviderURLFormat(t *testing.T) {
@@ -484,5 +487,84 @@ func TestReadinessChecksRequiredDependenciesConcurrently(t *testing.T) {
 	}
 	if elapsed := time.Since(start); elapsed > readinessTimeout+2*time.Second {
 		t.Fatalf("checks did not run concurrently: %s", elapsed)
+	}
+}
+
+func TestNodeREDDeploymentAndInjectBoundaries(t *testing.T) {
+	s := &Server{Flows: &ruleflow.Service{DB: &gorm.DB{}}}
+	ctx := context.WithValue(t.Context(), claimsKey, auth.Claims{TenantID: "tenant"})
+	for _, body := range []string{`{}`, `null`, `{"flows":null}`} {
+		w := httptest.NewRecorder()
+		r := httptest.NewRequestWithContext(ctx, http.MethodPost, "/flows", strings.NewReader(body))
+		s.nodeREDFlows(w, r)
+		if w.Code != http.StatusBadRequest {
+			t.Fatalf("accepted missing canvas %s: %d", body, w.Code)
+		}
+	}
+	const body = `{"flowId":"tab","flows":[{"type":"tab","id":"tab"},{"type":"trigger.telemetry","id":"a","z":"tab"},{"type":"trigger.telemetry","id":"b","z":"tab"}]}`
+	r := httptest.NewRequestWithContext(ctx, http.MethodPost, "/inject/b", strings.NewReader(body))
+	r.SetPathValue("id", "b")
+	w := httptest.NewRecorder()
+	s.nodeREDInject(w, r)
+	var result struct {
+		Traces []ruleflow.Trace `json:"traces"`
+	}
+	if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &result) != nil || len(result.Traces) != 1 || result.Traces[0].Node != "b" {
+		t.Fatalf("unexpected injection result: %d %s", w.Code, w.Body.String())
+	}
+	w = httptest.NewRecorder()
+	s.nodeREDInject(w, r.WithContext(devicescope.With(ctx, devicescope.Scope{})))
+	if w.Code != http.StatusForbidden {
+		t.Fatalf("limited scope allowed: %d", w.Code)
+	}
+}
+
+func TestFlowCommandRequiresEffectivePermission(t *testing.T) {
+	s := &Server{Flows: &ruleflow.Service{DB: &gorm.DB{}}}
+	c := auth.Claims{TenantID: "t", TokenUse: "user", Role: "operator"}
+	perms := map[string]bool{"POST /api/v1/rule-flows": true, "menu:dataFlows": true}
+	ctx := context.WithValue(context.WithValue(t.Context(), claimsKey, c), permissionsKey{}, perms)
+	f := ruleflow.Flow{Name: "command", Nodes: []ruleflow.Node{{ID: "in", Type: "trigger.telemetry"}, {ID: "cmd", Type: "action.device_cmd", Config: ruleflow.Config{Device: "@trigger", Command: "inspect"}}}, Edges: []ruleflow.Edge{{ID: "e", Source: "in", Port: "out", Target: "cmd"}}}
+	body, err := json.Marshal(f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := httptest.NewRequestWithContext(ctx, http.MethodPost, "/api/v1/rule-flows", bytes.NewReader(body))
+	w := httptest.NewRecorder()
+	s.flowRequest(w, r)
+	if w.Code != http.StatusForbidden || s.validateFlowNodes(ctx, c, f) == nil {
+		t.Fatal("flow edit granted device control")
+	}
+	perms["POST /api/v2/device-access-profiles/:id/devices/:deviceId/commands"] = true
+	if err := s.validateFlowNodes(ctx, c, f); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestNodeREDWebSocketRenewalKeepsIdentity(t *testing.T) {
+	s := &Server{auth: auth.New("test-secret-at-least-32-characters"), nodeRED: newNodeREDCommsHub()}
+	ts := httptest.NewServer(http.HandlerFunc(s.nodeREDCommsWS))
+	defer ts.Close()
+	conn, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(ts.URL, "http"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+	for _, tenant := range []string{"a", "a", "b"} {
+		token, err := s.auth.IssueWithVersion("operator", tenant, "operator", 1, time.Minute)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := conn.WriteJSON(map[string]string{"auth": token}); err != nil {
+			t.Fatal(err)
+		}
+		var reply map[string]string
+		if err := conn.ReadJSON(&reply); err != nil {
+			t.Fatal(err)
+		}
+		if tenant == "a" && reply["auth"] != "ok" || tenant == "b" && reply["auth"] != "fail" {
+			t.Fatalf("unexpected renewal for %s: %v", tenant, reply)
+		}
 	}
 }

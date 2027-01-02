@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"math"
 	"slices"
 	"strconv"
 	"strings"
@@ -257,7 +258,8 @@ func parseComputesText(text string) ([]FieldCompute, error) {
 			if rhs[idx] == '+' || rhs[idx] == '-' {
 				// 排除科学计数法如 1e-3
 				prev := rhs[idx-1]
-				if prev == 'e' || prev == 'E' || prev == '*' || prev == '/' {
+				prefix := strings.TrimSpace(rhs[:idx])
+				if prev == 'e' || prev == 'E' || strings.HasSuffix(prefix, "*") || strings.HasSuffix(prefix, "/") {
 					continue
 				}
 				offVal, err := strconv.ParseFloat(strings.ReplaceAll(rhs[idx:], " ", ""), 64)
@@ -284,6 +286,9 @@ func parseComputesText(text string) ([]FieldCompute, error) {
 				return nil, fmt.Errorf("换算公式 %q 的除数无效或为零", line)
 			}
 			scale = 1.0 / dv
+		}
+		if scale == 0 || math.IsNaN(scale) || math.IsInf(scale, 0) || math.IsNaN(offset) || math.IsInf(offset, 0) {
+			return nil, fmt.Errorf("换算公式 %q 的系数须为非零有限数，偏移量须为有限数", line)
 		}
 		if target == "" || source == "" {
 			return nil, fmt.Errorf("换算公式 %q 缺少目标字段或源字段名", line)
@@ -401,6 +406,9 @@ func SanitizeNodeREDID(raw string) string {
 
 // FromNodeRED 解析 Node-RED 部署提交的 flows 数组，拆分为待保存流与待删除流。
 func FromNodeRED(tenant string, items []map[string]any, existing []Flow) ([]Flow, []Flow, error) {
+	if items == nil {
+		return nil, nil, fmt.Errorf("缺少工作区列表")
+	}
 	existingByID := make(map[string]Flow, len(existing))
 	for _, f := range existing {
 		existingByID[f.ID] = f
@@ -425,7 +433,7 @@ func FromNodeRED(tenant string, items []map[string]any, existing []Flow) ([]Flow
 		rawID := strVal(item, "id")
 		cleanID := SanitizeNodeREDID(rawID)
 		if cleanID == "" {
-			continue
+			return nil, nil, fmt.Errorf("工作区缺少有效编号")
 		}
 		if _, dup := tabs[cleanID]; dup {
 			return nil, nil, fmt.Errorf("存在重复的工作区标签编号 %q", cleanID)
@@ -446,15 +454,19 @@ func FromNodeRED(tenant string, items []map[string]any, existing []Flow) ([]Flow
 		tabOrder = append(tabOrder, cleanID)
 	}
 
+	if len(items) > 0 && len(tabs) == 0 {
+		return nil, nil, fmt.Errorf("未找到有效的工作区标签")
+	}
+
 	for _, item := range items {
 		typ := strVal(item, "type")
-		if typ == "" || typ == "tab" || typ == "subflow" {
+		if typ == "tab" || typ == "global-config" {
 			continue
 		}
 		z := rawToCleanTab[strVal(item, "z")]
 		tab := tabs[z]
 		if tab == nil {
-			continue
+			return nil, nil, fmt.Errorf("节点 %q 缺少有效的所属工作区", strVal(item, "id"))
 		}
 		if typ == "comment" || typ == "group" {
 			cloned := maps.Clone(item)
@@ -475,6 +487,9 @@ func FromNodeRED(tenant string, items []map[string]any, existing []Flow) ([]Flow
 		tab := tabs[tabID]
 		prev, existed := existingByID[tab.id]
 		if len(tab.nodes) == 0 {
+			if existed {
+				return nil, nil, fmt.Errorf("工作区「%s」已清空，如需删除请关闭标签页后再部署", tab.name)
+			}
 			continue
 		}
 		if existed {
@@ -557,16 +572,25 @@ func buildFlowFromTab(
 		f.Nodes = append(f.Nodes, node)
 
 		ports := OutputPorts(typ, cfg)
-		wires := parseWires(rn["wires"])
+		wires, err := parseWires(rn["wires"])
+		if err != nil {
+			return f, fmt.Errorf("节点 %s: %w", nodeID, err)
+		}
 		for portIdx, targets := range wires {
+			if len(targets) == 0 {
+				continue
+			}
 			if portIdx >= len(ports) {
-				break
+				return f, fmt.Errorf("节点 %s 的连线超出输出端口范围", nodeID)
 			}
 			portName := ports[portIdx]
 			seenTarget := map[string]bool{}
 			for _, rawTarget := range targets {
 				targetID := idMap[rawTarget]
-				if targetID == "" || targetID == nodeID || seenTarget[targetID] {
+				if targetID == "" || targetID == nodeID {
+					return f, fmt.Errorf("节点 %s 的连线目标 %q 无效", nodeID, rawTarget)
+				}
+				if seenTarget[targetID] {
 					continue
 				}
 				seenTarget[targetID] = true
@@ -753,10 +777,8 @@ func parseNodeREDConfig(typ string, rn map[string]any, idMap map[string]string) 
 			}
 		}
 	}
-	if len(c.Cases) == 0 {
-		if text := strings.TrimSpace(strVal(rn, "casesText")); text != "" {
-			c.Cases = splitNonEmpty(text, func(r rune) bool { return r == '\n' })
-		}
+	if text, ok := rn["casesText"].(string); ok && typ == "logic.switch" {
+		c.Cases = splitNonEmpty(text, func(r rune) bool { return r == '\n' })
 	}
 
 	if rawFields := strings.TrimSpace(strVal(rn, "fieldsJson")); rawFields != "" && rawFields != "{}" {
@@ -1060,29 +1082,34 @@ func boolVal(m map[string]any, key string) bool {
 	}
 }
 
-func parseWires(raw any) [][]string {
-	outer, ok := raw.([]any)
-	if !ok {
-		if typed, ok := raw.([][]string); ok {
-			return typed
-		}
-		return nil
-	}
-	out := make([][]string, 0, len(outer))
-	for _, portEntry := range outer {
-		var portTargets []string
-		if inner, ok := portEntry.([]any); ok {
-			for _, t := range inner {
-				if s := strings.TrimSpace(fmt.Sprint(t)); s != "" {
-					portTargets = append(portTargets, s)
+func parseWires(raw any) ([][]string, error) {
+	switch wires := raw.(type) {
+	case nil:
+		return nil, nil
+	case [][]string:
+		return wires, nil
+	case []any:
+		out := make([][]string, len(wires))
+		for i, port := range wires {
+			switch targets := port.(type) {
+			case []string:
+				out[i] = targets
+			case []any:
+				for _, target := range targets {
+					id, ok := target.(string)
+					if !ok || strings.TrimSpace(id) == "" {
+						return nil, fmt.Errorf("连线目标编号无效")
+					}
+					out[i] = append(out[i], strings.TrimSpace(id))
 				}
+			default:
+				return nil, fmt.Errorf("端口连线必须为数组")
 			}
-		} else if inner, ok := portEntry.([]string); ok {
-			portTargets = inner
 		}
-		out = append(out, portTargets)
+		return out, nil
+	default:
+		return nil, fmt.Errorf("节点连线必须为数组")
 	}
-	return out
 }
 
 func splitNonEmpty(s string, sep func(rune) bool) []string {

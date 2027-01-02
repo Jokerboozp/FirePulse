@@ -632,21 +632,16 @@ func (e *Engine) CloseFlowAlarms(ctx context.Context, tenant, flowID string, nod
 	if e == nil || e.Repo == nil || tenant == "" || flowID == "" {
 		return nil
 	}
-	if len(nodeIDs) > 0 {
-		for _, nodeID := range nodeIDs {
-			if nodeID == "" {
-				continue
-			}
-			if err := e.closeRuleAlarms(ctx, tenant, "flow_"+flowID+"_"+nodeID); err != nil {
-				return err
-			}
+	// 流编号本身可含下划线，按前缀恢复会误命中其他流。只匹配原计划中的告警节点。
+	for _, nodeID := range nodeIDs {
+		if nodeID == "" {
+			continue
 		}
-		return nil
+		if err := e.closeRuleAlarms(ctx, tenant, "flow_"+flowID+"_"+nodeID); err != nil {
+			return err
+		}
 	}
-	prefix := "flow_" + flowID + "_"
-	return e.recoverRuleDevices(ctx, tenant, func(a model.Alarm) bool {
-		return strings.HasPrefix(a.RuleID, prefix)
-	}, ports.AlarmFilter{RuleIDPrefix: prefix})
+	return nil
 }
 
 // 规则和流停用时，按最新告警复核匹配条件，全部恢复后每台设备只重算一次。

@@ -65,6 +65,11 @@ const aiExamples = [
 ]
 
 async function generateAIDraft() {
+  if (aiLoading.value) return
+  if (!editorReady.value || editorDirty.value) {
+    UiMessage.warning(editorDirty.value ? '请先部署画布中的修改，再生成 AI 草稿' : '请等待画布加载完成')
+    return
+  }
   const text = aiPrompt.value.trim()
   if (text.length < 6 || text.length > 500) {
     UiMessage.warning('请输入 6–500 字的数据清洗与转发需求描述')
@@ -156,7 +161,7 @@ function postToNodeRED(payload) {
 }
 
 function handleFrameMessage(ev) {
-  if (ev.origin !== window.location.origin || !ev.data || typeof ev.data !== 'object') return
+  if (ev.source !== frameRef.value?.contentWindow || ev.origin !== window.location.origin || !ev.data || typeof ev.data !== 'object') return
   const data = ev.data
   if (data.type === 'firepulse:ready') {
     editorReady.value = true
@@ -220,7 +225,7 @@ onBeforeUnmount(() => {
       <iframe
         ref="frameRef"
         class="nodered-studio__frame"
-        src="/nodered/index.html?v=20270102e"
+        src="/nodered/index.html?v=20270102f"
         title="FirePulse Node-RED 数据流编排器"
       />
     </div>

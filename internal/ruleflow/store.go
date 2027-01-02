@@ -12,8 +12,14 @@ import (
 	"iot-platform/internal/idgen"
 	"iot-platform/internal/model"
 	"iot-platform/internal/plugin"
+	"log/slog"
+	"maps"
+	"reflect"
+	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 )
 
 type Service struct {
@@ -77,7 +83,11 @@ func (s *Service) List(ctx context.Context, t string) ([]Flow, error) {
 	if s.DB == nil {
 		return nil, errors.New("流编排需要 PostgreSQL")
 	}
-	q := s.DB.WithContext(ctx).Table("rule_flow").Select("body").Order("id")
+	return listFlows(s.DB.WithContext(ctx), t)
+}
+
+func listFlows(db *gorm.DB, t string) ([]Flow, error) {
+	q := db.Table("rule_flow").Select("body").Order("id")
 	if t != "" {
 		q = q.Where("tenant_id=?", t)
 	}
@@ -100,6 +110,7 @@ func (s *Service) List(ctx context.Context, t string) ([]Flow, error) {
 	}
 	return out, rows.Err()
 }
+
 func (s *Service) Reload(ctx context.Context) error {
 	s.refresh.Lock()
 	defer s.refresh.Unlock()
@@ -121,96 +132,188 @@ func (s *Service) Reload(ctx context.Context) error {
 	s.plans.Store(&plans)
 	return nil
 }
+
 func (s *Service) Save(ctx context.Context, f Flow) (Flow, error) {
-	if f.Tenant == "" {
-		return f, errors.New("缺少租户")
-	}
-	if _, err := s.Compile(f); err != nil {
-		return f, err
-	}
-	create := f.ID == "" || f.Revision == 0
 	if f.ID == "" {
 		f.ID = idgen.Prefixed("flow")
-	} else if !ident.MatchString(f.ID) {
-		return f, errors.New("流程编号格式无效")
-	}
-	var previous *Flow
-	if !create {
-		if f.Revision < 1 {
-			return f, errors.New("缺少原版本")
-		}
-		if prev, err := s.get(ctx, f.Tenant, f.ID); err == nil {
-			previous = &prev
-		}
-	} else {
 		f.Revision = 0
-		if f.Status != "ENABLED" {
-			f.Status = "DISABLED"
-		}
-		if f.Origin == "" {
-			f.Origin = "MANUAL"
-		}
 	}
-	if f.Status != "ENABLED" {
-		f.Status = "DISABLED"
-	}
-	f.Revision++
-	b, err := json.Marshal(f)
+	saved, _, err := s.applyChanges(ctx, f.Tenant, "", []Flow{f}, nil)
 	if err != nil {
 		return f, err
 	}
-	db := s.DB.WithContext(ctx)
-	var res *gorm.DB
-	if create {
-		res = db.Exec("INSERT INTO rule_flow(tenant_id,id,revision,body) VALUES(?,?,?,?)", f.Tenant, f.ID, f.Revision, b)
-	} else {
-		res = db.Exec("UPDATE rule_flow SET body=jsonb_set(?::jsonb,'{origin}',COALESCE(body->'origin','\"MANUAL\"'::jsonb)),revision=? WHERE tenant_id=? AND id=? AND revision=?", string(b), f.Revision, f.Tenant, f.ID, f.Revision-1)
-	}
-	if res.Error != nil {
-		return f, res.Error
-	}
-	if res.RowsAffected != 1 {
-		return f, model.ErrConcurrentUpdate
-	}
-	if err := s.Reload(ctx); err != nil {
-		return f, err
-	}
-	if s.Engine != nil {
-		if f.Status != "ENABLED" {
-			_ = s.Engine.CloseFlowAlarms(ctx, f.Tenant, f.ID)
-		} else if previous != nil {
-			if removed := removedAlarmNodes(*previous, f); len(removed) > 0 {
-				_ = s.Engine.CloseFlowAlarms(ctx, f.Tenant, f.ID, removed...)
-			}
-		}
-	}
-	return f, nil
+	return saved[0], nil
 }
-func (s *Service) Delete(ctx context.Context, t, id string, rev int) error {
-	res := s.DB.WithContext(ctx).Exec("DELETE FROM rule_flow WHERE tenant_id=? AND id=? AND revision=?", t, id, rev)
-	if res.Error != nil {
-		return res.Error
+
+func (s *Service) Delete(ctx context.Context, tenant, id string, revision int) error {
+	_, _, err := s.applyChanges(ctx, tenant, "", nil, []Flow{{Tenant: tenant, ID: id, Revision: revision}})
+	return err
+}
+
+// Deploy 提交整张画布。baseRev 是解析画布所用的服务端快照版本，包括编辑器确认覆盖时的快照。
+func (s *Service) Deploy(ctx context.Context, tenant, baseRev string, saves, deletes []Flow) ([]Flow, string, error) {
+	if baseRev == "" {
+		return nil, "", model.ErrConcurrentUpdate
 	}
-	if res.RowsAffected != 1 {
-		return model.ErrConcurrentUpdate
-	}
-	if err := s.Reload(ctx); err != nil {
-		return err
-	}
-	if s.Engine != nil {
-		_ = s.Engine.CloseFlowAlarms(ctx, t, id)
+	return s.applyChanges(ctx, tenant, baseRev, saves, deletes)
+}
+
+// 新部署不得将多个测点写入同一个目标。已部署的旧流程仍可加载和停用。
+func validateRenameTargets(f Flow) error {
+	for _, n := range f.Nodes {
+		if n.Type != "flow.transform" || len(n.Config.Rename) < 2 {
+			continue
+		}
+		targets := map[string]bool{}
+		for from, to := range n.Config.Rename {
+			from, to = strings.TrimSpace(from), strings.TrimSpace(to)
+			if from == "" || to == "" || from == to {
+				continue
+			}
+			if targets[to] {
+				return model.Invalid("数据流「" + f.Name + "」重命名目标字段重复：" + to)
+			}
+			targets[to] = true
+		}
 	}
 	return nil
 }
 
-func (s *Service) get(ctx context.Context, tenant, id string) (Flow, error) {
-	var b []byte
-	var f Flow
-	row := s.DB.WithContext(ctx).Raw("SELECT body FROM rule_flow WHERE tenant_id=? AND id=?", tenant, id).Row()
-	if err := row.Scan(&b); err != nil {
-		return f, err
+func (s *Service) applyChanges(ctx context.Context, tenant, baseRev string, saves, deletes []Flow) ([]Flow, string, error) {
+	if tenant == "" {
+		return nil, "", errors.New("缺少租户")
 	}
-	return f, json.Unmarshal(b, &f)
+	for _, f := range saves {
+		if f.Tenant != tenant || !ident.MatchString(f.ID) {
+			return nil, "", errors.New("流程编号或租户无效")
+		}
+		if _, err := s.Compile(f); err != nil {
+			return nil, "", err
+		}
+	}
+	var saved []Flow
+	var revision string
+	removed := make(map[string][]string)
+	err := s.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		// 同租户的单流写入、AI 新建和画布部署共用事务锁，空工作区也能防止并发插入。
+		if err := tx.Exec("SELECT pg_advisory_xact_lock(hashtext('firepulse.rule_flow'), hashtext(?))", tenant).Error; err != nil {
+			return err
+		}
+		query := tx
+		// 单流 API 只读取将被修改的记录。
+		if baseRev == "" && len(saves) == 1 {
+			query = tx.Where("id = ?", saves[0].ID)
+		} else if baseRev == "" && len(deletes) == 1 {
+			query = tx.Where("id = ?", deletes[0].ID)
+		}
+		current, err := listFlows(query, tenant)
+		if err != nil {
+			return err
+		}
+		if baseRev != "" && NodeREDRevision(current) != baseRev {
+			return model.ErrConcurrentUpdate
+		}
+		byID := make(map[string]Flow, len(current))
+		for _, f := range current {
+			byID[f.ID] = f
+		}
+		for _, f := range deletes {
+			prev, ok := byID[f.ID]
+			if f.Tenant != tenant || !ok || prev.Revision != f.Revision {
+				return model.ErrConcurrentUpdate
+			}
+			res := tx.Exec("DELETE FROM rule_flow WHERE tenant_id=? AND id=? AND revision=?", tenant, f.ID, f.Revision)
+			if res.Error != nil {
+				return res.Error
+			}
+			if res.RowsAffected != 1 {
+				return model.ErrConcurrentUpdate
+			}
+			removed[f.ID] = removedAlarmNodes(prev, Flow{})
+			delete(byID, f.ID)
+		}
+		for _, f := range saves {
+			prev, exists := byID[f.ID]
+			if prev.Revision != f.Revision {
+				return model.ErrConcurrentUpdate
+			}
+			if exists {
+				f.Origin = prev.Origin
+				// 未修改的工作区保留版本，否则已排队的异步任务会被视为过期。
+				if baseRev != "" && sameWorkspace(prev, f) {
+					continue
+				}
+			}
+			if f.Origin == "" {
+				f.Origin = "MANUAL"
+			}
+			if f.Status != "ENABLED" {
+				f.Status = "DISABLED"
+			}
+			if f.Status == "ENABLED" || !exists {
+				if err := validateRenameTargets(f); err != nil {
+					return err
+				}
+			}
+			f.Revision++
+			body, err := json.Marshal(f)
+			if err != nil {
+				return err
+			}
+			var res *gorm.DB
+			if !exists {
+				res = tx.Exec("INSERT INTO rule_flow(tenant_id,id,revision,body) VALUES(?,?,?,?) ON CONFLICT DO NOTHING", tenant, f.ID, f.Revision, body)
+			} else {
+				res = tx.Exec("UPDATE rule_flow SET body=?,revision=? WHERE tenant_id=? AND id=? AND revision=?", body, f.Revision, tenant, f.ID, prev.Revision)
+			}
+			if res.Error != nil {
+				return res.Error
+			}
+			if res.RowsAffected != 1 {
+				return model.ErrConcurrentUpdate
+			}
+			if f.Status == "ENABLED" {
+				removed[f.ID] = removedAlarmNodes(prev, f)
+			} else {
+				removed[f.ID] = removedAlarmNodes(prev, Flow{})
+			}
+			byID[f.ID] = f
+			saved = append(saved, f)
+		}
+		if baseRev != "" {
+			revision = NodeREDRevision(slices.Collect(maps.Values(byID)))
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, "", err
+	}
+	if len(saved)+len(deletes) == 0 {
+		return nil, revision, nil
+	}
+	// 事务成功后才刷新运行计划、恢复被移除节点的告警。不能用流 ID 前缀匹配其他工作区。
+	refreshCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+	defer cancel()
+	refreshErr := s.Reload(refreshCtx)
+	if s.Engine != nil {
+		for id, nodes := range removed {
+			if len(nodes) > 0 {
+				refreshErr = errors.Join(refreshErr, s.Engine.CloseFlowAlarms(refreshCtx, tenant, id, nodes...))
+			}
+		}
+	}
+	if refreshErr != nil {
+		slog.ErrorContext(refreshCtx, "refresh committed rule flows", "tenant", tenant, "error", refreshErr)
+		return saved, revision, model.Unavailable("数据流已保存，但刷新运行计划或恢复告警失败，请刷新页面并检查运行状态")
+	}
+	return saved, revision, nil
+}
+
+// 对比编辑器可见内容，忽略往返转换时重新生成的连线编号和默认配置。
+func sameWorkspace(a, b Flow) bool {
+	_, left := ToNodeRED([]Flow{a})
+	_, right := ToNodeRED([]Flow{b})
+	return reflect.DeepEqual(left, right)
 }
 
 func removedAlarmNodes(prev, next Flow) []string {

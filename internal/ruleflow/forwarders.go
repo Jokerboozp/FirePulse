@@ -132,9 +132,10 @@ func validateMQTTBrokerURL(raw string, devMode bool) (string, error) {
 }
 
 type forwarderPool struct {
-	mu    sync.Mutex
-	kafka map[string]*kgo.Client
-	mqtt  map[string]mqtt.Client
+	mu     sync.Mutex
+	closed bool
+	kafka  map[string]*kgo.Client
+	mqtt   map[string]mqtt.Client
 }
 
 func (s *Service) publishExternalKafka(ctx context.Context, brokersRaw, topic, key string, payload []byte) error {
@@ -144,6 +145,10 @@ func (s *Service) publishExternalKafka(ctx context.Context, brokersRaw, topic, k
 	}
 	poolKey := strings.Join(brokers, ",")
 	s.forwarders.mu.Lock()
+	if s.forwarders.closed {
+		s.forwarders.mu.Unlock()
+		return net.ErrClosed
+	}
 	if s.forwarders.kafka == nil {
 		s.forwarders.kafka = map[string]*kgo.Client{}
 	}
@@ -187,22 +192,16 @@ func (s *Service) publishExternalMQTT(ctx context.Context, brokerRaw, username, 
 	}
 	poolKey := brokerURL + "\x00" + username + "\x00" + password
 	s.forwarders.mu.Lock()
+	if s.forwarders.closed {
+		s.forwarders.mu.Unlock()
+		return net.ErrClosed
+	}
 	if s.forwarders.mqtt == nil {
 		s.forwarders.mqtt = map[string]mqtt.Client{}
 	}
 	client := s.forwarders.mqtt[poolKey]
 	if client == nil || !client.IsConnectionOpen() {
-		if client != nil {
-			client.Disconnect(50)
-			delete(s.forwarders.mqtt, poolKey)
-		}
-		if len(s.forwarders.mqtt) >= 16 {
-			for k, old := range s.forwarders.mqtt {
-				old.Disconnect(50)
-				delete(s.forwarders.mqtt, k)
-				break
-			}
-		}
+		s.forwarders.mu.Unlock()
 		var nonce [6]byte
 		_, _ = rand.Read(nonce[:])
 		opts := mqtt.NewClientOptions().
@@ -217,7 +216,6 @@ func (s *Service) publishExternalMQTT(ctx context.Context, brokerRaw, username, 
 			opts.SetPassword(password)
 		}
 		c := mqtt.NewClient(opts)
-		s.forwarders.mu.Unlock()
 
 		tok := c.Connect()
 		select {
@@ -231,11 +229,34 @@ func (s *Service) publishExternalMQTT(ctx context.Context, brokerRaw, username, 
 			return fmt.Errorf("连接外部 MQTT Broker 失败: %w", tok.Error())
 		}
 
+		// 连接建立期间其他请求也可能已入池，必须在同一把锁下重新检查连接和容量。
 		s.forwarders.mu.Lock()
-		s.forwarders.mqtt[poolKey] = c
-		client = c
+		if s.forwarders.closed {
+			s.forwarders.mu.Unlock()
+			c.Disconnect(0)
+			return net.ErrClosed
+		}
+		old := s.forwarders.mqtt[poolKey]
+		if old != nil && old.IsConnectionOpen() {
+			client, old = old, c
+		} else {
+			if old == nil && len(s.forwarders.mqtt) >= 16 {
+				for k, evicted := range s.forwarders.mqtt {
+					old = evicted
+					delete(s.forwarders.mqtt, k)
+					break
+				}
+			}
+			s.forwarders.mqtt[poolKey] = c
+			client = c
+		}
+		s.forwarders.mu.Unlock()
+		if old != nil {
+			old.Disconnect(50)
+		}
+	} else {
+		s.forwarders.mu.Unlock()
 	}
-	s.forwarders.mu.Unlock()
 
 	pubTok := client.Publish(topic, qos, retained, payload)
 	select {
@@ -250,6 +271,7 @@ func (s *Service) publishExternalMQTT(ctx context.Context, brokerRaw, username, 
 func (s *Service) Close() {
 	s.forwarders.mu.Lock()
 	defer s.forwarders.mu.Unlock()
+	s.forwarders.closed = true
 	for k, c := range s.forwarders.kafka {
 		c.Close()
 		delete(s.forwarders.kafka, k)

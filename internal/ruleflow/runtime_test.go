@@ -156,7 +156,7 @@ func TestDeltaWindowSurvivesShadowSync(t *testing.T) {
 	s := &Service{}
 	p := &Plan{Flow: Flow{ID: "flow", Tenant: "t", Revision: 1}}
 	n := Node{ID: "jump", Type: "logic.window", Config: Config{Property: "temp", Within: 60, Delta: 10}}
-	f := Frame{Message: model.StandardMessage{DeviceID: "d", Properties: map[string]any{"temp": 20.0}}, At: time.Now().UnixMilli() - 10000}
+	f := Frame{Message: model.StandardMessage{DeviceID: "d", Properties: map[string]any{"temp": 20}}, At: time.Now().UnixMilli() - 10000}
 	if ok, err := s.window(p, n, f, false); ok || err != nil {
 		t.Fatal(ok, err)
 	}
@@ -164,7 +164,7 @@ func TestDeltaWindowSurvivesShadowSync(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.At += 10000
-	f.Message.Properties["temp"] = 40.0
+	f.Message.Properties["temp"] = json.Number("40")
 	if ok, err := s.window(p, n, f, false); !ok || err != nil {
 		t.Fatal("missed jump", err)
 	}
@@ -430,12 +430,89 @@ func TestCronScopeSnapshotAndCloseFlowAlarms(t *testing.T) {
 	if err != nil || alarm.ID == "" {
 		t.Fatalf("raise flow alarm: %+v err=%v", alarm, err)
 	}
-	if err := eng.CloseFlowAlarms(ctx, "t1", "flow_cron_bat"); err != nil {
+	if err := eng.CloseFlowAlarms(ctx, "t1", "flow_cron"); err != nil {
+		t.Fatal(err)
+	}
+	if stillActive, err := repo.GetAlarm(ctx, "t1", alarm.ID); err != nil || stillActive.Status != "ACTIVE" {
+		t.Fatalf("overlapping flow prefix recovered another flow's alarm: %v %v", stillActive, err)
+	}
+	if err := eng.CloseFlowAlarms(ctx, "t1", "flow_cron_bat", "a1"); err != nil {
 		t.Fatalf("CloseFlowAlarms: %v", err)
 	}
 	updated, err := repo.GetAlarm(ctx, "t1", alarm.ID)
 	if err != nil || updated.Status != "RECOVERED" {
 		t.Fatalf("expected flow alarm RECOVERED, got %+v err=%v", updated, err)
+	}
+}
+
+func TestNodeREDDeploymentTransaction(t *testing.T) {
+	dsn := os.Getenv("IOT_TEST_POSTGRES_DSN")
+	if dsn == "" {
+		t.Skip("IOT_TEST_POSTGRES_DSN not configured")
+	}
+	db, err := gorm.Open(postgres.Open(dsn), &gorm.Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pool, err := db.DB()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	tx := db.Begin()
+	defer tx.Rollback()
+	if err := tx.Exec(`CREATE TEMP TABLE rule_flow (
+		tenant_id text NOT NULL, id text NOT NULL CHECK (id <> 'fail'), revision integer NOT NULL,
+		body jsonb NOT NULL, PRIMARY KEY (tenant_id, id))`).Error; err != nil {
+		t.Fatal(err)
+	}
+	s := &Service{DB: tx}
+	ctx := t.Context()
+	flow := func(tenant, id string) Flow {
+		return Flow{Tenant: tenant, ID: id, Name: id, Status: "ENABLED", Nodes: []Node{{ID: "input", Type: "trigger.telemetry"}}}
+	}
+	saved, rev, err := s.Deploy(ctx, "t", NodeREDRevision(nil), []Flow{flow("t", "a"), flow("t", "b")}, nil)
+	if err != nil || len(saved) != 2 || rev != NodeREDRevision(saved) {
+		t.Fatalf("initial deployment: %v %v", saved, err)
+	}
+	if _, err := s.Save(ctx, flow("other", "a")); err != nil {
+		t.Fatal(err)
+	}
+	changed := saved[1]
+	changed.Name = "changed"
+	// 删除 a、修改 b 后，最后一次插入触发数据库约束失败。
+	if _, _, err := s.Deploy(ctx, "t", rev, []Flow{changed, flow("t", "fail")}, saved[:1]); err == nil {
+		t.Fatal("expected final insert to fail")
+	}
+	current, err := s.List(ctx, "t")
+	if err != nil || NodeREDRevision(current) != rev || current[1].Name != "b" {
+		t.Fatalf("partial deployment persisted: %v %v", current, err)
+	}
+	_, items := ToNodeRED(current)
+	saves, deletes, err := FromNodeRED("t", items, current)
+	if err != nil {
+		t.Fatal(err)
+	}
+	saves[1].Name = "changed"
+	written, next, err := s.Deploy(ctx, "t", rev, saves, deletes)
+	if err != nil || len(written) != 1 || written[0].ID != "b" || written[0].Revision != 2 {
+		t.Fatalf("unchanged workspace must retain revision: %v %v", written, err)
+	}
+	if _, err := s.Save(ctx, flow("t", "draft")); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := s.Deploy(ctx, "t", next, nil, current[:1]); !errors.Is(err, model.ErrConcurrentUpdate) {
+		t.Fatalf("stale snapshot applied: %v", err)
+	}
+	current, err = s.List(ctx, "t")
+	if err != nil || len(current) != 3 || current[0].Revision != 1 {
+		t.Fatalf("stale deployment changed data: %v %v", current, err)
+	}
+	if _, empty, err := s.Deploy(ctx, "t", NodeREDRevision(current), nil, current); err != nil || empty != NodeREDRevision(nil) {
+		t.Fatalf("explicit clear failed: %v", err)
+	}
+	if other, err := s.List(ctx, "other"); err != nil || len(other) != 1 {
+		t.Fatalf("affected another tenant: %v %v", other, err)
 	}
 }
 
@@ -479,9 +556,27 @@ func TestNodeREDRoundTripMultiTabAndExtras(t *testing.T) {
 		},
 	}
 
+	for _, invalid := range [][]map[string]any{
+		nil, {{}}, {{"type": "tab"}}, {{"type": "tab", "id": "flow_a"}},
+		{{"type": "tab", "id": "new"}, {"type": "trigger.telemetry", "id": "in", "z": "missing"}},
+		{{"type": "tab", "id": "new"}, {"type": "trigger.telemetry", "id": "in", "z": "new", "wires": []any{[]any{"in"}}}},
+		{{"type": "tab", "id": "new"}, {"type": "trigger.telemetry", "id": "in", "z": "new", "wires": []any{[]any{"missing"}}}},
+	} {
+		if _, deletes, err := FromNodeRED("t1", invalid, existing); err == nil || len(deletes) != 0 {
+			t.Fatalf("invalid workspace led to deletion: %v", invalid)
+		}
+	}
+	if _, deletes, err := FromNodeRED("t1", []map[string]any{}, existing); err != nil || len(deletes) != len(existing) {
+		t.Fatalf("explicit deletion failed: %v", err)
+	}
 	rev, nrItems := ToNodeRED(existing[:1])
 	if rev == "" || len(nrItems) != 1+2+4 {
 		t.Fatalf("unexpected ToNodeRED output: rev=%s len=%d", rev, len(nrItems))
+	}
+	for _, item := range nrItems {
+		if item["type"] == "logic.switch" {
+			item["casesText"] = "smoke_density >= 0.75\nsmoke_density >= 0.25"
+		}
 	}
 	// Simulate user adding a new Node-RED dotted-ID tab + keeping an empty scratch tab (which should not error).
 	nrItems = append(nrItems,
@@ -501,6 +596,9 @@ func TestNodeREDRoundTripMultiTabAndExtras(t *testing.T) {
 	if toSave[0].Status != "ENABLED" || toSave[0].Revision != 3 || len(toSave[0].Extras) != 2 {
 		t.Fatalf("first flow metadata/extras lost: %+v", toSave[0])
 	}
+	if toSave[0].Nodes[1].Config.Cases[0] != "smoke_density >= 0.75" {
+		t.Fatal("editor changes shadowed by old switch rules")
+	}
 	if _, err := Compile(toSave[0]); err != nil {
 		t.Fatalf("round-tripped flow 0 failed compile: %v", err)
 	}
@@ -509,6 +607,18 @@ func TestNodeREDRoundTripMultiTabAndExtras(t *testing.T) {
 	}
 	if _, err := Compile(toSave[1]); err != nil {
 		t.Fatalf("round-tripped flow 1 failed compile: %v", err)
+	}
+}
+
+func TestTransformSimultaneousRenameAndNegativeScale(t *testing.T) {
+	computes, err := parseComputesText(formatComputesText([]FieldCompute{{Target: "inverted", Source: "a", Scale: -0.5}}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := Frame{Message: model.StandardMessage{Properties: map[string]any{"a": 1, "b": 2, "x": 3, "y": 4}}}
+	props := f.transformProperties(Config{Rename: map[string]string{"a": "b", "b": "a", "x": "y", "y": "z"}, Computes: computes})
+	if props["a"] != 2 || props["b"] != 1 || props["x"] != nil || props["y"] != 3 || props["z"] != 4 || props["inverted"] != -1.0 || f.Message.Properties["a"] != 1 {
+		t.Fatalf("rename lost values or mutated input: %v", props)
 	}
 }
 
@@ -681,6 +791,9 @@ func TestDataCleanDedupTransformAndForwardLoopGuards(t *testing.T) {
 	f2.Message.Properties = map[string]any{"pressure": 403.5} // |403.5 - 400| <= 5.0 -> suppress
 	if pass := svc.dedup(plan, dedupNode, f2, false); pass {
 		t.Fatal("within-deadband sample inside maxSilence must be suppressed")
+	}
+	if !svc.dedup(plan, dedupNode, f2, true) || svc.dedup(plan, dedupNode, f2, false) {
+		t.Fatal("dry run must be independent of live deduplication")
 	}
 	f3 := f2
 	f3.At = f1.At + 301_000 // > 300s maxSilence -> heartbeat pass
