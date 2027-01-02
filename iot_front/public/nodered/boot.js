@@ -54,7 +54,7 @@
       var ws = {
         id: id,
         type: "tab",
-        label: "新建消防联动流",
+        label: "新建数据清洗流转",
         disabled: false,
         info: ""
       };
@@ -145,7 +145,7 @@
         }
         RED.nodes.dirty(true);
         RED.view.redraw(true);
-        RED.notify("已导入场景模板「" + (msg.title || (tab && tab.label) || "联动流") + "」，检查参数后点击右上角「部署生效」即可保存。", {
+        RED.notify("已导入数据流模板「" + (msg.title || (tab && tab.label) || "数据流") + "」，调整目标 Topic 或清洗规则后点击右上角「部署生效」即可保存。", {
           type: "success",
           timeout: 4200
         });
@@ -171,7 +171,7 @@
         });
       }
       if (!triggerId) {
-        RED.notify("当前工作区未找到触发器节点，请先拖入一个「消防触发器」节点", { type: "warning" });
+        RED.notify("当前工作区未找到输入节点，请先从左侧拖入一个「数据源输入」节点", { type: "warning" });
         return;
       }
       $.ajax({

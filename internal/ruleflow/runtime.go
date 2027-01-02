@@ -2,10 +2,12 @@ package ruleflow
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"iot-platform/internal/core"
 	"iot-platform/internal/model"
 	"maps"
+	"math"
 	"slices"
 	"strconv"
 	"strings"
@@ -26,6 +28,13 @@ type window struct {
 	Times       []int64
 	Previous    float64
 	PreviousAt  int64
+}
+
+type dedupState struct {
+	Fingerprint string
+	Numeric     float64
+	HasNumeric  bool
+	SentAt      int64
 }
 
 type metadata struct {
@@ -227,14 +236,192 @@ func (s *Service) window(p *Plan, n Node, f Frame, dry bool) (bool, error) {
 	w.Sent = now
 	return true, nil
 }
+func toFloat(v any) (float64, bool) {
+	switch n := v.(type) {
+	case float64:
+		return n, !math.IsNaN(n) && !math.IsInf(n, 0)
+	case float32:
+		f := float64(n)
+		return f, !math.IsNaN(f) && !math.IsInf(f, 0)
+	case int:
+		return float64(n), true
+	case int64:
+		return float64(n), true
+	case json.Number:
+		f, err := n.Float64()
+		return f, err == nil && !math.IsNaN(f) && !math.IsInf(f, 0)
+	case string:
+		f, err := strconv.ParseFloat(strings.TrimSpace(n), 64)
+		return f, err == nil && !math.IsNaN(f) && !math.IsInf(f, 0)
+	default:
+		return 0, false
+	}
+}
+
+func isNullOrBlank(v any) bool {
+	if v == nil {
+		return true
+	}
+	switch typed := v.(type) {
+	case string:
+		return strings.TrimSpace(typed) == ""
+	case float64:
+		return math.IsNaN(typed) || math.IsInf(typed, 0)
+	case float32:
+		return math.IsNaN(float64(typed)) || math.IsInf(float64(typed), 0)
+	default:
+		return false
+	}
+}
+
+func cleanProperties(in map[string]any, c Config) (map[string]any, string) {
+	props := maps.Clone(in)
+	if props == nil {
+		props = map[string]any{}
+	}
+	// 1. 黑名单剔除脏字段
+	for _, drop := range c.DropFields {
+		k := strings.TrimSpace(drop)
+		if k != "" && k != "messageType" && k != "deviceCategory" {
+			delete(props, k)
+		}
+	}
+	// 2. 白名单保留指定业务字段（保留引擎内部判定用的 messageType / deviceCategory，出站时再统一剥离）
+	if len(c.KeepFields) > 0 {
+		keep := make(map[string]bool, len(c.KeepFields)+2)
+		keep["messageType"] = true
+		keep["deviceCategory"] = true
+		for _, k := range c.KeepFields {
+			if tk := strings.TrimSpace(k); tk != "" {
+				keep[tk] = true
+			}
+		}
+		for k := range props {
+			if !keep[k] {
+				delete(props, k)
+			}
+		}
+	}
+	// 3. 空值与 NaN 清理
+	if c.DropNulls {
+		for k, v := range props {
+			if k == "messageType" || k == "deviceCategory" {
+				continue
+			}
+			if isNullOrBlank(v) {
+				delete(props, k)
+			}
+		}
+	}
+	// 4. 缺省默认值填充
+	for k, defVal := range c.Defaults {
+		k = strings.TrimSpace(k)
+		if k == "" {
+			continue
+		}
+		if cur, exists := props[k]; !exists || isNullOrBlank(cur) {
+			props[k] = defVal
+		}
+	}
+	// 5. 量程越界清洗（DROP_MSG 走 dirty 分支；DROP_FIELD 删除异常测点；CLAMP 钳位修正）
+	policy := c.RangePolicy
+	if policy == "" {
+		policy = "DROP_MSG"
+	}
+	for _, rg := range c.Ranges {
+		field := strings.TrimSpace(rg.Field)
+		rawVal, exists := props[field]
+		if field == "" || !exists {
+			continue
+		}
+		val, ok := toFloat(rawVal)
+		outLow := ok && rg.Min != nil && val < *rg.Min
+		outHigh := ok && rg.Max != nil && val > *rg.Max
+		if !ok || outLow || outHigh {
+			switch policy {
+			case "DROP_FIELD":
+				delete(props, field)
+			case "CLAMP":
+				if !ok {
+					delete(props, field)
+				} else if outLow {
+					props[field] = *rg.Min
+				} else if outHigh {
+					props[field] = *rg.Max
+				}
+			default:
+				return props, "dirty"
+			}
+		}
+	}
+	return props, "clean"
+}
+
+func (s *Service) dedup(p *Plan, n Node, f Frame, dry bool) bool {
+	c := n.Config
+	key := fmt.Sprintf("%s/%d/%s/%s", p.ID, p.Revision, n.ID, model.DeviceKey(p.Tenant, f.Message.DeviceID))
+	now := f.At
+	if now == 0 {
+		now = time.Now().UnixMilli()
+	}
+	s.state.Lock()
+	defer s.state.Unlock()
+	if s.dedups == nil {
+		s.dedups = map[string]dedupState{}
+	}
+	prev, existed := s.dedups[key]
+	silenceExpired := c.MaxSilence > 0 && existed && now-prev.SentAt >= c.MaxSilence*1000
+
+	prop := strings.TrimSpace(c.Property)
+	if prop != "" {
+		raw, has := f.Message.Properties[prop]
+		if !has {
+			return false
+		}
+		if val, isNum := toFloat(raw); isNum {
+			pass := !existed || !prev.HasNumeric || silenceExpired ||
+				(c.Deadband > 0 && math.Abs(val-prev.Numeric) >= c.Deadband) ||
+				(c.Deadband == 0 && val != prev.Numeric)
+			if pass && !dry {
+				s.dedups[key] = dedupState{Numeric: val, HasNumeric: true, SentAt: now}
+			}
+			return pass
+		}
+		fp := fmt.Sprint(raw)
+		pass := !existed || silenceExpired || fp != prev.Fingerprint
+		if pass && !dry {
+			s.dedups[key] = dedupState{Fingerprint: fp, SentAt: now}
+		}
+		return pass
+	}
+
+	cleaned := f.BusinessProperties()
+	b, _ := json.Marshal(cleaned)
+	fp := string(b)
+	pass := !existed || silenceExpired || fp != prev.Fingerprint
+	if pass && !dry {
+		s.dedups[key] = dedupState{Fingerprint: fp, SentAt: now}
+	}
+	return pass
+}
+
 func (f Frame) render(t string) string {
 	if !strings.Contains(t, "{{") {
 		return t
 	}
-	pairs := make([]string, 0, 8+len(f.Message.Properties)*2)
+	pairs := make([]string, 0, 22+len(f.Message.Properties)*2)
 	pairs = append(pairs,
+		"{{tenantId}}", f.Message.TenantID,
+		"{{productId}}", f.Message.ProductID,
+		"{{deviceCategory}}", f.Category,
 		"{{deviceName}}", f.Name,
 		"{{deviceId}}", f.Message.DeviceID,
+		"{{unitId}}", f.Location.UnitID,
+		"{{unitName}}", f.Location.UnitName,
+		"{{buildingId}}", f.Location.BuildingID,
+		"{{buildingName}}", f.Location.BuildingName,
+		"{{floorId}}", f.Location.FloorID,
+		"{{floorName}}", f.Location.FloorName,
 		"{{floorPath}}", f.Location.BuildingName+f.Location.FloorName,
 		"{{timestamp}}", fmt.Sprint(f.Message.Timestamp),
 	)
@@ -289,10 +476,24 @@ func (f Frame) renderMap(in map[string]any) map[string]any {
 	return out
 }
 
-// OutboundPayload 生成北向推送载荷：默认兼容直接推送属性表，开启 envelope 时附带完整设备与空间上下文。
+// BusinessProperties 返回剥离引擎内部辅助键后的纯净业务遥测属性表。
+func (f Frame) BusinessProperties() map[string]any {
+	props := maps.Clone(f.Message.Properties)
+	if props == nil {
+		return map[string]any{}
+	}
+	delete(props, "messageType")
+	if props["deviceCategory"] == f.Category {
+		delete(props, "deviceCategory")
+	}
+	return props
+}
+
+// OutboundPayload 生成北向推送载荷：默认直接输出清洗转换后的纯净属性 JSON，开启 envelope 时附带完整设备与空间元数据信封。
 func (f Frame) OutboundPayload(envelope bool) any {
+	props := f.BusinessProperties()
 	if !envelope {
-		return f.Message.Properties
+		return props
 	}
 	return map[string]any{
 		"tenantId":       f.Message.TenantID,
@@ -304,9 +505,8 @@ func (f Frame) OutboundPayload(envelope bool) any {
 		"timestamp":      f.Message.Timestamp,
 		"source":         f.Source,
 		"event":          f.Event,
-		"alarmId":        f.AlarmID,
 		"location":       f.Location,
-		"properties":     f.Message.Properties,
+		"properties":     props,
 	}
 }
 func (s *Service) DryRun(ctx context.Context, p *Plan, f Frame) ([]Trace, error) {
@@ -400,16 +600,74 @@ func (s *Service) walk(ctx context.Context, p *Plan, initial Frame, resume strin
 			if ok {
 				port = "matched"
 			}
+		case "flow.clean":
+			f.Message.Properties, port = cleanProperties(f.Message.Properties, c)
+		case "flow.dedup":
+			if s.dedup(p, n, f, dry) {
+				port = "out"
+			} else {
+				port = ""
+			}
 		case "flow.transform":
 			input := f
+			var props map[string]any
 			if c.Replace || f.Message.Properties == nil {
-				f.Message.Properties = map[string]any{}
+				props = map[string]any{
+					"messageType":    string(m.MessageType),
+					"deviceCategory": f.Category,
+				}
 			} else {
-				f.Message.Properties = maps.Clone(f.Message.Properties)
+				props = maps.Clone(f.Message.Properties)
+			}
+			for oldKey, newKey := range c.Rename {
+				oldKey, newKey = strings.TrimSpace(oldKey), strings.TrimSpace(newKey)
+				if oldKey == "" || newKey == "" || oldKey == newKey {
+					continue
+				}
+				if val, exists := input.Message.Properties[oldKey]; exists {
+					props[newKey] = val
+					if !c.Replace {
+						delete(props, oldKey)
+					}
+				}
+			}
+			for _, comp := range c.Computes {
+				target, src := strings.TrimSpace(comp.Target), strings.TrimSpace(comp.Source)
+				if target == "" || src == "" {
+					continue
+				}
+				if rawVal, exists := props[src]; exists {
+					if v, isNum := toFloat(rawVal); isNum {
+						scale := comp.Scale
+						if scale == 0 {
+							scale = 1
+						}
+						res := v*scale + comp.Offset
+						if comp.Round != nil && *comp.Round >= 0 && *comp.Round <= 8 {
+							factor := math.Pow10(*comp.Round)
+							res = math.Round(res*factor) / factor
+						}
+						props[target] = res
+					}
+				} else if rawVal, exists := input.Message.Properties[src]; exists {
+					if v, isNum := toFloat(rawVal); isNum {
+						scale := comp.Scale
+						if scale == 0 {
+							scale = 1
+						}
+						res := v*scale + comp.Offset
+						if comp.Round != nil && *comp.Round >= 0 && *comp.Round <= 8 {
+							factor := math.Pow10(*comp.Round)
+							res = math.Round(res*factor) / factor
+						}
+						props[target] = res
+					}
+				}
 			}
 			for k, v := range c.Fields {
-				f.Message.Properties[k] = input.renderValue(v)
+				props[k] = input.renderValue(v)
 			}
+			f.Message.Properties = props
 		case "flow.delay":
 			if !dry && c.Recheck {
 				if f.AlarmID != "" {
@@ -428,7 +686,7 @@ func (s *Service) walk(ctx context.Context, p *Plan, initial Frame, resume strin
 				port = "LOOP_ABORTED"
 			} else if !dry {
 				port, err = s.executeAction(ctx, p, n, &f)
-			} else if n.Type == "action.northbound" || n.Type == "action.device_cmd" {
+			} else if n.Type == "output.kafka" || n.Type == "output.mqtt" || n.Type == "output.http" || n.Type == "action.northbound" || n.Type == "action.device_cmd" {
 				port = "success"
 			}
 		}
@@ -438,15 +696,15 @@ func (s *Service) walk(ctx context.Context, p *Plan, initial Frame, resume strin
 			tr.Error = err.Error()
 		}
 		if dry {
-			tr.Output = f.Message.Properties
+			tr.Output = f.BusinessProperties()
 			traces = append(traces, tr)
 		} else {
 			if s.OnTrace != nil && p.Tenant != "" {
 				liveTrace := tr
-				liveTrace.Output = maps.Clone(f.Message.Properties)
+				liveTrace.Output = f.BusinessProperties()
 				s.OnTrace(p.Tenant, liveTrace)
 			}
-			if strings.HasPrefix(n.Type, "action.") || err != nil {
+			if strings.HasPrefix(n.Type, "output.") || strings.HasPrefix(n.Type, "action.") || err != nil {
 				if e := s.record(ctx, p.Tenant, tr); e != nil {
 					return traces, e
 				}

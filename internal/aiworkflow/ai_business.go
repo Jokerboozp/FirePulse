@@ -461,7 +461,16 @@ func aiModelName(client ports.AIClient) string {
 // DraftFlow uses the read-only assistant without action tools. The caller
 // validates the graph and assigns its identity, origin and disabled state.
 func (e *Service) DraftFlow(ctx context.Context, t, text string) (string, error) {
-	prompt := `只输出一份 JSON 消防联动流，根对象含 name,nodes,edges。节点为 {id,type,config}，边为 {id,source,sourcePort,target}。ID 用英文数字。禁止生成任何设备控制或外部请求。节点可用 trigger.telemetry(out,可填productId)、logic.filter(true/false,expression 如 temperature >= 55)、logic.spatial_check(matched/unmatched,condition,scope=SAME_FLOOR,withinSeconds,minMatchedDevices,excludeTriggerDevice)、flow.delay(out,durationSeconds 1-86400,recheck)、action.alarm(out,level,alarmType,titleTemplate)、action.camera(out,mode=SNAPSHOT或CLIP)。最多32节点，必须无环，摄像头必须跟随告警。需求如下：` + text
-	result, err := e.runBusinessWorkflow(ctx, t, WorkflowOpsReport, "flow-draft-v1", prompt, "", nil, 4096, nil)
+	prompt := `只输出一份 JSON 物联网设备数据流转（ETL）编排图，根对象含 name,description,nodes,edges。节点为 {id,type,name,config}，边为 {id,source,sourcePort,target}。ID 仅用英文数字与下划线。禁止填 brokers 或外部 HTTP 地址。可用节点：
+1) trigger.telemetry（端口 out；config 可填 productId, deviceCategory 如 smoke_detector/water_pressure/electrical_fire）
+2) flow.clean（端口 clean/dirty；config 可填 dropNulls:true, dropFields:["raw_hex"], rangePolicy:"DROP_MSG"或"CLAMP", ranges:[{"field":"temperature","min":-40,"max":150}]）
+3) flow.dedup（端口 out；config 可填 property, deadband, maxSilenceSeconds）
+4) logic.filter（端口 true/false；config 必填 expression 如 temperature > 30 && battery >= 10）
+5) logic.switch（端口 case_1..case_N 及 default；config 必填 cases 字符串数组）
+6) flow.transform（端口 out；config 可填 rename:{"old":"new"}, computes:[{"target":"pressure_mpa","source":"pressure","scale":0.001,"round":3}], fields:{"building":"{{buildingName}}"}）
+7) output.kafka（端口 success/fail；config 必填 topic 如 "iot.telemetry.cleaned"，可填 keyTemplate:"{{deviceId}}", envelope:true）
+8) output.mqtt（端口 success/fail；config 必填 topic 如 "iot/clean/{{productId}}/{{deviceId}}"，可填 qos:1, envelope:true）
+最多 16 节点，必须无环且以 trigger.* 开头。用户需求如下：` + text
+	result, err := e.runBusinessWorkflow(ctx, t, WorkflowOpsReport, "flow-draft-v2", prompt, "", nil, 4096, nil)
 	return result.Answer, err
 }

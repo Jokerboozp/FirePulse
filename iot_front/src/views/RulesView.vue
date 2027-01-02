@@ -3,8 +3,7 @@ import { can } from '../permissions'
 import { takeNavigation } from '../router/paths'
 // 页面统一接收父级导航事件，避免多根节点透传监听器警告。
 defineEmits(['navigate'])
-import { useSessionStore } from '../stores/session'
-import { defineAsyncComponent, computed, onMounted, reactive, ref, watch } from 'vue'
+import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { UiMessage } from '../ui/feedback.js'
 import { api, formatTime, isAbort, notifyError } from '../api'
 import { useListLoader } from '../composables/useListLoader'
@@ -123,12 +122,6 @@ async function closeEditor() {
 const fieldKinds = { property: '属性', event: '事件', eventField: '事件字段' }
 const productFields = ref([])
 const fieldPick = ref('')
-const FlowCanvas = defineAsyncComponent(() => import('../components/rule-flow/RuleFlowCanvas.vue'))
-const session = useSessionStore()
-const flowOpen = ref(false)
-const hasFlows = computed(
-  () => can('GET /api/v1/rule-flows') && Boolean(session.capabilities?.modules?.some(m => m.id === 'rule-flow' && m.enabled))
-)
 const fieldsLoader = useListLoader()
 watch(
   () => [dialog.value, form.productId],
@@ -402,9 +395,7 @@ function rowActions(row) {
 </script>
 
 <template>
-  <FlowCanvas v-if="flowOpen && hasFlows" @close="flowOpen = false" />
-  <template v-else>
-    <FilterBar>
+  <FilterBar>
       <ui-input v-model="keyword" class="rules-search" clearable maxlength="128" placeholder="搜索规则名称/编号" aria-label="搜索告警规则">
         <template #prefix><Search /></template>
       </ui-input>
@@ -413,9 +404,6 @@ function rowActions(row) {
         <ui-option value="disabled" label="已停用" />
       </ui-select>
       <template #actions>
-        <ui-button v-if="hasFlows" v-permission="'GET /api/v1/rule-flows'" @click="flowOpen = true"
-          >可视化流编排 (Node-RED)</ui-button
-        >
         <ui-button :loading="loading" @click="load"><RefreshCw />刷新</ui-button>
         <ui-button v-if="can('menu:ai')" v-permission="'POST /api/v1/ai/rule-draft'" @click="openDraft"
           ><Wand2 />智能生成规则草稿</ui-button
@@ -761,7 +749,6 @@ function rowActions(row) {
         ></template
       >
     </ui-dialog>
-  </template>
 </template>
 
 <style scoped>

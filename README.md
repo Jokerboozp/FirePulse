@@ -1,6 +1,6 @@
 # FirePulse（烽哨）
 
-FirePulse 是面向消防与园区的独立物联网平台。通过 Go 协议包接入 MQTT、HTTP（单条与 Gzip 批量）、TCP 和 UDP 设备后，平台可接收设备直报的告警，也能通过简单表单规则或类 Node-RED 可视化 DAG 流编排（`rule-flow`）实现跨设备同楼层烟温复合确认、延时升级、视频留证与北向联动。值班人员可在楼层图上定位设备，结合现场视频和云端 Eino AI 建议核实处置。
+FirePulse 是面向消防与园区的独立物联网平台。通过 Go 协议包接入 MQTT、HTTP（单条与 Gzip 批量）、TCP 和 UDP 设备后，平台可接收设备直报的告警、按告警规则触发联动（视频抓拍/录像留证、多渠道通知与云端 Eino AI 归因），并通过独立的 Node-RED 可视化「数据流编排」（`rule-flow`）完成设备数据清洗、死区去重、单位换算、条件分流及向 Kafka、MQTT、HTTP 的北向转发。值班人员可在楼层图上定位设备，结合现场视频和 AI 建议核实处置。
 
 平台采用 Go 单二进制多角色架构与 Vue 3 前端，支持双模运行：
 - **单机极简模式（默认，`IOT_DATA_PLANE=standalone`）**：仅依赖 PostgreSQL（`pgvector`、`pg_bigm`、PG Bus）和本地文件卷，开箱即用；

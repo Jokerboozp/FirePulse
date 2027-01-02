@@ -17,7 +17,8 @@ import {
   Network,
   ShieldCheck,
   SlidersHorizontal,
-  Video
+  Video,
+  Workflow
 } from '@lucide/vue'
 import { pageGuide } from '../pageGuide.js'
 
@@ -47,6 +48,7 @@ const pageIcons: Record<string, Component> = {
   devices: Cpu,
   products: Boxes,
   protocols: Network,
+  dataFlows: Workflow,
   integration: FlaskConical,
   ai: Bot,
   knowledge: Library,
@@ -64,7 +66,7 @@ export const pages: Record<string, PageMetaItem> = Object.fromEntries(
     {
       ...guide[name],
       icon,
-      ...(name === 'ai' || name === 'wallboard' ? { layout: 'full' as const } : {})
+      ...(name === 'ai' || name === 'wallboard' || name === 'dataFlows' ? { layout: 'full' as const } : {})
     }
   ])
 )
@@ -72,7 +74,7 @@ export const pages: Record<string, PageMetaItem> = Object.fromEntries(
 export const menuGroups: MenuGroup[] = [
   { label: '运行监控', items: ['dashboard', 'wallboard', 'floorplan', 'cameras', 'alarms', 'rules', 'notifications'] },
   { label: '设备与场所', items: ['sites', 'products', 'devices'] },
-  { label: '协议与调试', items: ['protocols', 'raw', 'integration'] },
+  { label: '协议与调试', items: ['protocols', 'dataFlows', 'raw', 'integration'] },
   { label: '智能运维', items: ['ai', 'inspection', 'knowledge'] },
   { label: '系统管理', items: ['aiProviders', 'access'] }
 ]

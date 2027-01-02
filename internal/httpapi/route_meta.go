@@ -26,6 +26,7 @@ type routeMetadata struct {
 var menuNames = map[string]string{
 	"dashboard":     "运行总览",
 	"protocols":     "协议开发",
+	"dataFlows":     "数据流编排",
 	"products":      "设备模板",
 	"devices":       "设备管理",
 	"profiles":      "平台接入点",
@@ -51,7 +52,7 @@ var readLookupMenus = map[string][]string{
 	"/api/v1/alarms/:id/cameras":             {"dashboard", "floorplan", "cameras"},
 	"/api/v1/cameras":                        {"floorplan", "sites"},
 	"/api/v1/cameras/:id/recordings":         {"alarms", "dashboard", "floorplan"},
-	"/api/v1/sites":                          {"floorplan", "cameras"},
+	"/api/v1/sites":                          {"floorplan", "cameras", "dataFlows"},
 	"/api/v1/sites/floors/:id/plan":          {"floorplan", "dashboard"},
 	"/api/v1/sites/floors/:id/monitor":       {"sites", "dashboard"},
 	"/api/v1/devices/:deviceId/latest":       {"floorplan"},
@@ -64,8 +65,8 @@ var readLookupMenus = map[string][]string{
 }
 
 var readDependencyMenus = map[string][]string{
-	"/api/v1/products":         {"devices", "profiles", "protocols", "integration", "rules", "knowledge", "raw"},
-	"/api/v1/device-registry":  {"profiles", "integration", "alarms", "inspection", "raw", "cameras"},
+	"/api/v1/products":         {"devices", "profiles", "protocols", "dataFlows", "integration", "rules", "knowledge", "raw"},
+	"/api/v1/device-registry":  {"profiles", "dataFlows", "integration", "alarms", "inspection", "raw", "cameras"},
 	"/api/v2/protocols":        {"products", "devices", "profiles", "integration"},
 	"/api/v1/connectors":       {"devices", "integration"},
 	"/api/v1/connectors/types": {"products", "integration"},
@@ -95,7 +96,8 @@ var routeMenuContains = [][2]string{
 	{"/replays", "raw"},
 	{"/alarms", "alarms"},
 	{"/cameras", "cameras"},
-	{"/rules", "rules"}, {"/rule-flows", "rules"},
+	{"/rule-flows", "dataFlows"},
+	{"/rules", "rules"},
 	{"/dashboard", "dashboard"},
 }
 

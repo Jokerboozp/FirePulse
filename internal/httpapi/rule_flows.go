@@ -194,8 +194,12 @@ func (s *Server) flowRequest(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 		}
-		if n.Type == "action.northbound" && path == "/ai-draft" {
-			problem(w, 403, "AI 草稿禁止外部请求")
+		if (n.Type == "action.northbound" || n.Type == "output.http") && path == "/ai-draft" {
+			problem(w, 403, "AI 草稿禁止自动配置外部 HTTP 请求")
+			return
+		}
+		if (n.Type == "output.kafka" || n.Type == "output.mqtt") && path == "/ai-draft" && strings.TrimSpace(n.Config.Brokers) != "" {
+			problem(w, 403, "AI 草稿禁止自动填写外部自定义 Broker 地址")
 			return
 		}
 		if n.Type == "action.camera" && !s.plugins.Enabled("cameras") {

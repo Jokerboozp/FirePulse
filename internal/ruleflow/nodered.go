@@ -12,26 +12,36 @@ import (
 )
 
 var knownFlowNodeTypes = map[string]bool{
+	// 数据源输入
 	"trigger.telemetry":    true,
 	"trigger.device_state": true,
-	"trigger.alarm_event":  true,
 	"trigger.cron":         true,
-	"logic.filter":         true,
-	"logic.switch":         true,
-	"logic.window":         true,
-	"logic.spatial_check":  true,
-	"flow.delay":           true,
-	"flow.transform":       true,
-	"action.alarm":         true,
-	"action.camera":        true,
-	"action.device_cmd":    true,
-	"action.northbound":    true,
+	// 数据清洗与转换
+	"flow.clean":     true,
+	"flow.dedup":     true,
+	"flow.transform": true,
+	"flow.delay":     true,
+	// 条件过滤与分流
+	"logic.filter":        true,
+	"logic.switch":        true,
+	"logic.window":        true,
+	"logic.spatial_check": true,
+	// 北向数据输出 / 转发
+	"output.kafka": true,
+	"output.mqtt":  true,
+	"output.http":  true,
+	// 兼容旧版节点编译
+	"trigger.alarm_event": true,
+	"action.alarm":        true,
+	"action.camera":       true,
+	"action.device_cmd":   true,
+	"action.northbound":   true,
 }
 
-// KnownNodeType 判断是否为平台支持的业务规则节点类型。
+// KnownNodeType 判断是否为平台支持的数据流节点类型。
 func KnownNodeType(t string) bool { return knownFlowNodeTypes[t] }
 
-// NodeREDRevision 计算租户全部联动流的组合版本摘要，用于 Node-RED 乐观并发部署校验。
+// NodeREDRevision 计算租户全部数据流的组合版本摘要，用于 Node-RED 乐观并发部署校验。
 func NodeREDRevision(flows []Flow) string {
 	h := sha256.New()
 	sorted := slices.Clone(flows)
@@ -43,7 +53,7 @@ func NodeREDRevision(flows []Flow) string {
 	return hex.EncodeToString(sum[:12])
 }
 
-// ToNodeRED 将平台规则流集合无损转换为 Node-RED v2 /flows 数据结构（tab + visual extras + wired nodes）。
+// ToNodeRED 将平台数据流集合无损转换为 Node-RED v2 /flows 数据结构（tab + visual extras + wired nodes）。
 func ToNodeRED(flows []Flow) (string, []map[string]any) {
 	rev := NodeREDRevision(flows)
 	items := make([]map[string]any, 0, len(flows)*5)
@@ -95,28 +105,172 @@ func ToNodeRED(flows []Flow) (string, []map[string]any) {
 	return rev, items
 }
 
+func marshalOrEmptyJSON(v any, nonEmpty bool) string {
+	if !nonEmpty {
+		return "{}"
+	}
+	if b, err := json.Marshal(v); err == nil {
+		return string(b)
+	}
+	return "{}"
+}
+
+func formatRangesText(ranges []FieldRange) string {
+	if len(ranges) == 0 {
+		return ""
+	}
+	lines := make([]string, 0, len(ranges))
+	for _, rg := range ranges {
+		minStr, maxStr := "", ""
+		if rg.Min != nil {
+			minStr = strconv.FormatFloat(*rg.Min, 'f', -1, 64)
+		}
+		if rg.Max != nil {
+			maxStr = strconv.FormatFloat(*rg.Max, 'f', -1, 64)
+		}
+		lines = append(lines, fmt.Sprintf("%s: %s..%s", rg.Field, minStr, maxStr))
+	}
+	return strings.Join(lines, "\n")
+}
+
+func parseRangesText(text string) ([]FieldRange, error) {
+	lines := splitNonEmpty(text, func(r rune) bool { return r == '\n' || r == ';' })
+	out := make([]FieldRange, 0, len(lines))
+	for _, line := range lines {
+		colon := strings.IndexByte(line, ':')
+		if colon <= 0 {
+			return nil, fmt.Errorf("量程规则 %q 格式应为 字段名: 最小值..最大值（如 temperature: -40..150）", line)
+		}
+		field := strings.TrimSpace(line[:colon])
+		spec := strings.TrimSpace(line[colon+1:])
+		dots := strings.Index(spec, "..")
+		if field == "" || dots < 0 {
+			return nil, fmt.Errorf("量程规则 %q 缺少 .. 区间分隔符", line)
+		}
+		minPart := strings.TrimSpace(spec[:dots])
+		maxPart := strings.TrimSpace(spec[dots+2:])
+		var rg FieldRange
+		rg.Field = field
+		if minPart != "" {
+			v, err := strconv.ParseFloat(minPart, 64)
+			if err != nil {
+				return nil, fmt.Errorf("字段 %q 的最小量程 %q 不是有效数字", field, minPart)
+			}
+			rg.Min = &v
+		}
+		if maxPart != "" {
+			v, err := strconv.ParseFloat(maxPart, 64)
+			if err != nil {
+				return nil, fmt.Errorf("字段 %q 的最大量程 %q 不是有效数字", field, maxPart)
+			}
+			rg.Max = &v
+		}
+		if rg.Min == nil && rg.Max == nil {
+			return nil, fmt.Errorf("字段 %q 至少需要填写最小或最大量程之一", field)
+		}
+		out = append(out, rg)
+	}
+	return out, nil
+}
+
+func formatComputesText(computes []FieldCompute) string {
+	if len(computes) == 0 {
+		return ""
+	}
+	lines := make([]string, 0, len(computes))
+	for _, cp := range computes {
+		scale := cp.Scale
+		if scale == 0 {
+			scale = 1
+		}
+		var b strings.Builder
+		fmt.Fprintf(&b, "%s = %s", cp.Target, cp.Source)
+		if scale != 1 {
+			fmt.Fprintf(&b, " * %s", strconv.FormatFloat(scale, 'f', -1, 64))
+		}
+		if cp.Offset > 0 {
+			fmt.Fprintf(&b, " + %s", strconv.FormatFloat(cp.Offset, 'f', -1, 64))
+		} else if cp.Offset < 0 {
+			fmt.Fprintf(&b, " - %s", strconv.FormatFloat(-cp.Offset, 'f', -1, 64))
+		}
+		if cp.Round != nil {
+			fmt.Fprintf(&b, " @%d", *cp.Round)
+		}
+		lines = append(lines, b.String())
+	}
+	return strings.Join(lines, "\n")
+}
+
+// parseComputesText 解析形如 `pressure_mpa = pressure * 0.001 @3` 或 `temp_f = temperature * 1.8 + 32 @1` 的换算公式。
+func parseComputesText(text string) ([]FieldCompute, error) {
+	lines := splitNonEmpty(text, func(r rune) bool { return r == '\n' || r == ';' })
+	out := make([]FieldCompute, 0, len(lines))
+	for _, line := range lines {
+		eq := strings.IndexByte(line, '=')
+		if eq <= 0 {
+			return nil, fmt.Errorf("换算公式 %q 缺少 '='（示例：pressure_mpa = pressure * 0.001 @3）", line)
+		}
+		target := strings.TrimSpace(line[:eq])
+		rhs := strings.TrimSpace(line[eq+1:])
+		var roundPtr *int
+		if at := strings.LastIndexByte(rhs, '@'); at > 0 {
+			rVal, err := strconv.Atoi(strings.TrimSpace(rhs[at+1:]))
+			if err != nil || rVal < 0 || rVal > 8 {
+				return nil, fmt.Errorf("换算公式 %q 的小数保留位数须为 @0 ~ @8", line)
+			}
+			roundPtr = &rVal
+			rhs = strings.TrimSpace(rhs[:at])
+		}
+		offset := 0.0
+		// 查找末尾 + / - 偏移项
+		for idx := len(rhs) - 1; idx > 0; idx-- {
+			if rhs[idx] == '+' || rhs[idx] == '-' {
+				// 排除科学计数法如 1e-3
+				prev := rhs[idx-1]
+				if prev == 'e' || prev == 'E' || prev == '*' || prev == '/' {
+					continue
+				}
+				offVal, err := strconv.ParseFloat(strings.ReplaceAll(rhs[idx:], " ", ""), 64)
+				if err == nil {
+					offset = offVal
+					rhs = strings.TrimSpace(rhs[:idx])
+				}
+				break
+			}
+		}
+		scale := 1.0
+		source := rhs
+		if mul := strings.IndexByte(rhs, '*'); mul > 0 {
+			source = strings.TrimSpace(rhs[:mul])
+			sv, err := strconv.ParseFloat(strings.TrimSpace(rhs[mul+1:]), 64)
+			if err != nil {
+				return nil, fmt.Errorf("换算公式 %q 的乘法系数无效", line)
+			}
+			scale = sv
+		} else if div := strings.IndexByte(rhs, '/'); div > 0 {
+			source = strings.TrimSpace(rhs[:div])
+			dv, err := strconv.ParseFloat(strings.TrimSpace(rhs[div+1:]), 64)
+			if err != nil || dv == 0 {
+				return nil, fmt.Errorf("换算公式 %q 的除数无效或为零", line)
+			}
+			scale = 1.0 / dv
+		}
+		if target == "" || source == "" {
+			return nil, fmt.Errorf("换算公式 %q 缺少目标字段或源字段名", line)
+		}
+		out = append(out, FieldCompute{
+			Target: target,
+			Source: source,
+			Scale:  scale,
+			Offset: offset,
+			Round:  roundPtr,
+		})
+	}
+	return out, nil
+}
+
 func flattenNodeToNodeRED(tabID string, n Node, x, y float64, outputs int, wires [][]string) map[string]any {
 	c := n.Config
-	casesText := strings.Join(c.Cases, "\n")
-	devicesText := strings.Join(c.Devices, ",")
-	fieldsJSON := "{}"
-	if len(c.Fields) > 0 {
-		if b, err := json.Marshal(c.Fields); err == nil {
-			fieldsJSON = string(b)
-		}
-	}
-	dataJSON := "{}"
-	if len(c.Data) > 0 {
-		if b, err := json.Marshal(c.Data); err == nil {
-			dataJSON = string(b)
-		}
-	}
-	headersJSON := "{}"
-	if len(c.Headers) > 0 {
-		if b, err := json.Marshal(c.Headers); err == nil {
-			headersJSON = string(b)
-		}
-	}
 	item := map[string]any{
 		"id":                   n.ID,
 		"type":                 n.Type,
@@ -129,7 +283,7 @@ func flattenNodeToNodeRED(tabID string, n Node, x, y float64, outputs int, wires
 		"wires":                wires,
 		"productId":            c.Product,
 		"deviceCategory":       c.Category,
-		"deviceIds":            devicesText,
+		"deviceIds":            strings.Join(c.Devices, ","),
 		"unitId":               c.Unit,
 		"buildingId":           c.Building,
 		"floorId":              c.Floor,
@@ -139,7 +293,7 @@ func flattenNodeToNodeRED(tabID string, n Node, x, y float64, outputs int, wires
 		"expression":           c.Expression,
 		"activeStart":          c.ActiveStart,
 		"activeEnd":            c.ActiveEnd,
-		"casesText":            casesText,
+		"casesText":            strings.Join(c.Cases, "\n"),
 		"cases":                c.Cases,
 		"condition":            c.Condition,
 		"scope":                c.Scope,
@@ -151,9 +305,30 @@ func flattenNodeToNodeRED(tabID string, n Node, x, y float64, outputs int, wires
 		"count":                c.Count,
 		"property":             c.Property,
 		"delta":                c.Delta,
+		"deadband":             c.Deadband,
+		"maxSilenceSeconds":    c.MaxSilence,
 		"recheck":              c.Recheck,
-		"fieldsJson":           fieldsJSON,
+		"keepFields":           strings.Join(c.KeepFields, ", "),
+		"dropFields":           strings.Join(c.DropFields, ", "),
+		"dropNulls":            c.DropNulls,
+		"defaultsJson":         marshalOrEmptyJSON(c.Defaults, len(c.Defaults) > 0),
+		"rangePolicy":          firstNonEmpty(c.RangePolicy, "DROP_MSG"),
+		"rangesText":           formatRangesText(c.Ranges),
+		"renameJson":           marshalOrEmptyJSON(c.Rename, len(c.Rename) > 0),
+		"computesText":         formatComputesText(c.Computes),
+		"fieldsJson":           marshalOrEmptyJSON(c.Fields, len(c.Fields) > 0),
 		"replace":              c.Replace,
+		"topic":                c.Topic,
+		"keyTemplate":          c.KeyTemplate,
+		"brokers":              c.Brokers,
+		"qos":                  c.QoS,
+		"retained":             c.Retained,
+		"username":             c.Username,
+		"password":             c.Password,
+		"method":               firstNonEmpty(c.Method, "POST"),
+		"url":                  c.URL,
+		"headersJson":          marshalOrEmptyJSON(c.Headers, len(c.Headers) > 0),
+		"envelope":             c.Envelope,
 		"level":                c.Level,
 		"alarmType":            c.AlarmType,
 		"titleTemplate":        c.Title,
@@ -161,10 +336,7 @@ func flattenNodeToNodeRED(tabID string, n Node, x, y float64, outputs int, wires
 		"alarmNodeId":          c.AlarmNode,
 		"deviceId":             c.Device,
 		"command":              c.Command,
-		"dataJson":             dataJSON,
-		"url":                  c.URL,
-		"headersJson":          headersJSON,
-		"envelope":             c.Envelope,
+		"dataJson":             marshalOrEmptyJSON(c.Data, len(c.Data) > 0),
 	}
 	if n.Group != "" {
 		item["g"] = n.Group
@@ -230,7 +402,7 @@ func FromNodeRED(tenant string, items []map[string]any, existing []Flow) ([]Flow
 		}
 		name := strings.TrimSpace(strVal(item, "label"))
 		if name == "" {
-			name = "未命名联动流"
+			name = "未命名数据流"
 		}
 		tabs[cleanID] = &tabDraft{
 			id:       cleanID,
@@ -273,7 +445,6 @@ func FromNodeRED(tenant string, items []map[string]any, existing []Flow) ([]Flow
 		tab := tabs[tabID]
 		prev, existed := existingByID[tab.id]
 		if len(tab.nodes) == 0 {
-			// 新建的空白画布标签页允许暂存不触发空流报错；已有流被清空节点则视为删除。
 			continue
 		}
 		if existed {
@@ -281,7 +452,7 @@ func FromNodeRED(tenant string, items []map[string]any, existing []Flow) ([]Flow
 		}
 		flow, err := buildFlowFromTab(tenant, tab.id, tab.name, tab.info, tab.disabled, tab.nodes, tab.extras, prev, existed)
 		if err != nil {
-			return nil, nil, fmt.Errorf("流「%s」解析失败：%w", tab.name, err)
+			return nil, nil, fmt.Errorf("数据流「%s」解析失败：%w", tab.name, err)
 		}
 		toSave = append(toSave, flow)
 	}
@@ -382,6 +553,25 @@ func buildFlowFromTab(
 	return f, nil
 }
 
+func parseCSVFieldList(raw any) []string {
+	switch typed := raw.(type) {
+	case []any:
+		var out []string
+		for _, item := range typed {
+			if s := strings.TrimSpace(fmt.Sprint(item)); s != "" {
+				out = append(out, s)
+			}
+		}
+		return out
+	case []string:
+		return typed
+	case string:
+		return splitNonEmpty(typed, func(r rune) bool { return r == ',' || r == '，' || r == '\n' })
+	default:
+		return nil
+	}
+}
+
 func parseNodeREDConfig(typ string, rn map[string]any, idMap map[string]string) (Config, error) {
 	var c Config
 	if nested, ok := rn["config"].(map[string]any); ok && len(nested) > 0 {
@@ -407,6 +597,14 @@ func parseNodeREDConfig(typ string, rn map[string]any, idMap map[string]string) 
 	setStr(&c.Condition, "condition")
 	setStr(&c.Scope, "scope")
 	setStr(&c.Property, "property")
+	setStr(&c.RangePolicy, "rangePolicy")
+	setStr(&c.Topic, "topic")
+	setStr(&c.KeyTemplate, "keyTemplate")
+	setStr(&c.Brokers, "brokers")
+	setStr(&c.Username, "username")
+	setStr(&c.Password, "password")
+	setStr(&c.Method, "method")
+	setStr(&c.URL, "url")
 	setStr(&c.Level, "level")
 	setStr(&c.AlarmType, "alarmType")
 	setStr(&c.Title, "titleTemplate")
@@ -421,7 +619,6 @@ func parseNodeREDConfig(typ string, rn map[string]any, idMap map[string]string) 
 	}
 	setStr(&c.Device, "deviceId")
 	setStr(&c.Command, "command")
-	setStr(&c.URL, "url")
 
 	if _, ok := rn["timeoutMinutes"]; ok {
 		c.Timeout = int64(floatVal(rn, "timeoutMinutes"))
@@ -444,6 +641,21 @@ func parseNodeREDConfig(typ string, rn map[string]any, idMap map[string]string) 
 	if _, ok := rn["delta"]; ok {
 		c.Delta = floatVal(rn, "delta")
 	}
+	if _, ok := rn["deadband"]; ok {
+		c.Deadband = floatVal(rn, "deadband")
+	}
+	if _, ok := rn["maxSilenceSeconds"]; ok {
+		c.MaxSilence = int64(floatVal(rn, "maxSilenceSeconds"))
+	}
+	if _, ok := rn["qos"]; ok {
+		c.QoS = int(floatVal(rn, "qos"))
+	}
+	if _, ok := rn["retained"]; ok {
+		c.Retained = boolVal(rn, "retained")
+	}
+	if _, ok := rn["dropNulls"]; ok {
+		c.DropNulls = boolVal(rn, "dropNulls")
+	}
 	if _, ok := rn["excludeTriggerDevice"]; ok {
 		c.Exclude = boolVal(rn, "excludeTriggerDevice")
 	}
@@ -458,19 +670,42 @@ func parseNodeREDConfig(typ string, rn map[string]any, idMap map[string]string) 
 	}
 
 	if rawDevices, ok := rn["deviceIds"]; ok {
-		switch typed := rawDevices.(type) {
-		case []any:
-			c.Devices = nil
-			for _, item := range typed {
-				if s := strings.TrimSpace(fmt.Sprint(item)); s != "" {
-					c.Devices = append(c.Devices, s)
-				}
-			}
-		case []string:
-			c.Devices = typed
-		case string:
-			c.Devices = splitNonEmpty(typed, func(r rune) bool { return r == ',' || r == '，' || r == '\n' })
+		c.Devices = parseCSVFieldList(rawDevices)
+	}
+	if rawKeep, ok := rn["keepFields"]; ok {
+		c.KeepFields = parseCSVFieldList(rawKeep)
+	}
+	if rawDrop, ok := rn["dropFields"]; ok {
+		c.DropFields = parseCSVFieldList(rawDrop)
+	}
+
+	if rawDefaults := strings.TrimSpace(strVal(rn, "defaultsJson")); rawDefaults != "" && rawDefaults != "{}" {
+		var parsed map[string]any
+		if err := json.Unmarshal([]byte(rawDefaults), &parsed); err != nil {
+			return c, fmt.Errorf("缺省默认值 JSON 格式无效")
 		}
+		c.Defaults = parsed
+	}
+	if rawRangesText := strings.TrimSpace(strVal(rn, "rangesText")); rawRangesText != "" {
+		ranges, err := parseRangesText(rawRangesText)
+		if err != nil {
+			return c, err
+		}
+		c.Ranges = ranges
+	}
+	if rawRename := strings.TrimSpace(strVal(rn, "renameJson")); rawRename != "" && rawRename != "{}" {
+		var parsed map[string]string
+		if err := json.Unmarshal([]byte(rawRename), &parsed); err != nil {
+			return c, fmt.Errorf("字段重命名 JSON 格式无效")
+		}
+		c.Rename = parsed
+	}
+	if rawComputesText := strings.TrimSpace(strVal(rn, "computesText")); rawComputesText != "" {
+		computes, err := parseComputesText(rawComputesText)
+		if err != nil {
+			return c, err
+		}
+		c.Computes = computes
 	}
 
 	if rawCases, ok := rn["cases"]; ok {
@@ -497,7 +732,7 @@ func parseNodeREDConfig(typ string, rn map[string]any, idMap map[string]string) 
 	if rawFields := strings.TrimSpace(strVal(rn, "fieldsJson")); rawFields != "" && rawFields != "{}" {
 		var parsed map[string]any
 		if err := json.Unmarshal([]byte(rawFields), &parsed); err != nil {
-			return c, fmt.Errorf("字段映射 JSON 格式无效")
+			return c, fmt.Errorf("转换附加字段 JSON 格式无效")
 		}
 		c.Fields = make(map[string]string, len(parsed))
 		for k, v := range parsed {
@@ -528,7 +763,7 @@ func parseNodeREDConfig(typ string, rn map[string]any, idMap map[string]string) 
 	return c, nil
 }
 
-// SceneTemplate 描述内置的消防物联网典型联动场景模板。
+// SceneTemplate 描述内置的设备数据清洗、转换与北向流转（ETL）场景模板。
 type SceneTemplate struct {
 	ID          string `json:"id"`
 	Title       string `json:"title"`
@@ -537,147 +772,204 @@ type SceneTemplate struct {
 	Flow        Flow   `json:"flow"`
 }
 
-// BuiltinSceneTemplates 返回供 Node-RED 一键导入的 6 类消防典型场景模板。
+func floatPtr(v float64) *float64 { return &v }
+func intPtr(v int) *int           { return &v }
+
+// BuiltinSceneTemplates 返回供 Node-RED 一键导入的 6 类设备数据清洗、转换与消息转发模板。
 func BuiltinSceneTemplates() []SceneTemplate {
 	return []SceneTemplate{
 		{
-			ID:          "composite_smoke_heat_video",
-			Title:       "同楼层烟温复合火警确认 + 视频取证",
-			Category:    "火灾确认",
-			Description: "烟感浓度超标后，自动复核同楼层 60 秒内是否有温感异常升温；命中复合确认立即升为紧急火警，延时 5 秒自动录制现场 30 秒视频存证；单点异常仅触发中等级预警。",
+			ID:          "clean_convert_to_kafka",
+			Title:       "设备遥测异常值清洗 + 单位换算 → 转发 Kafka",
+			Category:    "数据清洗入湖",
+			Description: "自动剔除空值与传感器量程越界乱码（-40~150℃、0~2500kPa），将水压 kPa 换算为 MPa、漏电 mA 换算为 A，并补充建筑楼层空间标签后投递至 Kafka Topic。",
 			Flow: Flow{
-				Name:        "同楼层烟温复合火警确认",
-				Description: "防误报复合确认：烟雾触发 + 同层邻近温感复核 + 视频录证",
+				Name:        "遥测数据清洗换算入 Kafka",
+				Description: "清洗空值与越界乱码 → 单位换算与空间元数据富化 → 写入 Kafka",
 				Status:      "DISABLED",
 				Nodes: []Node{
-					{ID: "n_in", Type: "trigger.telemetry", Name: "烟感遥测上报", Position: map[string]float64{"x": 130, "y": 160}, Config: Config{Category: "smoke_detector"}},
-					{ID: "n_smoke", Type: "logic.filter", Name: "烟雾浓度 >= 0.35", Position: map[string]float64{"x": 360, "y": 160}, Config: Config{Expression: "smoke_density >= 0.35"}},
-					{ID: "n_spatial", Type: "logic.spatial_check", Name: "同楼层温感 >= 55℃", Position: map[string]float64{"x": 600, "y": 140}, Config: Config{Scope: "SAME_FLOOR", Condition: "temperature >= 55", Within: 60, Minimum: 1, Exclude: true}},
-					{ID: "n_fire", Type: "action.alarm", Name: "触发紧急复合火警", Position: map[string]float64{"x": 860, "y": 100}, Config: Config{Level: "CRITICAL", AlarmType: "FIRE", Title: "{{floorPath}} {{deviceName}} 烟温复合确认火警"}},
-					{ID: "n_warn", Type: "action.alarm", Name: "单点烟雾预警", Position: map[string]float64{"x": 860, "y": 220}, Config: Config{Level: "MEDIUM", AlarmType: "FIRE", Title: "{{deviceName}} 单点烟雾异常（待现场复核）"}},
-					{ID: "n_ai", Type: "action.northbound", Name: "云端 AI 根因研判", Position: map[string]float64{"x": 1110, "y": 100}, Config: Config{Mode: "AI_DIAGNOSIS"}},
+					{ID: "n_in", Type: "trigger.telemetry", Name: "全量设备遥测接入", Position: map[string]float64{"x": 130, "y": 160}},
+					{ID: "n_clean", Type: "flow.clean", Name: "空值与量程越界清洗", Position: map[string]float64{"x": 380, "y": 160}, Config: Config{
+						DropNulls:   true,
+						DropFields:  []string{"raw_hex", "debug_seq"},
+						RangePolicy: "DROP_MSG",
+						Ranges: []FieldRange{
+							{Field: "temperature", Min: floatPtr(-40), Max: floatPtr(150)},
+							{Field: "pressure", Min: floatPtr(0), Max: floatPtr(2500)},
+						},
+					}},
+					{ID: "n_xf", Type: "flow.transform", Name: "单位换算与空间标签注入", Position: map[string]float64{"x": 640, "y": 130}, Config: Config{
+						Computes: []FieldCompute{
+							{Target: "pressure_mpa", Source: "pressure", Scale: 0.001, Round: intPtr(3)},
+							{Target: "residual_current_a", Source: "residual_current", Scale: 0.001, Round: intPtr(3)},
+						},
+						Fields: map[string]string{
+							"building": "{{buildingName}}",
+							"floor":    "{{floorName}}",
+						},
+					}},
+					{ID: "n_kafka", Type: "output.kafka", Name: "写入 Kafka 清洗主题", Position: map[string]float64{"x": 910, "y": 130}, Config: Config{
+						Topic:       "iot.telemetry.cleaned",
+						KeyTemplate: "{{deviceId}}",
+						Envelope:    true,
+					}},
 				},
 				Edges: []Edge{
-					{ID: "e1", Source: "n_in", Port: "out", Target: "n_smoke"},
-					{ID: "e2", Source: "n_smoke", Port: "true", Target: "n_spatial"},
-					{ID: "e3", Source: "n_spatial", Port: "matched", Target: "n_fire"},
-					{ID: "e4", Source: "n_spatial", Port: "unmatched", Target: "n_warn"},
-					{ID: "e5", Source: "n_fire", Port: "out", Target: "n_ai"},
+					{ID: "e1", Source: "n_in", Port: "out", Target: "n_clean"},
+					{ID: "e2", Source: "n_clean", Port: "clean", Target: "n_xf"},
+					{ID: "e3", Source: "n_xf", Port: "out", Target: "n_kafka"},
 				},
 			},
 		},
 		{
-			ID:          "water_pressure_debounce_recover",
-			Title:       "消防管网水压欠压防抖告警与自动消警",
-			Category:    "消防水系统",
-			Description: "管网水压低于 150 kPa 持续 30 秒触发高等级水压欠压告警并推送平台通知；水压回升至 200 kPa 以上自动恢复消警。",
+			ID:          "rbe_dedup_to_mqtt",
+			Title:       "高频传感器死区去重降噪 (RBE) → 转发 MQTT",
+			Category:    "降噪转发",
+			Description: "抑制传感器高频无变化重复上报：仅当温度变化 >= 0.5℃ 或静默满 300 秒才放行，并按产品与设备动态主题发布到 MQTT 总线，可削减 80% 以上冗余流量。",
 			Flow: Flow{
-				Name:        "消防管网欠压防抖与自动恢复",
-				Description: "水压持续 30s < 150kPa 告警，>= 200kPa 自动恢复",
+				Name:        "高频温度死区去重转发 MQTT",
+				Description: "温度变化 >= 0.5℃ 或每 5 分钟保活放行一次 → 发布至 MQTT",
 				Status:      "DISABLED",
 				Nodes: []Node{
-					{ID: "n_in", Type: "trigger.telemetry", Name: "管网水压上报", Position: map[string]float64{"x": 130, "y": 160}},
-					{ID: "n_sw", Type: "logic.switch", Name: "水压区间路由", Position: map[string]float64{"x": 360, "y": 160}, Config: Config{Cases: []string{"pressure < 150", "pressure >= 200"}}},
-					{ID: "n_win", Type: "logic.window", Name: "持续 30s 防抖", Position: map[string]float64{"x": 600, "y": 110}, Config: Config{Expression: "pressure < 150", Duration: 30, Cooldown: 120}},
-					{ID: "n_alm", Type: "action.alarm", Name: "触发管网欠压告警", Position: map[string]float64{"x": 840, "y": 110}, Config: Config{Level: "HIGH", AlarmType: "FAULT", Title: "{{deviceName}} 消防管网水压欠压 ({{pressure}} kPa)"}},
-					{ID: "n_ntf", Type: "action.northbound", Name: "推送告警通知", Position: map[string]float64{"x": 1080, "y": 110}, Config: Config{Mode: "NOTIFY"}},
-					{ID: "n_rec", Type: "action.alarm", Name: "水压正常自动消警", Position: map[string]float64{"x": 600, "y": 230}, Config: Config{Mode: "RECOVER", AlarmNode: "n_alm"}},
+					{ID: "n_in", Type: "trigger.telemetry", Name: "温感/烟感遥测接入", Position: map[string]float64{"x": 140, "y": 160}},
+					{ID: "n_rbe", Type: "flow.dedup", Name: "温度死区 ±0.5℃ 去重", Position: map[string]float64{"x": 400, "y": 160}, Config: Config{
+						Property:   "temperature",
+						Deadband:   0.5,
+						MaxSilence: 300,
+					}},
+					{ID: "n_mqtt", Type: "output.mqtt", Name: "发布至下游 MQTT", Position: map[string]float64{"x": 670, "y": 160}, Config: Config{
+						Topic:    "iot/cleaned/{{productId}}/{{deviceId}}",
+						QoS:      1,
+						Envelope: true,
+					}},
 				},
 				Edges: []Edge{
-					{ID: "e1", Source: "n_in", Port: "out", Target: "n_sw"},
-					{ID: "e2", Source: "n_sw", Port: "case_1", Target: "n_win"},
-					{ID: "e3", Source: "n_win", Port: "pass", Target: "n_alm"},
-					{ID: "e4", Source: "n_alm", Port: "out", Target: "n_ntf"},
-					{ID: "e5", Source: "n_sw", Port: "case_2", Target: "n_rec"},
+					{ID: "e1", Source: "n_in", Port: "out", Target: "n_rbe"},
+					{ID: "e2", Source: "n_rbe", Port: "out", Target: "n_mqtt"},
 				},
 			},
 		},
 		{
-			ID:          "unacked_timeout_escalation",
-			Title:       "火警 3 分钟超时未接警自动升级 + AI 归因",
-			Category:    "值守SLA",
-			Description: "任何告警触发后超过 3 分钟仍未人工接警确认，自动触发告警通知催办并启动云端 AI 根因研判辅助值班员快速决策。",
+			ID:          "category_route_multi_kafka",
+			Title:       "多品类数据按条件分流路由 → 不同 Kafka Topic",
+			Category:    "多路分流",
+			Description: "先统一剔除空字段，再按设备品类与测点特征将水系统、电气火灾、烟感数据自动分流投递至各自独立的下游 Kafka 业务主题。",
 			Flow: Flow{
-				Name:        "超时未接警自动升级与 AI 研判",
-				Description: "3 分钟 SLA 超时未接警自动升级通知与 AI 研判",
+				Name:        "多品类遥测条件分流至 Kafka",
+				Description: "按品类与测点多路分流写入不同 Kafka Topic",
 				Status:      "DISABLED",
 				Nodes: []Node{
-					{ID: "n_evt", Type: "trigger.alarm_event", Name: "3分钟超时未接警", Position: map[string]float64{"x": 140, "y": 160}, Config: Config{Event: "UNACKED_TIMEOUT", Timeout: 3}},
-					{ID: "n_high", Type: "logic.filter", Name: "仅高危/火警等级", Position: map[string]float64{"x": 400, "y": 160}, Config: Config{Expression: "alarmType == \"FIRE\" || alarmLevel == \"CRITICAL\" || alarmLevel == \"HIGH\""}},
-					{ID: "n_notify", Type: "action.northbound", Name: "升级发送告警通知", Position: map[string]float64{"x": 660, "y": 120}, Config: Config{Mode: "NOTIFY"}},
-					{ID: "n_diag", Type: "action.northbound", Name: "启动云端 AI 归因", Position: map[string]float64{"x": 660, "y": 210}, Config: Config{Mode: "AI_DIAGNOSIS"}},
+					{ID: "n_in", Type: "trigger.telemetry", Name: "汇聚设备上报", Position: map[string]float64{"x": 130, "y": 180}},
+					{ID: "n_clean", Type: "flow.clean", Name: "清理空值字段", Position: map[string]float64{"x": 360, "y": 180}, Config: Config{DropNulls: true}},
+					{ID: "n_sw", Type: "logic.switch", Name: "按品类分流路由", Position: map[string]float64{"x": 600, "y": 180}, Config: Config{
+						Cases: []string{
+							`deviceCategory == "water_pressure"`,
+							`deviceCategory == "electrical_fire"`,
+						},
+					}},
+					{ID: "n_k1", Type: "output.kafka", Name: "水系统主题", Position: map[string]float64{"x": 870, "y": 100}, Config: Config{Topic: "iot.ods.water", KeyTemplate: "{{deviceId}}", Envelope: true}},
+					{ID: "n_k2", Type: "output.kafka", Name: "电气监控主题", Position: map[string]float64{"x": 870, "y": 180}, Config: Config{Topic: "iot.ods.electrical", KeyTemplate: "{{deviceId}}", Envelope: true}},
+					{ID: "n_k3", Type: "output.kafka", Name: "通用烟感/其他主题", Position: map[string]float64{"x": 870, "y": 260}, Config: Config{Topic: "iot.ods.general", KeyTemplate: "{{deviceId}}", Envelope: true}},
 				},
 				Edges: []Edge{
-					{ID: "e1", Source: "n_evt", Port: "out", Target: "n_high"},
-					{ID: "e2", Source: "n_high", Port: "true", Target: "n_notify"},
-					{ID: "e3", Source: "n_high", Port: "true", Target: "n_diag"},
+					{ID: "e1", Source: "n_in", Port: "out", Target: "n_clean"},
+					{ID: "e2", Source: "n_clean", Port: "clean", Target: "n_sw"},
+					{ID: "e3", Source: "n_sw", Port: "case_1", Target: "n_k1"},
+					{ID: "e4", Source: "n_sw", Port: "case_2", Target: "n_k2"},
+					{ID: "e5", Source: "n_sw", Port: "default", Target: "n_k3"},
 				},
 			},
 		},
 		{
-			ID:          "electrical_leakage_surge",
-			Title:       "电气火灾剩余电流激增与超温复合监测",
-			Category:    "电气火灾",
-			Description: "监测配电箱剩余电流 >= 500mA 或线缆温度 60 秒内骤升 15℃ 以上，自动加工摘要字段并触发紧急电气火灾告警。",
+			ID:          "dirty_quarantine_pipeline",
+			Title:       "脏数据隔离双通道（有效数据入库 + 越界乱码进隔离 Topic）",
+			Category:    "质量治理",
+			Description: "对传感器物理量程做严格校验：量程内的合规数据转发至正式业务 Kafka Topic，超出物理极限的硬件故障乱码自动分流至脏数据隔离 Topic 供排查。",
 			Flow: Flow{
-				Name:        "电气火灾漏电与温升监测",
-				Description: "剩余电流超限或线缆温度骤升告警",
+				Name:        "传感器脏数据隔离双通道",
+				Description: "合规数据与越界脏数据双路隔离投递",
 				Status:      "DISABLED",
 				Nodes: []Node{
-					{ID: "n_in", Type: "trigger.telemetry", Name: "电气火灾探测器", Position: map[string]float64{"x": 130, "y": 160}},
-					{ID: "n_leak", Type: "logic.filter", Name: "剩余电流 >= 500mA", Position: map[string]float64{"x": 380, "y": 110}, Config: Config{Expression: "residual_current >= 500"}},
-					{ID: "n_jump", Type: "logic.window", Name: "60s 温升跳变 >= 15℃", Position: map[string]float64{"x": 380, "y": 220}, Config: Config{Property: "cable_temp", Delta: 15, Within: 60, Cooldown: 120}},
-					{ID: "n_xf", Type: "flow.transform", Name: "组装现场摘要", Position: map[string]float64{"x": 640, "y": 160}, Config: Config{Fields: map[string]string{"summary": "{{floorPath}} {{deviceName}} 漏电={{residual_current}}mA 线温={{cable_temp}}℃"}}},
-					{ID: "n_alm", Type: "action.alarm", Name: "触发紧急电气火警", Position: map[string]float64{"x": 890, "y": 160}, Config: Config{Level: "CRITICAL", AlarmType: "ELECTRICAL", Title: "{{summary}}"}},
+					{ID: "n_in", Type: "trigger.telemetry", Name: "传感器原始遥测", Position: map[string]float64{"x": 140, "y": 170}},
+					{ID: "n_clean", Type: "flow.clean", Name: "物理量程合规校验", Position: map[string]float64{"x": 400, "y": 170}, Config: Config{
+						DropNulls:   true,
+						RangePolicy: "DROP_MSG",
+						Ranges: []FieldRange{
+							{Field: "temperature", Min: floatPtr(-30), Max: floatPtr(125)},
+							{Field: "battery", Min: floatPtr(0), Max: floatPtr(100)},
+						},
+					}},
+					{ID: "n_ok", Type: "output.kafka", Name: "合规数据 → 正式 Topic", Position: map[string]float64{"x": 690, "y": 120}, Config: Config{Topic: "iot.telemetry.valid", KeyTemplate: "{{deviceId}}", Envelope: true}},
+					{ID: "n_bad", Type: "output.kafka", Name: "越界脏数据 → 隔离 Topic", Position: map[string]float64{"x": 690, "y": 230}, Config: Config{Topic: "iot.telemetry.quarantine", KeyTemplate: "{{deviceId}}", Envelope: true}},
 				},
 				Edges: []Edge{
-					{ID: "e1", Source: "n_in", Port: "out", Target: "n_leak"},
-					{ID: "e2", Source: "n_in", Port: "out", Target: "n_jump"},
-					{ID: "e3", Source: "n_leak", Port: "true", Target: "n_xf"},
-					{ID: "e4", Source: "n_jump", Port: "pass", Target: "n_xf"},
-					{ID: "e5", Source: "n_xf", Port: "out", Target: "n_alm"},
+					{ID: "e1", Source: "n_in", Port: "out", Target: "n_clean"},
+					{ID: "e2", Source: "n_clean", Port: "clean", Target: "n_ok"},
+					{ID: "e3", Source: "n_clean", Port: "dirty", Target: "n_bad"},
 				},
 			},
 		},
 		{
-			ID:          "morning_battery_cron_check",
-			Title:       "每日晨间无线烟感低电量定时巡查",
-			Category:    "定时运维",
-			Description: "每天早上 08:30 自动读取烟感品类设备的最新遥测快照，电量低于 20% 自动生成设备低电量维护告警。",
+			ID:          "device_status_sync_mqtt",
+			Title:       "设备上下线状态变更标准化 → 实时同步至 MQTT",
+			Category:    "状态同步",
+			Description: "监听设备上线/离线状态变更事件，统一重命名并注入设备名称与建筑位置字段后，以 Retained 保留消息同步至第三方平台 MQTT 状态主题。",
 			Flow: Flow{
-				Name:        "每日晨间无线烟感低电量巡查",
-				Description: "北京时间每日 08:30 按品类自动核查电池电量",
+				Name:        "设备上下线状态同步至 MQTT",
+				Description: "设备状态变更标准化并作为 Retained 消息发布",
 				Status:      "DISABLED",
 				Nodes: []Node{
-					{ID: "n_cron", Type: "trigger.cron", Name: "每日 08:30 巡查", Position: map[string]float64{"x": 140, "y": 160}, Config: Config{Cron: "30 8 * * *", Category: "smoke_detector"}},
-					{ID: "n_bat", Type: "logic.filter", Name: "电池电量 < 20%", Position: map[string]float64{"x": 400, "y": 160}, Config: Config{Expression: "battery < 20"}},
-					{ID: "n_alm", Type: "action.alarm", Name: "生成低电量维护告警", Position: map[string]float64{"x": 660, "y": 160}, Config: Config{Level: "LOW", AlarmType: "FAULT", Title: "{{deviceName}} 电池电量过低 ({{battery}}%)，请安排更换"}},
+					{ID: "n_st", Type: "trigger.device_state", Name: "监听全部状态变更", Position: map[string]float64{"x": 140, "y": 160}},
+					{ID: "n_xf", Type: "flow.transform", Name: "标准化状态载荷", Position: map[string]float64{"x": 410, "y": 160}, Config: Config{
+						Replace: true,
+						Fields: map[string]string{
+							"deviceId":   "{{deviceId}}",
+							"deviceName": "{{deviceName}}",
+							"productId":  "{{productId}}",
+							"status":     "{{businessStatus}}",
+							"location":   "{{floorPath}}",
+							"updatedAt":  "num:{{timestamp}}",
+						},
+					}},
+					{ID: "n_mqtt", Type: "output.mqtt", Name: "同步 MQTT 状态主题", Position: map[string]float64{"x": 690, "y": 160}, Config: Config{
+						Topic:    "iot/state/{{productId}}/{{deviceId}}",
+						QoS:      1,
+						Retained: true,
+						Envelope: false,
+					}},
 				},
 				Edges: []Edge{
-					{ID: "e1", Source: "n_cron", Port: "out", Target: "n_bat"},
-					{ID: "e2", Source: "n_bat", Port: "true", Target: "n_alm"},
+					{ID: "e1", Source: "n_st", Port: "out", Target: "n_xf"},
+					{ID: "e2", Source: "n_xf", Port: "out", Target: "n_mqtt"},
 				},
 			},
 		},
 		{
-			ID:          "offline_delay_recheck",
-			Title:       "重点消防主机离线延时复核告警",
-			Category:    "设备在线",
-			Description: "设备离线后等待 90 秒避免网络闪断误报，延时结束后触发高优先级设备离线故障告警并发送通知。",
+			ID:          "cron_snapshot_to_kafka",
+			Title:       "定时采集设备最新快照 → 过滤有效测点汇聚至 Kafka",
+			Category:    "定时汇聚",
+			Description: "每 15 分钟自动拉取目标品类设备的最新遥测快照，过滤掉从未上报数据的空设备后，统一重命名字段并批量推送至数据仓库 Kafka Topic。",
 			Flow: Flow{
-				Name:        "重点设备离线 90s 延时告警",
-				Description: "过滤瞬时网络抖动，持续离线触发告警通知",
+				Name:        "每 15 分钟设备快照汇聚入湖",
+				Description: "定时读取最新测点快照 → 过滤与字段标准化 → 推送 Kafka",
 				Status:      "DISABLED",
 				Nodes: []Node{
-					{ID: "n_st", Type: "trigger.device_state", Name: "设备离线触发", Position: map[string]float64{"x": 140, "y": 160}, Config: Config{Event: "OFFLINE"}},
-					{ID: "n_wait", Type: "flow.delay", Name: "延时等待 90s", Position: map[string]float64{"x": 390, "y": 160}, Config: Config{Duration: 90, Recheck: false}},
-					{ID: "n_alm", Type: "action.alarm", Name: "触发离线故障告警", Position: map[string]float64{"x": 640, "y": 160}, Config: Config{Level: "HIGH", AlarmType: "OFFLINE", Title: "{{deviceName}} 通信离线超过 90 秒"}},
-					{ID: "n_ntf", Type: "action.northbound", Name: "发送离线告警通知", Position: map[string]float64{"x": 890, "y": 160}, Config: Config{Mode: "NOTIFY"}},
+					{ID: "n_cron", Type: "trigger.cron", Name: "每 15 分钟采集快照", Position: map[string]float64{"x": 130, "y": 160}, Config: Config{Cron: "*/15 * * * *", Category: "smoke_detector"}},
+					{ID: "n_flt", Type: "logic.filter", Name: "过滤已上报电量设备", Position: map[string]float64{"x": 390, "y": 160}, Config: Config{Expression: "battery >= 0"}},
+					{ID: "n_xf", Type: "flow.transform", Name: "字段重命名标准化", Position: map[string]float64{"x": 650, "y": 150}, Config: Config{
+						Rename: map[string]string{"battery": "battery_pct", "smoke_density": "smoke_dbm"},
+						Fields: map[string]string{"device_name": "{{deviceName}}", "unit_name": "{{unitName}}"},
+					}},
+					{ID: "n_kf", Type: "output.kafka", Name: "推送数据湖 Kafka", Position: map[string]float64{"x": 910, "y": 150}, Config: Config{
+						Topic:       "iot.dwd.device_snapshot_15m",
+						KeyTemplate: "{{deviceId}}",
+						Envelope:    true,
+					}},
 				},
 				Edges: []Edge{
-					{ID: "e1", Source: "n_st", Port: "out", Target: "n_wait"},
-					{ID: "e2", Source: "n_wait", Port: "out", Target: "n_alm"},
-					{ID: "e3", Source: "n_alm", Port: "out", Target: "n_ntf"},
+					{ID: "e1", Source: "n_cron", Port: "out", Target: "n_flt"},
+					{ID: "e2", Source: "n_flt", Port: "true", Target: "n_xf"},
+					{ID: "e3", Source: "n_xf", Port: "out", Target: "n_kf"},
 				},
 			},
 		},

@@ -34,12 +34,28 @@ type Node struct {
 	Position map[string]float64 `json:"position"`
 	Config   Config             `json:"config"`
 }
+type FieldRange struct {
+	Field string   `json:"field"`
+	Min   *float64 `json:"min,omitempty"`
+	Max   *float64 `json:"max,omitempty"`
+}
+
+type FieldCompute struct {
+	Target string  `json:"target"`
+	Source string  `json:"source"`
+	Scale  float64 `json:"scale"`
+	Offset float64 `json:"offset,omitempty"`
+	Round  *int    `json:"round,omitempty"`
+}
+
 type Config struct {
 	AlarmNode   string            `json:"alarmNodeId,omitempty"`
 	ActiveStart string            `json:"activeStart,omitempty"`
 	ActiveEnd   string            `json:"activeEnd,omitempty"`
 	Property    string            `json:"property,omitempty"`
 	Delta       float64           `json:"delta,omitempty"`
+	Deadband    float64           `json:"deadband,omitempty"`
+	MaxSilence  int64             `json:"maxSilenceSeconds,omitempty"`
 	Timeout     int64             `json:"timeoutMinutes,omitempty"`
 	Product     string            `json:"productId,omitempty"`
 	Category    string            `json:"deviceCategory,omitempty"`
@@ -60,6 +76,14 @@ type Config struct {
 	Cooldown    int64             `json:"cooldownSeconds,omitempty"`
 	Count       int               `json:"count,omitempty"`
 	Recheck     bool              `json:"recheck,omitempty"`
+	KeepFields  []string          `json:"keepFields,omitempty"`
+	DropFields  []string          `json:"dropFields,omitempty"`
+	DropNulls   bool              `json:"dropNulls,omitempty"`
+	Defaults    map[string]any    `json:"defaults,omitempty"`
+	Ranges      []FieldRange      `json:"ranges,omitempty"`
+	RangePolicy string            `json:"rangePolicy,omitempty"`
+	Rename      map[string]string `json:"rename,omitempty"`
+	Computes    []FieldCompute    `json:"computes,omitempty"`
 	Fields      map[string]string `json:"fields,omitempty"`
 	Replace     bool              `json:"replace,omitempty"`
 	Level       string            `json:"level,omitempty"`
@@ -69,6 +93,14 @@ type Config struct {
 	Device      string            `json:"deviceId,omitempty"`
 	Command     string            `json:"command,omitempty"`
 	Data        map[string]any    `json:"data,omitempty"`
+	Topic       string            `json:"topic,omitempty"`
+	KeyTemplate string            `json:"keyTemplate,omitempty"`
+	Brokers     string            `json:"brokers,omitempty"`
+	QoS         int               `json:"qos,omitempty"`
+	Retained    bool              `json:"retained,omitempty"`
+	Username    string            `json:"username,omitempty"`
+	Password    string            `json:"password,omitempty"`
+	Method      string            `json:"method,omitempty"`
 	URL         string            `json:"url,omitempty"`
 	Headers     map[string]string `json:"headers,omitempty"`
 	Envelope    bool              `json:"envelope,omitempty"`
@@ -111,6 +143,8 @@ func expression(s string) string {
 // OutputPorts 返回指定节点类型与配置下的有序输出端口列表（与 Node-RED wires 索引一一对应）。
 func OutputPorts(nodeType string, c Config) []string {
 	switch nodeType {
+	case "flow.clean":
+		return []string{"clean", "dirty"}
 	case "logic.filter":
 		return []string{"true", "false"}
 	case "logic.switch":
@@ -123,7 +157,7 @@ func OutputPorts(nodeType string, c Config) []string {
 		return []string{"pass"}
 	case "logic.spatial_check":
 		return []string{"matched", "unmatched"}
-	case "action.device_cmd", "action.northbound":
+	case "output.kafka", "output.mqtt", "output.http", "action.device_cmd", "action.northbound":
 		return []string{"success", "fail"}
 	default:
 		return []string{"out"}
@@ -133,9 +167,12 @@ func (s *Service) Compile(f Flow) (*Plan, error) {
 	if s.MaxNodes > 0 && len(f.Nodes) > s.MaxNodes {
 		return nil, fmt.Errorf("节点数不能超过 %d", s.MaxNodes)
 	}
-	return Compile(f)
+	return compileWithOptions(f, s.DevMode)
 }
 func Compile(f Flow) (*Plan, error) {
+	return compileWithOptions(f, false)
+}
+func compileWithOptions(f Flow, devMode bool) (*Plan, error) {
 	if strings.TrimSpace(f.Name) == "" || len(f.Name) > 256 || len(f.Nodes) == 0 || len(f.Nodes) > 32 || len(f.Edges) > 64 {
 		return nil, fmt.Errorf("请填写名称，节点数应在 1–32 之间，连线不超过 64 条")
 	}
@@ -152,6 +189,56 @@ func Compile(f Flow) (*Plan, error) {
 		var exprs []string
 		switch n.Type {
 		case "trigger.telemetry", "trigger.device_state", "flow.transform", "action.alarm":
+		case "flow.clean":
+			out = map[string]bool{"clean": true, "dirty": true}
+			if c.RangePolicy != "" && c.RangePolicy != "DROP_MSG" && c.RangePolicy != "DROP_FIELD" && c.RangePolicy != "CLAMP" {
+				return nil, fmt.Errorf("无效的越界清洗策略 %q", c.RangePolicy)
+			}
+			for _, rg := range c.Ranges {
+				if strings.TrimSpace(rg.Field) == "" || rg.Min != nil && rg.Max != nil && *rg.Min > *rg.Max {
+					return nil, fmt.Errorf("量程规则字段为空或最小值大于最大值")
+				}
+			}
+		case "flow.dedup":
+			if c.Deadband < 0 || c.MaxSilence < 0 || c.MaxSilence > 7*86400 {
+				return nil, fmt.Errorf("去重死区或最大静默间隔配置超限")
+			}
+		case "output.kafka":
+			p.Async[n.ID] = true
+			out = map[string]bool{"success": true, "fail": true}
+			sampleTopic := strings.NewReplacer("{{tenantId}}", "t", "{{productId}}", "p", "{{deviceId}}", "d", "{{deviceCategory}}", "c").Replace(c.Topic)
+			if err := ValidateKafkaTopic(sampleTopic); err != nil {
+				return nil, err
+			}
+			if strings.TrimSpace(c.Brokers) != "" {
+				if _, err := parseKafkaBrokers(c.Brokers, devMode); err != nil {
+					return nil, err
+				}
+			}
+		case "output.mqtt":
+			p.Async[n.ID] = true
+			out = map[string]bool{"success": true, "fail": true}
+			sampleTopic := strings.NewReplacer("{{tenantId}}", "t", "{{productId}}", "p", "{{deviceId}}", "d", "{{deviceCategory}}", "c").Replace(c.Topic)
+			if err := ValidateMQTTTopic(sampleTopic); err != nil {
+				return nil, err
+			}
+			if c.QoS < 0 || c.QoS > 1 {
+				return nil, fmt.Errorf("MQTT QoS 仅支持 0 或 1")
+			}
+			if strings.TrimSpace(c.Brokers) != "" {
+				if _, err := validateMQTTBrokerURL(c.Brokers, devMode); err != nil {
+					return nil, err
+				}
+			}
+		case "output.http":
+			p.Async[n.ID] = true
+			out = map[string]bool{"success": true, "fail": true}
+			if err := validateOutboundHTTPURL(c.URL, devMode); err != nil {
+				return nil, err
+			}
+			if m := strings.ToUpper(strings.TrimSpace(c.Method)); m != "" && m != "POST" && m != "PUT" {
+				return nil, fmt.Errorf("HTTP 转发方法仅支持 POST 或 PUT")
+			}
 		case "trigger.alarm_event":
 			p.Async[n.ID] = true
 		case "trigger.cron":
@@ -309,4 +396,24 @@ func Compile(f Flow) (*Plan, error) {
 		return nil, fmt.Errorf("连线形成循环")
 	}
 	return p, nil
+}
+
+func validateOutboundHTTPURL(raw string, devMode bool) error {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || u.User != nil || u.Hostname() == "" {
+		return fmt.Errorf("需要有效的 HTTP/HTTPS 目标地址")
+	}
+	if devMode {
+		if u.Scheme != "http" && u.Scheme != "https" {
+			return fmt.Errorf("需要有效的 HTTP 或 HTTPS 地址")
+		}
+		return nil
+	}
+	if u.Scheme != "https" || netguard.LocalHost(u.Hostname()) {
+		return fmt.Errorf("生产环境需要允许的非本地 HTTPS 地址")
+	}
+	if ip, err := netip.ParseAddr(u.Hostname()); err == nil && !(netguard.Policy{}).AllowedAddr(ip) {
+		return fmt.Errorf("目标地址不在安全允许范围内")
+	}
+	return nil
 }

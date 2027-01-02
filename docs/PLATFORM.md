@@ -19,13 +19,13 @@
 
 规则列表 `GET /api/v1/rules` 在分页前按 `keyword` 匹配名称、ID、描述或告警类型，按 `status=enabled|disabled` 筛选。新增时同租户已有相同 ID 返回 409，更新使用 PUT。AI 保存的规则使用新 ID，草稿默认禁用，仅支持 `OPEN_PAGE` 动作，须人工复核后启用。
 
-### 可视化流编排（`rule-flow`）
+## 数据流编排（`rule-flow`）
 
-在「告警规则」页面可切换至可视化 DAG 流编排画布（按需懒加载 `@vue-flow/core`），需完整租户设备范围的管理员权限，可通过 `IOT_ENABLED_PLUGINS=-rule-flow` 完整关闭。
+「告警规则」页面保持表单式告警配置；设备数据清洗、转换、条件分流与外部消息转发由独立的「数据流编排」（`/data-flows`，菜单 ID `dataFlows`，位于「协议与调试」分组）承担，内嵌原生 Node-RED 可视化画布，需完整租户设备范围及 `menu:dataFlows` 授权，可通过 `IOT_ENABLED_PLUGINS=-rule-flow` 完整关闭。
 
-- 画布试运行默认采用首个触发源，也可切换触发源。`POST /api/v1/rule-flows/dry-run` 可传触发类型 `source` 和事件 `event`。未指定类型时接口沿用 `trigger.telemetry`，没有对应触发源时返回空数组。
-- **4 组 14 类节点**：触发（`trigger.telemetry`、`trigger.device_state`、`trigger.alarm_event` 含未接警超时、`trigger.cron`）、逻辑与空间（`logic.filter`、`logic.switch`、`logic.window` 持续/冷却/累计/跳变、`logic.spatial_check` 同楼层/同建筑跨设备复合确认）、流程控制（`flow.delay` 持久化延时与唤醒复检、`flow.transform` 安全字段映射）、联动输出（`action.alarm` 触发/恢复、`action.camera` 抓拍/录像、`action.device_cmd` 受控下行指令、`action.northbound` 通知/AI 归因/MQTT/Kafka/受 `netguard` 保护的 HTTPS Webhook）。
-- **编译期快慢切分与安全护栏**：保存时 Kahn 拓扑排序拒绝环路、限制节点 ≤32 / 连线 ≤64 / 深度 ≤16；Stage-1 纯内存节点在微秒级热路径执行并直通告警快路径，Stage-2 异步动作与延时交由持久化任务队列执行。内置跨流跳数熔断（`MaxHops=3`）、无副作用历史报文单步亮灯试运行（`POST /api/v1/rule-flows/dry-run`），以及 Eino AI 自然语言生成禁用态草稿（禁止生成设备控制与外部请求）。
+- 画布支持一键注入模拟报文试运行及 WebSocket 实时调试轨迹推送。`POST /api/v1/rule-flows/dry-run` 可传触发类型 `source` 和事件 `event`（未指定类型时沿用 `trigger.telemetry`，无匹配触发源时返回空数组）。
+- **4 组 12 类数据 ETL 与北向转发节点**：数据源输入（`trigger.telemetry`、`trigger.device_state`、`trigger.cron`）、数据清洗与转换（`flow.clean` 空值/黑名单剔除、默认值补齐与物理量程 `clean`/`dirty` 双端口分流或 `CLAMP` 钳位、`flow.dedup` 死区去重与最大静默保活、`flow.transform` 字段重命名、线性单位换算四舍五入与空间/设备元数据富化）、条件过滤与分流（`logic.filter`、`logic.switch` 多路动态端口、`logic.window` 频控采样/累计/跳变检测）、数据转发输出（`output.kafka`、`output.mqtt`、`output.http` 受 `netguard` 保护的 Webhook）。
+- **编译期快慢切分与回环安全护栏**：保存时 Kahn 拓扑排序拒绝环路、限制节点 ≤32 / 连线 ≤64 / 深度 ≤16；Stage-1 纯内存清洗、去重、转换与条件路由在微秒级热路径完成，Stage-2 外部转发动作交由持久化任务队列异步投递。`output.kafka` 与 `output.mqtt` 均校验并拦截平台内部上行/控制 Topic（如 `fp.raw.ingest`、`/iot/up/*`、`/iot/raw/*`），防止消息死循环；Eino AI 自然语言生成的草稿默认停用，并禁止自动填入外部 HTTP URL 或自定义外部 Broker 地址。
 
 ## 视频联动
 

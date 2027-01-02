@@ -511,3 +511,187 @@ func TestNodeREDRoundTripMultiTabAndExtras(t *testing.T) {
 		t.Fatalf("round-tripped flow 1 failed compile: %v", err)
 	}
 }
+
+func TestDataCleanDedupTransformAndForwardLoopGuards(t *testing.T) {
+	ctx := t.Context()
+	minP, maxP := 0.0, 2500.0
+	round3 := 3
+	etlFlow := Flow{
+		ID:     "flow_etl_water",
+		Tenant: "t1",
+		Name:   "水压清洗转换与双路转发",
+		Status: "ENABLED",
+		Nodes: []Node{
+			{ID: "n_in", Type: "trigger.telemetry", Name: "水压接入", Config: Config{Category: "water_pressure"}},
+			{ID: "n_clean", Type: "flow.clean", Name: "异常清洗", Config: Config{
+				DropNulls:   true,
+				DropFields:  []string{"raw_hex"},
+				Defaults:    map[string]any{"unit": "MPa"},
+				RangePolicy: "DROP_MSG",
+				Ranges:      []FieldRange{{Field: "pressure", Min: &minP, Max: &maxP}},
+			}},
+			{ID: "n_dedup", Type: "flow.dedup", Name: "死区去重", Config: Config{
+				Property:   "pressure",
+				Deadband:   5.0,
+				MaxSilence: 300,
+			}},
+			{ID: "n_xf", Type: "flow.transform", Name: "单位换算与富化", Config: Config{
+				Rename:   map[string]string{"batt": "battery_pct"},
+				Computes: []FieldCompute{{Target: "pressure_mpa", Source: "pressure", Scale: 0.001, Round: &round3}},
+				Fields:   map[string]string{"building": "{{buildingName}}", "floor": "{{floorName}}"},
+			}},
+			{ID: "n_kafka", Type: "output.kafka", Name: "有效数据入湖", Config: Config{
+				Topic:       "iot.water.cleaned",
+				KeyTemplate: "{{tenantId}}:{{deviceId}}",
+				Envelope:    true,
+			}},
+			{ID: "n_dirty", Type: "output.mqtt", Name: "脏数据隔离通道", Config: Config{
+				Topic: "iot/dirty/{{productId}}/{{deviceId}}",
+				QoS:   1,
+			}},
+		},
+		Edges: []Edge{
+			{ID: "e1", Source: "n_in", Port: "out", Target: "n_clean"},
+			{ID: "e2", Source: "n_clean", Port: "clean", Target: "n_dedup"},
+			{ID: "e3", Source: "n_clean", Port: "dirty", Target: "n_dirty"},
+			{ID: "e4", Source: "n_dedup", Port: "out", Target: "n_xf"},
+			{ID: "e5", Source: "n_xf", Port: "out", Target: "n_kafka"},
+		},
+	}
+
+	// 1. Node-RED 序列化/反序列化往返校验（rangesText / computesText / renameJson / Kafka & MQTT 配置）
+	_, nrItems := ToNodeRED([]Flow{etlFlow})
+	saved, deleted, err := FromNodeRED("t1", nrItems, []Flow{etlFlow})
+	if err != nil || len(saved) != 1 || len(deleted) != 0 {
+		t.Fatalf("ETL Node-RED round-trip failed: saved=%d deleted=%d err=%v", len(saved), len(deleted), err)
+	}
+	plan, err := Compile(saved[0])
+	if err != nil {
+		t.Fatalf("compile round-tripped ETL flow: %v", err)
+	}
+
+	var kafkaTopic, kafkaKey string
+	var kafkaPayload map[string]any
+	var mqttTopic string
+	svc := &Service{
+		Send: func(_ context.Context, cfg Config, f Frame) error {
+			switch cfg.Mode {
+			case "KAFKA":
+				kafkaTopic, kafkaKey = cfg.Topic, cfg.KeyTemplate
+				kafkaPayload, _ = f.OutboundPayload(cfg.Envelope).(map[string]any)
+			case "MQTT":
+				mqttTopic = cfg.Topic
+			}
+			return nil
+		},
+	}
+
+	// 2. 清洗 + 转换 DryRun 验证（空值/黑名单剔除、默认值填充、kPa->MPa 换算与空间标签注入）
+	validFrame := Frame{
+		Source:   "trigger.telemetry",
+		Category: "water_pressure",
+		Name:     "东区水压表",
+		Location: model.AlarmLocation{BuildingName: "1号楼", FloorName: "B1泵房"},
+		At:       100_000,
+		Message: model.StandardMessage{
+			TenantID:  "t1",
+			ProductID: "prod_wp",
+			DeviceID:  "wp_01",
+			Properties: map[string]any{
+				"pressure": 425.6,
+				"batt":     91.0,
+				"raw_hex":  "AA55",
+				"empty":    "   ",
+			},
+		},
+	}
+	traces, err := svc.DryRun(ctx, plan, validFrame)
+	if err != nil || len(traces) != 5 || traces[1].Port != "clean" {
+		t.Fatalf("expected clean path 5 traces, got %+v err=%v", traces, err)
+	}
+	xfOut := traces[3].Output
+	if _, hasRaw := xfOut["raw_hex"]; hasRaw {
+		t.Fatalf("blacklisted raw_hex not stripped: %#v", xfOut)
+	}
+	if _, hasEmpty := xfOut["empty"]; hasEmpty {
+		t.Fatalf("blank field not stripped: %#v", xfOut)
+	}
+	if xfOut["unit"] != "MPa" || xfOut["battery_pct"] != 91.0 || xfOut["pressure_mpa"] != 0.426 || xfOut["building"] != "1号楼" {
+		t.Fatalf("unexpected cleaned/transformed output: %#v", xfOut)
+	}
+	if port, err := svc.act(ctx, plan, plan.ByID["n_kafka"], &Frame{
+		Category: "water_pressure",
+		Name:     "东区水压表",
+		Location: validFrame.Location,
+		At:       validFrame.At,
+		Message: model.StandardMessage{
+			TenantID:   "t1",
+			ProductID:  "prod_wp",
+			DeviceID:   "wp_01",
+			Properties: xfOut,
+		},
+	}); err != nil || port != "success" || kafkaTopic != "iot.water.cleaned" || kafkaKey != "t1:wp_01" || kafkaPayload["deviceId"] != "wp_01" {
+		t.Fatalf("kafka forward failed: port=%s topic=%s key=%s payload=%#v err=%v", port, kafkaTopic, kafkaKey, kafkaPayload, err)
+	}
+
+	// 3. 越界脏数据走 dirty 隔离端口并渲染动态 MQTT Topic
+	dirtyFrame := validFrame
+	dirtyFrame.Message.Properties = map[string]any{"pressure": -15.0, "raw_hex": "FFFF"}
+	dirtyTraces, err := svc.DryRun(ctx, plan, dirtyFrame)
+	if err != nil || len(dirtyTraces) != 3 || dirtyTraces[1].Port != "dirty" || dirtyTraces[2].Node != "n_dirty" {
+		t.Fatalf("expected dirty branch, got %+v err=%v", dirtyTraces, err)
+	}
+	if port, err := svc.act(ctx, plan, plan.ByID["n_dirty"], &dirtyFrame); err != nil || port != "success" || mqttTopic != "iot/dirty/prod_wp/wp_01" {
+		t.Fatalf("dirty MQTT forward failed: port=%s topic=%s err=%v", port, mqttTopic, err)
+	}
+
+	// 4. CLAMP 钳位策略验证
+	clampOut, clampPort := cleanProperties(map[string]any{"pressure": 9999.0}, Config{
+		RangePolicy: "CLAMP",
+		Ranges:      []FieldRange{{Field: "pressure", Min: &minP, Max: &maxP}},
+	})
+	if clampPort != "clean" || clampOut["pressure"] != 2500.0 {
+		t.Fatalf("CLAMP policy failed: port=%s out=%#v", clampPort, clampOut)
+	}
+
+	// 5. 死区去重（Report-by-Exception）与最大静默保活验证
+	dedupNode := plan.ByID["n_dedup"]
+	f1 := validFrame
+	f1.Message.Properties = map[string]any{"pressure": 400.0}
+	if pass := svc.dedup(plan, dedupNode, f1, false); !pass {
+		t.Fatal("first dedup sample must pass")
+	}
+	f2 := f1
+	f2.At += 30_000
+	f2.Message.Properties = map[string]any{"pressure": 403.5} // |403.5 - 400| <= 5.0 -> suppress
+	if pass := svc.dedup(plan, dedupNode, f2, false); pass {
+		t.Fatal("within-deadband sample inside maxSilence must be suppressed")
+	}
+	f3 := f2
+	f3.At = f1.At + 301_000 // > 300s maxSilence -> heartbeat pass
+	if pass := svc.dedup(plan, dedupNode, f3, false); !pass {
+		t.Fatal("sample after maxSilence must pass as keepalive")
+	}
+
+	// 6. Kafka / MQTT 回环防护校验（严禁投递回平台内部上行或控制队列）
+	for _, badKafka := range []string{"fp.raw.ingest", "fp.flow.jobs", "fp.alarm.events", "fp.custom", "bad/topic"} {
+		if err := ValidateKafkaTopic(badKafka); err == nil {
+			t.Fatalf("reserved/invalid Kafka topic %q should be rejected", badKafka)
+		}
+	}
+	for _, goodKafka := range []string{"iot.water.cleaned", "fp.northbound.ods_telemetry"} {
+		if err := ValidateKafkaTopic(goodKafka); err != nil {
+			t.Fatalf("valid Kafka topic %q rejected: %v", goodKafka, err)
+		}
+	}
+	for _, badMQTT := range []string{"/iot/up/t1/p1/d1", "iot/raw/gateway1", "/external/raw/1", "/iot/alarm/raised", "iot/clean/+/data", "iot/clean/#"} {
+		if err := ValidateMQTTTopic(badMQTT); err == nil {
+			t.Fatalf("loop/wildcard MQTT topic %q should be rejected", badMQTT)
+		}
+	}
+	for _, goodMQTT := range []string{"iot/clean/{{productId}}/{{deviceId}}", "northbound/telemetry/water"} {
+		if err := ValidateMQTTTopic(goodMQTT); err != nil {
+			t.Fatalf("valid MQTT topic %q rejected: %v", goodMQTT, err)
+		}
+	}
+}

@@ -2,12 +2,16 @@
 import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
 import { ArrowLeft, BookOpen, FlaskConical, History, Maximize2, Minimize2, Sparkles } from '@lucide/vue'
 import { api, formatTime, notifyError } from '../../api'
+import { useUnsavedGuard } from '../../composables/unsavedGuard.js'
 import { can } from '../../permissions'
 import { useSessionStore } from '../../stores/session'
 import { confirmed } from '../../deleteAction'
 import { UiMessage } from '../../ui/feedback.js'
 import DeviceFilterSelect from '../DeviceFilterSelect.vue'
 
+const props = defineProps({
+  standalone: { type: Boolean, default: false }
+})
 const emit = defineEmits(['close'])
 const session = useSessionStore()
 
@@ -25,7 +29,7 @@ const canAIDraft = computed(
     Boolean(session.capabilities?.modules?.some(m => m.id === 'ai-diagnosis' && m.enabled))
 )
 
-// 1. 典型消防场景模板库
+// 1. 数据清洗与消息转发模板库
 const templateDialog = ref(false)
 const loadingTemplates = ref(false)
 const templates = ref([])
@@ -54,20 +58,20 @@ function importTemplate(tpl) {
   templateDialog.value = false
 }
 
-// 2. AI 自然语言生成联动流草稿
+// 2. AI 自然语言生成数据清洗流转草稿
 const aiDialog = ref(false)
 const aiPrompt = ref('')
 const aiLoading = ref(false)
 const aiExamples = [
-  '当烟感设备烟雾浓度 >= 0.35 时，复核同楼层 60 秒内是否有温感温度 >= 55℃，命中后触发紧急火灾告警并启动云端 AI 根因归因。',
-  '消防管网水压低于 150 kPa 持续 30 秒后触发高危水压欠压告警并推送告警通知；水压恢复至 200 kPa 以上自动恢复消警。',
-  '重点消防设备通信离线后延时等待 90 秒，随后触发高等级通信离线告警并推送告警通知。'
+  '接入水压传感器数据，剔除空值和小于 0 或大于 2500 的异常乱码，把 pressure 乘以 0.001 换算为 pressure_mpa（保留3位小数），发送到 Kafka 主题 iot.water.cleaned。',
+  '对温度传感器上报数据做 ±0.5 度死区去重（每 300 秒保活一次），补充建筑与楼层名称字段后发布到 MQTT 主题 iot/clean/{{productId}}/{{deviceId}}。',
+  '按设备品类分流：水压数据发往 Kafka 主题 iot.ods.water，电气数据发往 iot.ods.electric，其余发往 iot.ods.default。'
 ]
 
 async function generateAIDraft() {
   const text = aiPrompt.value.trim()
   if (text.length < 6 || text.length > 500) {
-    UiMessage.warning('请输入 6–500 字的消防联动需求描述')
+    UiMessage.warning('请输入 6–500 字的数据清洗与转发需求描述')
     return
   }
   aiLoading.value = true
@@ -76,7 +80,7 @@ async function generateAIDraft() {
       method: 'POST',
       body: JSON.stringify({ text })
     })
-    UiMessage.success(`已生成草稿流「${saved?.name || 'AI 联动草稿'}」（默认停用，检查无误后可在标签页启用并部署）`)
+    UiMessage.success(`已生成数据流草稿「${saved?.name || 'AI 数据流'}」（默认停用，确认参数后可在画布启用并部署）`)
     aiDialog.value = false
     aiPrompt.value = ''
     postToNodeRED({ type: 'firepulse:reload-flows', focusFlowId: saved?.id || '' })
@@ -87,37 +91,36 @@ async function generateAIDraft() {
   }
 }
 
-// 3. 自定义模拟报文试运行（联动画布实时角标 + Debug 侧边栏）
+// 3. 自定义模拟报文试运行
 const dryRunDialog = ref(false)
 const dryRunForm = reactive({
   deviceId: '',
   event: '',
   propertiesJson: JSON.stringify(
     {
-      smoke_density: 0.46,
-      temperature: 62.5,
-      pressure: 132.0,
-      battery: 16.0,
-      residual_current: 540.0
+      temperature: 28.6,
+      pressure: 425.0,
+      smoke_density: 0.08,
+      battery: 94.0,
+      raw_hex: 'AA550102',
+      empty_field: ''
     },
     null,
     2
   )
 })
-const lastDryRunTraces = ref([])
 
 function submitCustomDryRun() {
-  let props = {}
+  let parsedProps = {}
   try {
-    props = JSON.parse(dryRunForm.propertiesJson || '{}')
-    if (!props || typeof props !== 'object' || Array.isArray(props)) {
+    parsedProps = JSON.parse(dryRunForm.propertiesJson || '{}')
+    if (!parsedProps || typeof parsedProps !== 'object' || Array.isArray(parsedProps)) {
       throw new Error('属性报文须为 JSON 对象')
     }
   } catch (err) {
     UiMessage.warning(`模拟报文 JSON 格式有误：${err?.message || '请检查语法'}`)
     return
   }
-  lastDryRunTraces.value = []
   postToNodeRED({
     type: 'firepulse:dry-run',
     deviceId: dryRunForm.deviceId || '',
@@ -125,13 +128,13 @@ function submitCustomDryRun() {
     message: {
       deviceId: dryRunForm.deviceId || '',
       messageType: 'PROPERTY_REPORT',
-      properties: props
+      properties: parsedProps
     }
   })
   dryRunDialog.value = false
 }
 
-// 4. 历史运行轨迹查看
+// 4. 转发执行轨迹查看
 const traceDialog = ref(false)
 const loadingTraces = ref(false)
 const traces = ref([])
@@ -167,24 +170,26 @@ function handleFrameMessage(ev) {
     editorDirty.value = Boolean(data.dirty)
   } else if (data.type === 'firepulse:workspace') {
     if (data.activeWorkspace) activeWorkspace.value = String(data.activeWorkspace)
-  } else if (data.type === 'firepulse:dry-run-result') {
-    lastDryRunTraces.value = Array.isArray(data.traces) ? data.traces : []
   }
 }
 
+async function confirmDiscardIfDirty() {
+  if (!editorDirty.value) return true
+  return confirmed(
+    '画布中存在尚未点击「部署生效」的数据流改动，现在离开将丢失未部署修改，确认离开吗？',
+    '未部署修改提醒',
+    {
+      type: 'warning',
+      confirmButtonText: '放弃修改并离开',
+      cancelButtonText: '继续编排'
+    }
+  )
+}
+
+useUnsavedGuard(() => editorDirty.value)
+
 async function handleBack() {
-  if (editorDirty.value) {
-    const ok = await confirmed(
-      '画布中存在尚未点击「部署生效」的节点改动，现在退出将丢失未部署修改，确认返回告警规则列表吗？',
-      '未部署修改提醒',
-      {
-        type: 'warning',
-        confirmButtonText: '放弃修改并返回',
-        cancelButtonText: '继续编排'
-      }
-    )
-    if (!ok) return
-  }
+  if (!(await confirmDiscardIfDirty())) return
   fullscreen.value = false
   emit('close')
 }
@@ -207,47 +212,47 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <section class="nodered-studio" :class="{ 'is-fullscreen': fullscreen }">
+  <section class="nodered-studio" :class="{ 'is-fullscreen': fullscreen, 'is-standalone': props.standalone }">
     <header class="nodered-studio__bar">
       <div class="nodered-studio__left">
-        <ui-button size="small" @click="handleBack"><ArrowLeft />返回规则列表</ui-button>
+        <ui-button v-if="!props.standalone" size="small" @click="handleBack"><ArrowLeft />返回</ui-button>
         <div class="nodered-studio__title">
-          <strong>可视化规则编排工作台</strong>
-          <span class="nodered-studio__badge" :class="{ 'is-ready': editorReady }">
+          <strong>数据流编排（ETL · 清洗转换 · Kafka / MQTT 转发）</strong>
+          <span class="nodered-studio__badge" :class="{ 'is-ready': editorReady, 'is-dirty': editorDirty }">
             {{ editorReady ? (editorDirty ? 'Node-RED · 有未部署改动' : 'Node-RED · 已同步') : '正在加载 Node-RED 引擎…' }}
           </span>
         </div>
       </div>
 
       <div class="nodered-studio__actions">
-        <ui-button v-if="canEditFlows" size="small" @click="openTemplates"><BookOpen />消防场景模板</ui-button>
-        <ui-button v-if="canAIDraft" size="small" @click="aiDialog = true"><Sparkles />AI 生成联动流</ui-button>
+        <ui-button v-if="canEditFlows" size="small" @click="openTemplates"><BookOpen />数据流模板库</ui-button>
+        <ui-button v-if="canAIDraft" size="small" @click="aiDialog = true"><Sparkles />AI 生成数据流</ui-button>
         <ui-button v-if="canEditFlows" size="small" @click="dryRunDialog = true"><FlaskConical />模拟报文试运行</ui-button>
-        <ui-button size="small" @click="openTraceHistory"><History />运行轨迹</ui-button>
+        <ui-button size="small" @click="openTraceHistory"><History />转发轨迹</ui-button>
         <ui-button size="small" @click="fullscreen = !fullscreen">
           <Minimize2 v-if="fullscreen" />
           <Maximize2 v-else />
-          {{ fullscreen ? '退出全屏' : '全屏编排' }}
+          {{ fullscreen ? '退出全屏' : '全屏画布' }}
         </ui-button>
       </div>
     </header>
 
     <div class="nodered-studio__body">
       <div v-if="!editorReady" class="nodered-studio__skeleton">
-        <span>正在初始化 Node-RED 可视化画布与消防业务节点库…</span>
+        <span>正在初始化 Node-RED 数据清洗与消息流转画布…</span>
       </div>
       <iframe
         ref="frameRef"
         class="nodered-studio__frame"
         src="/nodered/index.html"
-        title="FirePulse Node-RED 可视化规则编排器"
+        title="FirePulse Node-RED 数据流编排器"
       />
     </div>
 
-    <!-- 消防典型场景模板弹窗 -->
-    <ui-dialog v-model="templateDialog" title="消防物联网典型联动场景模板库" width="min(780px, 94vw)">
+    <!-- 数据流模板弹窗 -->
+    <ui-dialog v-model="templateDialog" title="设备数据清洗、转换与北向转发模板库" width="min(780px, 94vw)">
       <p class="studio-dialog-tip">
-        选择一个消防标准场景一键导入为新的 Node-RED 工作区标签页（默认草稿态，可按现场阈值与设备调整后点击右上角「部署生效」）。
+        选择常用数据流模板一键导入为新的 Node-RED 工作区标签页（默认草稿态，调整字段规则或目标 Kafka / MQTT Topic 后点击右上角「部署生效」即可运行）。
       </p>
       <div v-loading="loadingTemplates" class="tpl-grid">
         <article v-for="item in templates" :key="item.id" class="tpl-card">
@@ -261,17 +266,17 @@ onBeforeUnmount(() => {
             <ui-button type="primary" size="small" @click="importTemplate(item)">导入到画布</ui-button>
           </div>
         </article>
-        <ui-empty v-if="!loadingTemplates && !templates.length" description="暂无可用场景模板" />
+        <ui-empty v-if="!loadingTemplates && !templates.length" description="暂无可用数据流模板" />
       </div>
       <template #footer>
         <ui-button @click="templateDialog = false">关闭</ui-button>
       </template>
     </ui-dialog>
 
-    <!-- AI 自然语言生成联动流弹窗 -->
-    <ui-dialog v-model="aiDialog" title="AI 智能生成消防联动流草稿" width="min(640px, 94vw)">
+    <!-- AI 自然语言生成数据流弹窗 -->
+    <ui-dialog v-model="aiDialog" title="AI 智能生成数据清洗与转发流" width="min(640px, 94vw)">
       <p class="studio-dialog-tip">
-        描述触发设备/指标、空间复核或持续防抖条件以及后续告警/通知/AI 归因动作（6–500 字），生成后自动以停用草稿页载入 Node-RED 画布。
+        描述接入数据源、清洗/去重/单位换算/条件分流逻辑以及要转发的目标 Kafka 或 MQTT Topic（6–500 字），生成后自动以草稿标签页载入画布。
       </p>
       <div class="ai-example-list">
         <button
@@ -289,7 +294,7 @@ onBeforeUnmount(() => {
         type="textarea"
         :rows="4"
         maxlength="500"
-        placeholder="例如：烟感浓度 >= 0.35 且同楼层 60 秒内温感温度 >= 55℃ 时触发紧急火灾告警，并启动云端 AI 根因归因。"
+        placeholder="例如：剔除水压遥测中的空值和负数异常值，将 pressure 乘以 0.001 转为 MPa，发送到 Kafka 主题 iot.water.cleaned。"
       />
       <template #footer>
         <ui-button @click="aiDialog = false">取消</ui-button>
@@ -305,21 +310,21 @@ onBeforeUnmount(() => {
     </ui-dialog>
 
     <!-- 自定义模拟报文试运行弹窗 -->
-    <ui-dialog v-model="dryRunDialog" title="自定义模拟报文试运行 (Dry-Run)" width="min(600px, 94vw)">
+    <ui-dialog v-model="dryRunDialog" title="注入模拟设备报文试运行 (Dry-Run)" width="min(600px, 94vw)">
       <p class="studio-dialog-tip">
-        提示：直接点击画布上任意「消防触发器」节点左侧的方形按钮即可用默认样例一键试运行；如需指定真实设备或自定义测点数值，可在此处注入：
+        提示：直接点击画布上任意「数据源输入」节点左侧的方钮即可一键试运行；如需验证特定脏数据剔除、单位换算或分支路由效果，可在下方自定义输入 JSON：
       </p>
       <div class="dryrun-form">
         <div class="dryrun-field">
-          <label>模拟关联设备（可选，自动带入所属产品与楼层点位）</label>
-          <DeviceFilterSelect v-model="dryRunForm.deviceId" placeholder="不限设备（使用虚拟模拟设备）" />
+          <label>模拟来源设备（可选，用于注入真实产品、品类与建筑楼层元数据）</label>
+          <DeviceFilterSelect v-model="dryRunForm.deviceId" placeholder="不指定（使用虚拟测试设备）" />
         </div>
         <div class="dryrun-field">
-          <label>状态/告警事件码（可选，用于在线状态或告警事件触发器）</label>
-          <ui-input v-model="dryRunForm.event" placeholder="留空按触发器默认；如 OFFLINE / ACTIVE / ACKED" />
+          <label>状态事件码（可选，仅「上下线状态流」输入节点使用）</label>
+          <ui-input v-model="dryRunForm.event" placeholder="留空默认；如 ONLINE / OFFLINE" />
         </div>
         <div class="dryrun-field">
-          <label>模拟遥测属性 JSON</label>
+          <label>模拟输入属性 JSON（可在右侧 Node-RED 调试栏查看清洗/转换前后对比）</label>
           <ui-input v-model="dryRunForm.propertiesJson" type="textarea" :rows="7" />
         </div>
       </div>
@@ -329,42 +334,42 @@ onBeforeUnmount(() => {
       </template>
     </ui-dialog>
 
-    <!-- 历史运行轨迹弹窗 -->
-    <ui-dialog v-model="traceDialog" title="联动流节点执行轨迹" width="min(860px, 95vw)">
+    <!-- 历史转发轨迹弹窗 -->
+    <ui-dialog v-model="traceDialog" title="数据流转发执行轨迹" width="min(860px, 95vw)">
       <div class="trace-toolbar">
-        <small>显示当前工作区或租户最近持久化的真实运行轨迹（试运行轨迹实时展示于 Node-RED 右侧「调试」边栏与节点下方状态角标）。</small>
+        <small>显示当前工作区或租户最近持久化的北向输出与异常轨迹（单步清洗/转换调试详情实时展示于 Node-RED 右侧「调试」边栏）。</small>
         <ui-button size="small" :loading="loadingTraces" @click="openTraceHistory">刷新轨迹</ui-button>
       </div>
       <ui-table v-loading="loadingTraces" :data="traces" max-height="420">
         <ui-table-column label="时间" width="168">
           <template #default="{ row }">{{ formatTime(row.at) }}</template>
         </ui-table-column>
-        <ui-table-column label="联动流 / 节点" min-width="180">
+        <ui-table-column label="数据流 / 节点" min-width="180">
           <template #default="{ row }">
             <b>{{ row.nodeId }}</b>
             <small class="subline">{{ row.flowId }}</small>
           </template>
         </ui-table-column>
-        <ui-table-column label="设备" min-width="130">
+        <ui-table-column label="来源设备" min-width="130">
           <template #default="{ row }">{{ row.deviceId || '—' }}</template>
         </ui-table-column>
-        <ui-table-column label="命中端口" width="120">
+        <ui-table-column label="结果端口" width="120">
           <template #default="{ row }">
             <ui-tag :type="row.error ? 'danger' : row.port ? 'success' : 'info'" round>
-              {{ row.error ? '异常' : row.port || '未放行' }}
+              {{ row.error ? '失败' : row.port || '已过滤' }}
             </ui-tag>
           </template>
         </ui-table-column>
         <ui-table-column label="耗时" width="96">
           <template #default="{ row }">{{ row.micros ?? 0 }} μs</template>
         </ui-table-column>
-        <ui-table-column label="详情 / 错误" min-width="210" show-overflow-tooltip>
+        <ui-table-column label="输出载荷 / 错误" min-width="210" show-overflow-tooltip>
           <template #default="{ row }">
             <span v-if="row.error" class="trace-err">{{ row.error }}</span>
             <span v-else>{{ JSON.stringify(row.output || row.input || {}) }}</span>
           </template>
         </ui-table-column>
-        <template #empty><ui-empty description="暂无已记录的生产运行轨迹" /></template>
+        <template #empty><ui-empty description="暂无已记录的北向输出轨迹" /></template>
       </ui-table>
       <template #footer>
         <ui-button @click="traceDialog = false">关闭</ui-button>
@@ -378,12 +383,17 @@ onBeforeUnmount(() => {
   display: flex;
   flex-direction: column;
   height: calc(100vh - 116px);
-  min-height: 620px;
+  min-height: 600px;
   background: #ffffff;
   border: 1px solid var(--border-subtle, #e2e8f0);
   border-radius: 12px;
   overflow: hidden;
-  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.06);
+}
+
+.nodered-studio.is-standalone {
+  flex: 1;
+  height: auto;
+  min-height: 0;
 }
 
 .nodered-studio.is-fullscreen {
@@ -400,7 +410,7 @@ onBeforeUnmount(() => {
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  padding: 8px 14px;
+  padding: 8px 16px;
   background: #f8fafc;
   border-bottom: 1px solid #e2e8f0;
   flex-wrap: wrap;
@@ -434,6 +444,11 @@ onBeforeUnmount(() => {
 .nodered-studio__badge.is-ready {
   background: #dcfce7;
   color: #166534;
+}
+
+.nodered-studio__badge.is-dirty {
+  background: #fef3c7;
+  color: #b45309;
 }
 
 .nodered-studio__actions {

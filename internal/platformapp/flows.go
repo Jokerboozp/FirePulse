@@ -21,7 +21,8 @@ func (a *app) startFlows() {
 		}
 		return
 	}
-	s := &ruleflow.Service{MaxNodes: a.cfg.MaxNodes, MaxHops: a.cfg.MaxHops, Engine: a.engine, DB: a.postgresRepo.DB(), Command: a.flowCommand}
+	s := &ruleflow.Service{MaxNodes: a.cfg.MaxNodes, MaxHops: a.cfg.MaxHops, DevMode: a.cfg.DevMode, Engine: a.engine, DB: a.postgresRepo.DB(), Command: a.flowCommand}
+	a.closers = append(a.closers, s.Close)
 	if a.plane != nil {
 		s.Cache = a.plane.cache
 		s.WriteTrace = a.plane.history.WriteTrace
@@ -41,11 +42,33 @@ func (a *app) startFlows() {
 			return e
 		}
 		tenant := f.Message.TenantID
-		if c.Mode == "MQTT" && a.mqttClient != nil {
-			return a.mqttClient.Publish(ctx, "fp/northbound/"+tenant+"/"+c.URL, b, 1, false)
+		if c.Mode == "MQTT" {
+			if a.mqttClient == nil {
+				return errors.New("平台默认 MQTT 服务未启用，请在节点中填写外部 MQTT Broker 地址")
+			}
+			topic := c.Topic
+			if topic == "" {
+				topic = "fp/northbound/" + tenant + "/" + c.URL
+			}
+			qos := byte(0)
+			if c.QoS == 1 {
+				qos = 1
+			}
+			return a.mqttClient.Publish(ctx, topic, b, qos, c.Retained)
 		}
-		if c.Mode == "KAFKA" && a.plane != nil {
-			return a.plane.stream.Send(ctx, "fp.northbound."+tenant+"."+c.URL, model.DeviceKey(tenant, f.Message.DeviceID), b)
+		if c.Mode == "KAFKA" {
+			if a.plane == nil {
+				return errors.New("单机模式未启用内置 Kafka，请在节点中填写外部 Kafka Brokers 地址")
+			}
+			topic := c.Topic
+			if topic == "" {
+				topic = "fp.northbound." + tenant + "." + c.URL
+			}
+			key := c.KeyTemplate
+			if key == "" {
+				key = model.DeviceKey(tenant, f.Message.DeviceID)
+			}
+			return a.plane.stream.Send(ctx, topic, key, b)
 		}
 		return errors.New("桥接服务未启用")
 	}

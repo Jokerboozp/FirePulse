@@ -110,9 +110,9 @@ func allowsRoute(p map[string]bool, method, path string) bool {
 	}
 	if strings.HasPrefix(path, "/api/v1/rule-flows/nodered/") {
 		if method == "GET" || path == "/api/v1/rule-flows/nodered/settings/user" {
-			return p["menu:rules"]
+			return p["menu:dataFlows"]
 		}
-		return p["menu:rules"] && p["POST /api/v1/rule-flows"]
+		return p["menu:dataFlows"] && p["POST /api/v1/rule-flows"]
 	}
 	if path == "/api/v1/device-registry/:id/verification" {
 		return p["menu:devices"]

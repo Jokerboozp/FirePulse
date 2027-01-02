@@ -149,7 +149,7 @@ func (s *Server) nodeREDPublicMetadata(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case path == "/theme":
 		write(w, http.StatusOK, map[string]any{
-			"header": map[string]any{"title": "FirePulse 消防物联网规则编排"},
+			"header": map[string]any{"title": "FirePulse 数据流编排 · ETL 与北向转发"},
 		})
 	case strings.HasPrefix(path, "/locales/"):
 		write(w, http.StatusOK, map[string]any{})
@@ -205,10 +205,10 @@ func (s *Server) nodeREDSettings(w http.ResponseWriter, r *http.Request) {
 		"editorTheme": map[string]any{
 			"languages": []string{"zh-CN", "en-US"},
 			"page": map[string]any{
-				"title": "FirePulse 规则引擎 · Node-RED 可视化编排",
+				"title": "FirePulse 数据流编排 · Node-RED",
 			},
 			"header": map[string]any{
-				"title": "FirePulse 消防物联网规则编排",
+				"title": "FirePulse 设备数据清洗、转换与流转编排",
 			},
 			"deployButton": map[string]any{
 				"type":  "simple",
@@ -268,28 +268,16 @@ func (s *Server) nodeREDNodes(w http.ResponseWriter, r *http.Request) {
 	types := []string{
 		"trigger.telemetry",
 		"trigger.device_state",
-		"trigger.alarm_event",
 		"trigger.cron",
+		"flow.clean",
+		"flow.dedup",
+		"flow.transform",
 		"logic.filter",
 		"logic.switch",
 		"logic.window",
-		"logic.spatial_check",
-		"flow.delay",
-		"flow.transform",
-		"action.alarm",
-		"action.northbound",
-	}
-	if s.plugins.Enabled("cameras") {
-		types = append(types, "action.camera")
-	}
-	canCmd := !c.ManagedUser || slices.Contains(c.Permissions, "POST /api/v2/device-access-profiles/:id/devices/:deviceId/commands")
-	if c.ManagedUser {
-		if granted, ok := r.Context().Value(permissionsKey{}).(map[string]bool); ok {
-			canCmd = granted["POST /api/v2/device-access-profiles/:id/devices/:deviceId/commands"]
-		}
-	}
-	if canCmd {
-		types = append(types, "action.device_cmd")
+		"output.kafka",
+		"output.mqtt",
+		"output.http",
 	}
 	if strings.Contains(r.Header.Get("Accept"), "text/html") {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
@@ -590,12 +578,12 @@ func defaultDryRunProperties(trigger ruleflow.Node) map[string]any {
 		return map[string]any{"alarmStatus": ev, "alarmType": "FIRE", "alarmLevel": "CRITICAL"}
 	default:
 		return map[string]any{
-			"temperature":      68.0,
-			"smoke_density":    0.45,
-			"pressure":         135.0,
-			"battery":          18.0,
-			"residual_current": 560.0,
-			"cable_temp":       72.0,
+			"temperature":      28.6,
+			"smoke_density":    0.12,
+			"pressure":         420.0,
+			"battery":          92.0,
+			"residual_current": 125.0,
+			"raw_hex":          "AA550102",
 		}
 	}
 }
@@ -618,8 +606,11 @@ func (s *Server) validateFlowNodes(ctx context.Context, c auth.Claims, tenant st
 				}
 			}
 		}
-		if n.Type == "action.northbound" && isAIDraft {
-			return fmt.Errorf("AI 草稿禁止外部请求")
+		if (n.Type == "action.northbound" || n.Type == "output.http") && isAIDraft {
+			return fmt.Errorf("AI 草稿禁止自动配置外部 HTTP 请求")
+		}
+		if (n.Type == "output.kafka" || n.Type == "output.mqtt") && isAIDraft && strings.TrimSpace(n.Config.Brokers) != "" {
+			return fmt.Errorf("AI 草稿禁止自动填写外部自定义 Broker 地址")
 		}
 		if n.Type == "action.camera" && !s.plugins.Enabled("cameras") {
 			return fmt.Errorf("视频模块未启用")
@@ -641,7 +632,7 @@ func (s *Server) verifyNodeREDToken(ctx context.Context, rawToken string) (auth.
 	}
 	if claimsValue.TokenUse == "user" {
 		user, permissions, access, err := s.managedIdentity(ctx, claimsValue)
-		if err != nil || !permissions["menu:rules"] {
+		if err != nil || !permissions["menu:dataFlows"] {
 			return auth.Claims{}, false
 		}
 		scope := access.scopeFor(user, permissions, claimsValue.TenantID)

@@ -28,6 +28,10 @@ export const pageGuide = {
     title: '协议开发',
     sub: '上传基于 Go Protocol SDK 本地预编译打包的协议包（.zip），校验样例后发布版本。'
   },
+  dataFlows: {
+    title: '数据流编排',
+    sub: '通过 Node-RED 可视化画布对设备数据进行清洗、去重、转换、条件过滤，并实时转发至 Kafka、MQTT 或 HTTP。'
+  },
   devices: {
     title: '设备管理',
     sub: '复用已验证的设备模板，单台或批量登记并跟踪现场配置与真实验收。'

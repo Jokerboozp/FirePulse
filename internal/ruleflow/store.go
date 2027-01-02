@@ -20,26 +20,29 @@ type Service struct {
 	Send              func(context.Context, Config, Frame) error
 	OnTrace           func(string, Trace)
 	MaxNodes, MaxHops int
+	DevMode           bool
 	dirty             map[string]Frame
 	WriteTrace        func(context.Context, string, Trace) error
 	ReadTraces        func(context.Context, string, string) ([]Trace, error)
 
-	metaMu  sync.RWMutex
-	meta    map[string]metadata
-	Engine  *core.Engine
-	DB      *gorm.DB
-	Cache   *redis.Client
-	Command func(context.Context, string, string, model.DeviceCommand) (model.DeviceCommand, error)
-	plans   atomic.Pointer[map[string][]*Plan]
-	refresh sync.Mutex
-	state   sync.Mutex
-	windows map[string]window
-	shadows map[string]map[string]Frame
+	metaMu     sync.RWMutex
+	meta       map[string]metadata
+	Engine     *core.Engine
+	DB         *gorm.DB
+	Cache      *redis.Client
+	Command    func(context.Context, string, string, model.DeviceCommand) (model.DeviceCommand, error)
+	plans      atomic.Pointer[map[string][]*Plan]
+	refresh    sync.Mutex
+	state      sync.Mutex
+	windows    map[string]window
+	dedups     map[string]dedupState
+	shadows    map[string]map[string]Frame
+	forwarders forwarderPool
 }
 
 func (s *Service) ID() string        { return "rule-flow" }
-func (s *Service) Name() string      { return "可视化流编排" }
-func (s *Service) MenuIDs() []string { return nil }
+func (s *Service) Name() string      { return "数据流编排" }
+func (s *Service) MenuIDs() []string { return []string{"dataFlows"} }
 func (s *Service) ReadOnlyTools() []plugin.ReadOnlyToolSpec {
 	access := func(ctx context.Context) (string, error) {
 		c, ok := auth.ClaimsFromContext(ctx)

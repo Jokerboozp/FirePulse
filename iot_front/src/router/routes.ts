@@ -32,6 +32,7 @@ export const PAGES: PageRouteDef[] = [
   { name: 'devices', linkable: true },
   { name: 'products', linkable: true },
   { name: 'protocols', linkable: true },
+  { name: 'dataFlows', layout: 'full' },
   { name: 'integration', linkable: true },
   { name: 'ai', linkable: true, layout: 'full' },
   { name: 'knowledge', linkable: true },

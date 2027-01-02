@@ -256,9 +256,75 @@ var outbound = &http.Client{
 	CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 }
 
+var outboundDev = &http.Client{
+	Timeout:       8 * time.Second,
+	CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+}
+
 func (s *Service) act(ctx context.Context, p *Plan, n Node, f *Frame) (string, error) {
 	c, m := n.Config, f.Message
 	switch n.Type {
+	case "output.kafka":
+		topic := strings.TrimSpace(f.render(c.Topic))
+		if err := ValidateKafkaTopic(topic); err != nil {
+			return "fail", err
+		}
+		key := strings.TrimSpace(f.render(c.KeyTemplate))
+		if key == "" {
+			key = model.DeviceKey(m.TenantID, m.DeviceID)
+		}
+		payload, err := json.Marshal(f.OutboundPayload(c.Envelope))
+		if err != nil {
+			return "fail", err
+		}
+		if strings.TrimSpace(c.Brokers) != "" {
+			if err := s.publishExternalKafka(ctx, c.Brokers, topic, key, payload); err != nil {
+				return "fail", err
+			}
+			return "success", nil
+		}
+		if s.Send == nil {
+			return "fail", errors.New("平台 Kafka 通道未启用，请填写目标 Kafka Brokers")
+		}
+		cfg := c
+		cfg.Mode = "KAFKA"
+		cfg.Topic = topic
+		cfg.KeyTemplate = key
+		if err := s.Send(ctx, cfg, *f); err != nil {
+			return "fail", err
+		}
+		return "success", nil
+	case "output.mqtt":
+		topic := strings.TrimSpace(f.render(c.Topic))
+		if err := ValidateMQTTTopic(topic); err != nil {
+			return "fail", err
+		}
+		payload, err := json.Marshal(f.OutboundPayload(c.Envelope))
+		if err != nil {
+			return "fail", err
+		}
+		qos := byte(0)
+		if c.QoS == 1 {
+			qos = 1
+		}
+		if strings.TrimSpace(c.Brokers) != "" {
+			if err := s.publishExternalMQTT(ctx, c.Brokers, c.Username, c.Password, topic, qos, c.Retained, payload); err != nil {
+				return "fail", err
+			}
+			return "success", nil
+		}
+		if s.Send == nil {
+			return "fail", errors.New("平台 MQTT 通道未启用，请填写目标 MQTT Broker")
+		}
+		cfg := c
+		cfg.Mode = "MQTT"
+		cfg.Topic = topic
+		if err := s.Send(ctx, cfg, *f); err != nil {
+			return "fail", err
+		}
+		return "success", nil
+	case "output.http":
+		return s.sendHTTP(ctx, p, n, f)
 	case "action.alarm":
 		r := model.AlarmRule{TenantID: p.Tenant, ID: "flow_" + p.ID + "_" + n.ID, Level: c.Level, AlarmType: c.AlarmType, Name: p.Name, Description: f.render(c.Title)}
 		if c.Mode == "RECOVER" {
@@ -334,42 +400,55 @@ func (s *Service) act(ctx context.Context, p *Plan, n Node, f *Frame) (string, e
 			}
 			return "success", nil
 		}
-		b, e := json.Marshal(f.OutboundPayload(c.Envelope))
-		if e != nil {
-			return "fail", e
-		}
-		req, e := http.NewRequestWithContext(ctx, http.MethodPost, c.URL, bytes.NewReader(b))
-		if e != nil {
-			return "fail", e
-		}
-		for hk, hv := range c.Headers {
-			hk = http.CanonicalHeaderKey(strings.TrimSpace(hk))
-			if hk == "" || slices.Contains([]string{"Host", "Content-Length", "Transfer-Encoding", "Connection"}, hk) {
-				continue
-			}
-			req.Header.Set(hk, f.render(hv))
-		}
-		req.Header.Set("Content-Type", "application/json")
-		req.Header.Set("X-FirePulse-Flow-Id", p.ID)
-		req.Header.Set("X-FirePulse-Device-Id", m.DeviceID)
-		if f.AlarmID != "" {
-			req.Header.Set("X-FirePulse-Alarm-Id", f.AlarmID)
-		}
-		if f.taskID != "" {
-			req.Header.Set("Idempotency-Key", f.taskID+"-"+n.ID)
-		}
-		resp, e := outbound.Do(req)
-		if e != nil {
-			return "fail", errors.New("Webhook 连接失败")
-		}
-		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
-		resp.Body.Close()
-		if resp.StatusCode/100 != 2 {
-			return "fail", fmt.Errorf("HTTP %d", resp.StatusCode)
-		}
-		return "success", nil
+		return s.sendHTTP(ctx, p, n, f)
 	}
 	return "out", nil
+}
+
+func (s *Service) sendHTTP(ctx context.Context, p *Plan, n Node, f *Frame) (string, error) {
+	c, m := n.Config, f.Message
+	b, e := json.Marshal(f.OutboundPayload(c.Envelope))
+	if e != nil {
+		return "fail", e
+	}
+	method := strings.ToUpper(strings.TrimSpace(c.Method))
+	if method == "" {
+		method = http.MethodPost
+	}
+	req, e := http.NewRequestWithContext(ctx, method, c.URL, bytes.NewReader(b))
+	if e != nil {
+		return "fail", e
+	}
+	for hk, hv := range c.Headers {
+		hk = http.CanonicalHeaderKey(strings.TrimSpace(hk))
+		if hk == "" || slices.Contains([]string{"Host", "Content-Length", "Transfer-Encoding", "Connection"}, hk) {
+			continue
+		}
+		req.Header.Set(hk, f.render(hv))
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-FirePulse-Flow-Id", p.ID)
+	req.Header.Set("X-FirePulse-Device-Id", m.DeviceID)
+	if f.AlarmID != "" {
+		req.Header.Set("X-FirePulse-Alarm-Id", f.AlarmID)
+	}
+	if f.taskID != "" {
+		req.Header.Set("Idempotency-Key", f.taskID+"-"+n.ID)
+	}
+	client := outbound
+	if s.DevMode {
+		client = outboundDev
+	}
+	resp, e := client.Do(req)
+	if e != nil {
+		return "fail", errors.New("HTTP 接收端连接失败")
+	}
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+	resp.Body.Close()
+	if resp.StatusCode/100 != 2 {
+		return "fail", fmt.Errorf("HTTP %d", resp.StatusCode)
+	}
+	return "success", nil
 }
 
 type queuedTask struct {
