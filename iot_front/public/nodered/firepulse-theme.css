@@ -171,7 +171,8 @@ html, body, #red-ui-editor {
 }
 
 #red-ui-workspace-tabs li.red-ui-tab a.red-ui-tab-label {
-  padding-right: 28px !important;
+  margin-right: 22px !important;
+  padding-right: 10px !important;
 }
 
 #red-ui-workspace-tabs li.red-ui-tab svg.red-ui-flow-tab-changed {

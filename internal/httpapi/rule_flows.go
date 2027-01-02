@@ -133,7 +133,8 @@ func (s *Server) flowRequest(w http.ResponseWriter, r *http.Request) {
 		}
 		for i, n := range f.Nodes {
 			l := layers[n.ID]
-			f.Nodes[i].Position = map[string]float64{"x": float64(40 + l*240), "y": float64(60 + counts[l]*140)}
+			// Node-RED 以 (x, y) 作为节点中心点坐标；首列预留 200px 避免长中文标题与左侧试运行方钮超出画布左边界。
+			f.Nodes[i].Position = map[string]float64{"x": float64(200 + l*270), "y": float64(150 + counts[l]*110)}
 			counts[l]++
 		}
 	case "/status":

@@ -66,9 +66,43 @@ func ToNodeRED(flows []Flow) (string, []map[string]any) {
 			"info":     f.Description,
 		}
 		items = append(items, tab)
+
+		coords := make([][2]float64, len(f.Nodes))
+		var shiftX, shiftY float64
+		for idx, n := range f.Nodes {
+			x := n.Position["x"]
+			y := n.Position["y"]
+			if x == 0 && y == 0 {
+				x = float64(200 + (idx%4)*270)
+				y = float64(150 + (idx/4)*110)
+			}
+			coords[idx] = [2]float64{x, y}
+			// Node-RED 节点以 (x, y) 为中心渲染，输入节点左侧还带有试运行方钮，需保证中心坐标留足左上安全边距。
+			minSafeX := 140.0
+			if strings.HasPrefix(n.Type, "trigger.") {
+				minSafeX = 185.0
+			}
+			if needX := minSafeX - x; needX > shiftX {
+				shiftX = needX
+			}
+			if needY := 90.0 - y; needY > shiftY {
+				shiftY = needY
+			}
+		}
+
 		for _, extra := range f.Extras {
 			cloned := maps.Clone(extra)
 			cloned["z"] = f.ID
+			if shiftX > 0 {
+				if _, ok := cloned["x"]; ok {
+					cloned["x"] = floatVal(cloned, "x") + shiftX
+				}
+			}
+			if shiftY > 0 {
+				if _, ok := cloned["y"]; ok {
+					cloned["y"] = floatVal(cloned, "y") + shiftY
+				}
+			}
 			items = append(items, cloned)
 		}
 		edgesBySource := map[string][]Edge{}
@@ -92,12 +126,8 @@ func ToNodeRED(flows []Flow) (string, []map[string]any) {
 					wires[0] = append(wires[0], e.Target)
 				}
 			}
-			x := n.Position["x"]
-			y := n.Position["y"]
-			if x == 0 && y == 0 {
-				x = float64(140 + (idx%4)*240)
-				y = float64(100 + (idx/4)*120)
-			}
+			x := coords[idx][0] + shiftX
+			y := coords[idx][1] + shiftY
 			item := flattenNodeToNodeRED(f.ID, n, x, y, len(ports), wires)
 			items = append(items, item)
 		}
@@ -788,8 +818,8 @@ func BuiltinSceneTemplates() []SceneTemplate {
 				Description: "清洗空值与越界乱码 → 单位换算与空间元数据富化 → 写入 Kafka",
 				Status:      "DISABLED",
 				Nodes: []Node{
-					{ID: "n_in", Type: "trigger.telemetry", Name: "全量设备遥测接入", Position: map[string]float64{"x": 130, "y": 160}},
-					{ID: "n_clean", Type: "flow.clean", Name: "空值与量程越界清洗", Position: map[string]float64{"x": 380, "y": 160}, Config: Config{
+					{ID: "n_in", Type: "trigger.telemetry", Name: "全量设备遥测接入", Position: map[string]float64{"x": 200, "y": 160}},
+					{ID: "n_clean", Type: "flow.clean", Name: "空值与量程越界清洗", Position: map[string]float64{"x": 470, "y": 160}, Config: Config{
 						DropNulls:   true,
 						DropFields:  []string{"raw_hex", "debug_seq"},
 						RangePolicy: "DROP_MSG",
@@ -798,7 +828,7 @@ func BuiltinSceneTemplates() []SceneTemplate {
 							{Field: "pressure", Min: floatPtr(0), Max: floatPtr(2500)},
 						},
 					}},
-					{ID: "n_xf", Type: "flow.transform", Name: "单位换算与空间标签注入", Position: map[string]float64{"x": 640, "y": 130}, Config: Config{
+					{ID: "n_xf", Type: "flow.transform", Name: "单位换算与空间标签注入", Position: map[string]float64{"x": 740, "y": 150}, Config: Config{
 						Computes: []FieldCompute{
 							{Target: "pressure_mpa", Source: "pressure", Scale: 0.001, Round: intPtr(3)},
 							{Target: "residual_current_a", Source: "residual_current", Scale: 0.001, Round: intPtr(3)},
@@ -808,7 +838,7 @@ func BuiltinSceneTemplates() []SceneTemplate {
 							"floor":    "{{floorName}}",
 						},
 					}},
-					{ID: "n_kafka", Type: "output.kafka", Name: "写入 Kafka 清洗主题", Position: map[string]float64{"x": 910, "y": 130}, Config: Config{
+					{ID: "n_kafka", Type: "output.kafka", Name: "写入 Kafka 清洗主题", Position: map[string]float64{"x": 1010, "y": 150}, Config: Config{
 						Topic:       "iot.telemetry.cleaned",
 						KeyTemplate: "{{deviceId}}",
 						Envelope:    true,
@@ -831,13 +861,13 @@ func BuiltinSceneTemplates() []SceneTemplate {
 				Description: "温度变化 >= 0.5℃ 或每 5 分钟保活放行一次 → 发布至 MQTT",
 				Status:      "DISABLED",
 				Nodes: []Node{
-					{ID: "n_in", Type: "trigger.telemetry", Name: "温感/烟感遥测接入", Position: map[string]float64{"x": 140, "y": 160}},
-					{ID: "n_rbe", Type: "flow.dedup", Name: "温度死区 ±0.5℃ 去重", Position: map[string]float64{"x": 400, "y": 160}, Config: Config{
+					{ID: "n_in", Type: "trigger.telemetry", Name: "温感/烟感遥测接入", Position: map[string]float64{"x": 200, "y": 160}},
+					{ID: "n_rbe", Type: "flow.dedup", Name: "温度死区 ±0.5℃ 去重", Position: map[string]float64{"x": 470, "y": 160}, Config: Config{
 						Property:   "temperature",
 						Deadband:   0.5,
 						MaxSilence: 300,
 					}},
-					{ID: "n_mqtt", Type: "output.mqtt", Name: "发布至下游 MQTT", Position: map[string]float64{"x": 670, "y": 160}, Config: Config{
+					{ID: "n_mqtt", Type: "output.mqtt", Name: "发布至下游 MQTT", Position: map[string]float64{"x": 740, "y": 160}, Config: Config{
 						Topic:    "iot/cleaned/{{productId}}/{{deviceId}}",
 						QoS:      1,
 						Envelope: true,
@@ -859,17 +889,17 @@ func BuiltinSceneTemplates() []SceneTemplate {
 				Description: "按品类与测点多路分流写入不同 Kafka Topic",
 				Status:      "DISABLED",
 				Nodes: []Node{
-					{ID: "n_in", Type: "trigger.telemetry", Name: "汇聚设备上报", Position: map[string]float64{"x": 130, "y": 180}},
-					{ID: "n_clean", Type: "flow.clean", Name: "清理空值字段", Position: map[string]float64{"x": 360, "y": 180}, Config: Config{DropNulls: true}},
-					{ID: "n_sw", Type: "logic.switch", Name: "按品类分流路由", Position: map[string]float64{"x": 600, "y": 180}, Config: Config{
+					{ID: "n_in", Type: "trigger.telemetry", Name: "汇聚设备上报", Position: map[string]float64{"x": 200, "y": 180}},
+					{ID: "n_clean", Type: "flow.clean", Name: "清理空值字段", Position: map[string]float64{"x": 450, "y": 180}, Config: Config{DropNulls: true}},
+					{ID: "n_sw", Type: "logic.switch", Name: "按品类分流路由", Position: map[string]float64{"x": 700, "y": 180}, Config: Config{
 						Cases: []string{
 							`deviceCategory == "water_pressure"`,
 							`deviceCategory == "electrical_fire"`,
 						},
 					}},
-					{ID: "n_k1", Type: "output.kafka", Name: "水系统主题", Position: map[string]float64{"x": 870, "y": 100}, Config: Config{Topic: "iot.ods.water", KeyTemplate: "{{deviceId}}", Envelope: true}},
-					{ID: "n_k2", Type: "output.kafka", Name: "电气监控主题", Position: map[string]float64{"x": 870, "y": 180}, Config: Config{Topic: "iot.ods.electrical", KeyTemplate: "{{deviceId}}", Envelope: true}},
-					{ID: "n_k3", Type: "output.kafka", Name: "通用烟感/其他主题", Position: map[string]float64{"x": 870, "y": 260}, Config: Config{Topic: "iot.ods.general", KeyTemplate: "{{deviceId}}", Envelope: true}},
+					{ID: "n_k1", Type: "output.kafka", Name: "水系统主题", Position: map[string]float64{"x": 970, "y": 100}, Config: Config{Topic: "iot.ods.water", KeyTemplate: "{{deviceId}}", Envelope: true}},
+					{ID: "n_k2", Type: "output.kafka", Name: "电气监控主题", Position: map[string]float64{"x": 970, "y": 180}, Config: Config{Topic: "iot.ods.electrical", KeyTemplate: "{{deviceId}}", Envelope: true}},
+					{ID: "n_k3", Type: "output.kafka", Name: "通用烟感/其他主题", Position: map[string]float64{"x": 970, "y": 260}, Config: Config{Topic: "iot.ods.general", KeyTemplate: "{{deviceId}}", Envelope: true}},
 				},
 				Edges: []Edge{
 					{ID: "e1", Source: "n_in", Port: "out", Target: "n_clean"},
@@ -890,8 +920,8 @@ func BuiltinSceneTemplates() []SceneTemplate {
 				Description: "合规数据与越界脏数据双路隔离投递",
 				Status:      "DISABLED",
 				Nodes: []Node{
-					{ID: "n_in", Type: "trigger.telemetry", Name: "传感器原始遥测", Position: map[string]float64{"x": 140, "y": 170}},
-					{ID: "n_clean", Type: "flow.clean", Name: "物理量程合规校验", Position: map[string]float64{"x": 400, "y": 170}, Config: Config{
+					{ID: "n_in", Type: "trigger.telemetry", Name: "传感器原始遥测", Position: map[string]float64{"x": 200, "y": 170}},
+					{ID: "n_clean", Type: "flow.clean", Name: "物理量程合规校验", Position: map[string]float64{"x": 470, "y": 170}, Config: Config{
 						DropNulls:   true,
 						RangePolicy: "DROP_MSG",
 						Ranges: []FieldRange{
@@ -899,8 +929,8 @@ func BuiltinSceneTemplates() []SceneTemplate {
 							{Field: "battery", Min: floatPtr(0), Max: floatPtr(100)},
 						},
 					}},
-					{ID: "n_ok", Type: "output.kafka", Name: "合规数据 → 正式 Topic", Position: map[string]float64{"x": 690, "y": 120}, Config: Config{Topic: "iot.telemetry.valid", KeyTemplate: "{{deviceId}}", Envelope: true}},
-					{ID: "n_bad", Type: "output.kafka", Name: "越界脏数据 → 隔离 Topic", Position: map[string]float64{"x": 690, "y": 230}, Config: Config{Topic: "iot.telemetry.quarantine", KeyTemplate: "{{deviceId}}", Envelope: true}},
+					{ID: "n_ok", Type: "output.kafka", Name: "合规数据 → 正式 Topic", Position: map[string]float64{"x": 760, "y": 120}, Config: Config{Topic: "iot.telemetry.valid", KeyTemplate: "{{deviceId}}", Envelope: true}},
+					{ID: "n_bad", Type: "output.kafka", Name: "越界脏数据 → 隔离 Topic", Position: map[string]float64{"x": 760, "y": 230}, Config: Config{Topic: "iot.telemetry.quarantine", KeyTemplate: "{{deviceId}}", Envelope: true}},
 				},
 				Edges: []Edge{
 					{ID: "e1", Source: "n_in", Port: "out", Target: "n_clean"},
@@ -919,8 +949,8 @@ func BuiltinSceneTemplates() []SceneTemplate {
 				Description: "设备状态变更标准化并作为 Retained 消息发布",
 				Status:      "DISABLED",
 				Nodes: []Node{
-					{ID: "n_st", Type: "trigger.device_state", Name: "监听全部状态变更", Position: map[string]float64{"x": 140, "y": 160}},
-					{ID: "n_xf", Type: "flow.transform", Name: "标准化状态载荷", Position: map[string]float64{"x": 410, "y": 160}, Config: Config{
+					{ID: "n_st", Type: "trigger.device_state", Name: "监听全部状态变更", Position: map[string]float64{"x": 200, "y": 160}},
+					{ID: "n_xf", Type: "flow.transform", Name: "标准化状态载荷", Position: map[string]float64{"x": 470, "y": 160}, Config: Config{
 						Replace: true,
 						Fields: map[string]string{
 							"deviceId":   "{{deviceId}}",
@@ -931,7 +961,7 @@ func BuiltinSceneTemplates() []SceneTemplate {
 							"updatedAt":  "num:{{timestamp}}",
 						},
 					}},
-					{ID: "n_mqtt", Type: "output.mqtt", Name: "同步 MQTT 状态主题", Position: map[string]float64{"x": 690, "y": 160}, Config: Config{
+					{ID: "n_mqtt", Type: "output.mqtt", Name: "同步 MQTT 状态主题", Position: map[string]float64{"x": 750, "y": 160}, Config: Config{
 						Topic:    "iot/state/{{productId}}/{{deviceId}}",
 						QoS:      1,
 						Retained: true,
@@ -954,13 +984,13 @@ func BuiltinSceneTemplates() []SceneTemplate {
 				Description: "定时读取最新测点快照 → 过滤与字段标准化 → 推送 Kafka",
 				Status:      "DISABLED",
 				Nodes: []Node{
-					{ID: "n_cron", Type: "trigger.cron", Name: "每 15 分钟采集快照", Position: map[string]float64{"x": 130, "y": 160}, Config: Config{Cron: "*/15 * * * *", Category: "smoke_detector"}},
-					{ID: "n_flt", Type: "logic.filter", Name: "过滤已上报电量设备", Position: map[string]float64{"x": 390, "y": 160}, Config: Config{Expression: "battery >= 0"}},
-					{ID: "n_xf", Type: "flow.transform", Name: "字段重命名标准化", Position: map[string]float64{"x": 650, "y": 150}, Config: Config{
+					{ID: "n_cron", Type: "trigger.cron", Name: "每 15 分钟采集快照", Position: map[string]float64{"x": 200, "y": 160}, Config: Config{Cron: "*/15 * * * *", Category: "smoke_detector"}},
+					{ID: "n_flt", Type: "logic.filter", Name: "过滤已上报电量设备", Position: map[string]float64{"x": 470, "y": 160}, Config: Config{Expression: "battery >= 0"}},
+					{ID: "n_xf", Type: "flow.transform", Name: "字段重命名标准化", Position: map[string]float64{"x": 740, "y": 150}, Config: Config{
 						Rename: map[string]string{"battery": "battery_pct", "smoke_density": "smoke_dbm"},
 						Fields: map[string]string{"device_name": "{{deviceName}}", "unit_name": "{{unitName}}"},
 					}},
-					{ID: "n_kf", Type: "output.kafka", Name: "推送数据湖 Kafka", Position: map[string]float64{"x": 910, "y": 150}, Config: Config{
+					{ID: "n_kf", Type: "output.kafka", Name: "推送数据湖 Kafka", Position: map[string]float64{"x": 1010, "y": 150}, Config: Config{
 						Topic:       "iot.dwd.device_snapshot_15m",
 						KeyTemplate: "{{deviceId}}",
 						Envelope:    true,

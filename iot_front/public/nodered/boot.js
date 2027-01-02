@@ -240,12 +240,43 @@
     }
   }
 
+  function scrollWorkspaceIntoView(tabId) {
+    if (typeof RED === "undefined" || !RED.nodes) return;
+    var wsId = tabId || (RED.workspaces && RED.workspaces.active());
+    if (!wsId) return;
+    var chart = $("#red-ui-workspace-chart");
+    if (!chart.length) return;
+    var nodes = RED.nodes.filterNodes({ z: wsId }) || [];
+    if (!nodes.length) {
+      chart.scrollLeft(0);
+      chart.scrollTop(0);
+      return;
+    }
+    var minX = Infinity;
+    var minY = Infinity;
+    for (var i = 0; i < nodes.length; i++) {
+      if (typeof nodes[i].x === "number" && nodes[i].x < minX) minX = nodes[i].x;
+      if (typeof nodes[i].y === "number" && nodes[i].y < minY) minY = nodes[i].y;
+    }
+    chart.scrollLeft(isFinite(minX) ? Math.max(0, minX - 200) : 0);
+    chart.scrollTop(isFinite(minY) ? Math.max(0, minY - 140) : 0);
+  }
+
   function remapTemplateNodes(rawNodes) {
     if (!Array.isArray(rawNodes) || !rawNodes.length) return [];
     var idMap = {};
+    var shiftX = 0;
+    var shiftY = 0;
     rawNodes.forEach(function (item) {
       if (item && item.id) {
         idMap[item.id] = RED.nodes.id();
+      }
+      if (item && item.type && item.type !== "tab" && item.type !== "subflow") {
+        var x = Number(item.x || 0);
+        var y = Number(item.y || 0);
+        var safeX = String(item.type).indexOf("trigger.") === 0 ? 190 : 145;
+        if (safeX - x > shiftX) shiftX = safeX - x;
+        if (100 - y > shiftY) shiftY = 100 - y;
       }
     });
     return rawNodes.map(function (orig) {
@@ -254,6 +285,10 @@
       if (item.z && idMap[item.z]) item.z = idMap[item.z];
       if (item.g && idMap[item.g]) item.g = idMap[item.g];
       if (item.alarmNodeId && idMap[item.alarmNodeId]) item.alarmNodeId = idMap[item.alarmNodeId];
+      if (item.type && item.type !== "tab" && item.type !== "subflow") {
+        item.x = Number(item.x || 200) + shiftX;
+        item.y = Number(item.y || 150) + shiftY;
+      }
       if (Array.isArray(item.wires)) {
         item.wires = item.wires.map(function (port) {
           return Array.isArray(port)
@@ -281,6 +316,9 @@
         if (focusFlowId) {
           RED.workspaces.show(focusFlowId, true);
         }
+        setTimeout(function () {
+          scrollWorkspaceIntoView(focusFlowId || RED.workspaces.active());
+        }, 40);
         notifyParent({ type: "firepulse:ready", dirty: false, activeWorkspace: RED.workspaces.active() });
       }
     });
@@ -324,6 +362,9 @@
         }
         RED.nodes.dirty(true);
         RED.view.redraw(true);
+        setTimeout(function () {
+          scrollWorkspaceIntoView(tab && tab.id);
+        }, 40);
         RED.notify("已导入数据流模板「" + (msg.title || (tab && tab.label) || "数据流") + "」，调整目标 Topic 或清洗规则后点击右上角「部署生效」即可保存。", {
           type: "success",
           timeout: 4200
@@ -397,6 +438,9 @@
           clearInterval(checkTimer);
           ensureInitialWorkspace();
           mountWorkspaceTabCloseButtons();
+          setTimeout(function () {
+            scrollWorkspaceIntoView(RED.workspaces.active());
+          }, 40);
           RED.events.on("nodes:change", function (state) {
             notifyParent({ type: "firepulse:dirty", dirty: !!(state && state.dirty) });
           });

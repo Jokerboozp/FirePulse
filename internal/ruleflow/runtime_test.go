@@ -559,7 +559,22 @@ func TestDataCleanDedupTransformAndForwardLoopGuards(t *testing.T) {
 		},
 	}
 
-	// 1. Node-RED 序列化/反序列化往返校验（rangesText / computesText / renameJson / Kafka & MQTT 配置）
+	// 1. Node-RED 序列化/反序列化往返校验（含左边界裁剪坐标自动向右安全平移补偿）
+	clipped := Flow{
+		ID: "flow_clipped", Tenant: "t1", Name: "裁剪修复验证", Status: "DISABLED", Revision: 1,
+		Nodes: []Node{
+			{ID: "n1", Type: "trigger.telemetry", Position: map[string]float64{"x": 40, "y": 60}},
+			{ID: "n2", Type: "flow.clean", Position: map[string]float64{"x": 280, "y": 60}},
+		},
+		Edges: []Edge{{ID: "e1", Source: "n1", Port: "out", Target: "n2"}},
+	}
+	_, clippedItems := ToNodeRED([]Flow{clipped})
+	x1, y1 := floatVal(clippedItems[1], "x"), floatVal(clippedItems[1], "y")
+	x2 := floatVal(clippedItems[2], "x")
+	if x1 < 185 || y1 < 90 || x2-x1 != 240 {
+		t.Fatalf("clipped coordinates were not shifted safely into canvas: n1=(%v,%v) n2.x=%v", x1, y1, x2)
+	}
+
 	_, nrItems := ToNodeRED([]Flow{etlFlow})
 	saved, deleted, err := FromNodeRED("t1", nrItems, []Flow{etlFlow})
 	if err != nil || len(saved) != 1 || len(deleted) != 0 {
