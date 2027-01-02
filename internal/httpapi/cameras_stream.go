@@ -116,10 +116,21 @@ func (s *Server) startCameraPlaybackSession(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	var in struct {
-		Start string `json:"start"`
-		End   string `json:"end"`
+		Start    string `json:"start"`
+		End      string `json:"end"`
+		FilePath string `json:"filePath"`
 	}
 	if decode(w, r, &in) != nil {
+		return
+	}
+	c := claims(r)
+	if strings.TrimSpace(in.FilePath) != "" {
+		session, err := s.cameras.StartLocalRecordingSession(r.Context(), c.TenantID, c.Username, cam.ID, in.FilePath)
+		if err != nil {
+			s.cameraProblem(w, r, err, "发起本地录像回放失败")
+			return
+		}
+		write(w, 200, session)
 		return
 	}
 	now := time.Now().In(model.ReportZone)
@@ -133,7 +144,6 @@ func (s *Server) startCameraPlaybackSession(w http.ResponseWriter, r *http.Reque
 		problem(w, 422, err.Error())
 		return
 	}
-	c := claims(r)
 	session, err := s.cameras.StartPlaybackSession(r.Context(), c.TenantID, c.Username, cam.ID, start, end)
 	if err != nil {
 		s.cameraProblem(w, r, err, "发起录像回放失败")
@@ -228,6 +238,10 @@ func (s *Server) cameraStreamWebRTC(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	if tk.RecordFile != "" {
+		problem(w, 401, "录像令牌不可用于实时流")
+		return
+	}
 	offerSDP, err := io.ReadAll(io.LimitReader(r.Body, 256<<10))
 	if err != nil || len(bytes.TrimSpace(offerSDP)) == 0 {
 		problem(w, 400, "缺少 WebRTC SDP Offer")
@@ -280,6 +294,10 @@ func (s *Server) wsOriginAllowed(r *http.Request) bool {
 func (s *Server) cameraStreamFLV(w http.ResponseWriter, r *http.Request) {
 	tk, ok := s.authenticatePlayToken(w, r)
 	if !ok {
+		return
+	}
+	if tk.RecordFile != "" {
+		problem(w, 401, "录像令牌不可用于实时流")
 		return
 	}
 	// 实时视频为长连接，取消服务端写入截止时间。
@@ -378,6 +396,57 @@ func (s *Server) cameraStreamFLV(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+}
+
+func (s *Server) cameraStreamMP4(w http.ResponseWriter, r *http.Request) {
+	tk, ok := s.authenticatePlayToken(w, r)
+	if !ok {
+		return
+	}
+	if len(tk.RecordFile) < 10 {
+		problem(w, 401, "无效的录像播放令牌")
+		return
+	}
+	rc := http.NewResponseController(w)
+	_ = rc.SetWriteDeadline(time.Time{})
+
+	period := tk.RecordFile[:10]
+	resp, err := s.cameras.ZLM().OpenMP4RecordStream(
+		r.Context(),
+		flvProxyClient,
+		tk.App,
+		tk.Stream,
+		period,
+		tk.RecordFile,
+		r.Header.Get("Range"),
+		r.Header.Get("If-Range"),
+	)
+	if err != nil {
+		problem(w, 502, "读取历史录像流失败")
+		return
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusNotFound {
+		problem(w, 404, "历史录像片段不存在或已过期清理")
+		return
+	}
+	if resp.StatusCode >= 400 && resp.StatusCode != http.StatusRequestedRangeNotSatisfiable {
+		problem(w, resp.StatusCode, "录像服务响应异常")
+		return
+	}
+	for _, hdr := range []string{"Content-Range", "Accept-Ranges", "Content-Length", "ETag", "Last-Modified"} {
+		if val := resp.Header.Get(hdr); val != "" {
+			w.Header().Set(hdr, val)
+		}
+	}
+	if w.Header().Get("Accept-Ranges") == "" {
+		w.Header().Set("Accept-Ranges", "bytes")
+	}
+	w.Header().Set("Content-Type", "video/mp4")
+	w.Header().Set("Cache-Control", "private, no-store")
+	w.Header().Set("X-Accel-Buffering", "no")
+	w.WriteHeader(resp.StatusCode)
+	_, _ = io.Copy(w, resp.Body)
 }
 
 // --- 抓拍并直接保存为告警附件 ---

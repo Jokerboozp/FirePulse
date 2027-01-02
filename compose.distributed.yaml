@@ -158,7 +158,11 @@ services:
     environment: {<<: *env, IOT_PROCESS_ROLE: ingestor}
   processor:
     <<: *role
-    environment: {<<: *env, IOT_PROCESS_ROLE: processor}
+    environment:
+      <<: *env
+      IOT_PROCESS_ROLE: processor
+      IOT_ZLM_URL: "${IOT_ZLM_URL:-}"
+      IOT_ZLM_SECRET: "${IOT_ZLM_SECRET:-}"
 volumes:
   runner-sock:
   pg:

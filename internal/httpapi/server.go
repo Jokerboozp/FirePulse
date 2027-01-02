@@ -79,6 +79,7 @@ type Server struct {
 	autoDiagStorm      map[string]autoDiagnosis
 	autoDiagArea       map[string][]int64
 	autoDiagSem        chan struct{}
+	nodeRED            *nodeREDCommsHub
 }
 
 func New(cfg config.Config, engine *core.Engine, m *metrics.Registry, log *slog.Logger) *Server {
@@ -116,6 +117,7 @@ func NewWithPlugins(cfg config.Config, engine *core.Engine, m *metrics.Registry,
 		inspection:     inspectionReports{pdfs: newInspectionPDFCache(), requests: make(chan struct{}, 8)},
 		analysisRuns:   newRunEstimate(aiAnalysisEstimateDefault),
 		events:         newEventSnapshots(),
+		nodeRED:        newNodeREDCommsHub(),
 	}
 	s.ai = aiworkflow.New(engine, s.AuthorizeRun)
 	s.plugins = reg

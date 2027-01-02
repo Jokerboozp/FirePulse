@@ -18,6 +18,7 @@ import (
 
 type Service struct {
 	Send              func(context.Context, Config, Frame) error
+	OnTrace           func(string, Trace)
 	MaxNodes, MaxHops int
 	dirty             map[string]Frame
 	WriteTrace        func(context.Context, string, Trace) error
@@ -124,13 +125,31 @@ func (s *Service) Save(ctx context.Context, f Flow) (Flow, error) {
 	if _, err := s.Compile(f); err != nil {
 		return f, err
 	}
-	create := f.ID == ""
-	if create {
+	create := f.ID == "" || f.Revision == 0
+	if f.ID == "" {
 		f.ID = idgen.Prefixed("flow")
+	} else if !ident.MatchString(f.ID) {
+		return f, errors.New("流程编号格式无效")
+	}
+	var previous *Flow
+	if !create {
+		if f.Revision < 1 {
+			return f, errors.New("缺少原版本")
+		}
+		if prev, err := s.get(ctx, f.Tenant, f.ID); err == nil {
+			previous = &prev
+		}
+	} else {
 		f.Revision = 0
+		if f.Status != "ENABLED" {
+			f.Status = "DISABLED"
+		}
+		if f.Origin == "" {
+			f.Origin = "MANUAL"
+		}
+	}
+	if f.Status != "ENABLED" {
 		f.Status = "DISABLED"
-	} else if f.Revision < 1 {
-		return f, errors.New("缺少原版本")
 	}
 	f.Revision++
 	b, err := json.Marshal(f)
@@ -142,7 +161,7 @@ func (s *Service) Save(ctx context.Context, f Flow) (Flow, error) {
 	if create {
 		res = db.Exec("INSERT INTO rule_flow(tenant_id,id,revision,body) VALUES(?,?,?,?)", f.Tenant, f.ID, f.Revision, b)
 	} else {
-		res = db.Exec("UPDATE rule_flow SET body=jsonb_set(?::jsonb,'{origin}',body->'origin'),revision=? WHERE tenant_id=? AND id=? AND revision=?", string(b), f.Revision, f.Tenant, f.ID, f.Revision-1)
+		res = db.Exec("UPDATE rule_flow SET body=jsonb_set(?::jsonb,'{origin}',COALESCE(body->'origin','\"MANUAL\"'::jsonb)),revision=? WHERE tenant_id=? AND id=? AND revision=?", string(b), f.Revision, f.Tenant, f.ID, f.Revision-1)
 	}
 	if res.Error != nil {
 		return f, res.Error
@@ -150,7 +169,19 @@ func (s *Service) Save(ctx context.Context, f Flow) (Flow, error) {
 	if res.RowsAffected != 1 {
 		return f, model.ErrConcurrentUpdate
 	}
-	return f, s.Reload(ctx)
+	if err := s.Reload(ctx); err != nil {
+		return f, err
+	}
+	if s.Engine != nil {
+		if f.Status != "ENABLED" {
+			_ = s.Engine.CloseFlowAlarms(ctx, f.Tenant, f.ID)
+		} else if previous != nil {
+			if removed := removedAlarmNodes(*previous, f); len(removed) > 0 {
+				_ = s.Engine.CloseFlowAlarms(ctx, f.Tenant, f.ID, removed...)
+			}
+		}
+	}
+	return f, nil
 }
 func (s *Service) Delete(ctx context.Context, t, id string, rev int) error {
 	res := s.DB.WithContext(ctx).Exec("DELETE FROM rule_flow WHERE tenant_id=? AND id=? AND revision=?", t, id, rev)
@@ -160,7 +191,39 @@ func (s *Service) Delete(ctx context.Context, t, id string, rev int) error {
 	if res.RowsAffected != 1 {
 		return model.ErrConcurrentUpdate
 	}
-	return s.Reload(ctx)
+	if err := s.Reload(ctx); err != nil {
+		return err
+	}
+	if s.Engine != nil {
+		_ = s.Engine.CloseFlowAlarms(ctx, t, id)
+	}
+	return nil
+}
+
+func (s *Service) get(ctx context.Context, tenant, id string) (Flow, error) {
+	var b []byte
+	var f Flow
+	row := s.DB.WithContext(ctx).Raw("SELECT body FROM rule_flow WHERE tenant_id=? AND id=?", tenant, id).Row()
+	if err := row.Scan(&b); err != nil {
+		return f, err
+	}
+	return f, json.Unmarshal(b, &f)
+}
+
+func removedAlarmNodes(prev, next Flow) []string {
+	active := map[string]bool{}
+	for _, n := range next.Nodes {
+		if !n.Disabled && n.Type == "action.alarm" && n.Config.Mode != "RECOVER" {
+			active[n.ID] = true
+		}
+	}
+	var removed []string
+	for _, n := range prev.Nodes {
+		if n.Type == "action.alarm" && n.Config.Mode != "RECOVER" && !active[n.ID] {
+			removed = append(removed, n.ID)
+		}
+	}
+	return removed
 }
 
 type Trace struct {

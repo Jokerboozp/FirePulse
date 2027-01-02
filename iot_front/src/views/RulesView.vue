@@ -126,7 +126,9 @@ const fieldPick = ref('')
 const FlowCanvas = defineAsyncComponent(() => import('../components/rule-flow/RuleFlowCanvas.vue'))
 const session = useSessionStore()
 const flowOpen = ref(false)
-const hasFlows = computed(() => session.isAdmin && session.capabilities?.modules?.some(m => m.id === 'rule-flow' && m.enabled))
+const hasFlows = computed(
+  () => can('GET /api/v1/rule-flows') && Boolean(session.capabilities?.modules?.some(m => m.id === 'rule-flow' && m.enabled))
+)
 const fieldsLoader = useListLoader()
 watch(
   () => [dialog.value, form.productId],
@@ -411,7 +413,9 @@ function rowActions(row) {
         <ui-option value="disabled" label="已停用" />
       </ui-select>
       <template #actions>
-        <ui-button v-if="hasFlows" v-permission="'GET /api/v1/rule-flows'" @click="flowOpen = true">可视化流编排</ui-button>
+        <ui-button v-if="hasFlows" v-permission="'GET /api/v1/rule-flows'" @click="flowOpen = true"
+          >可视化流编排 (Node-RED)</ui-button
+        >
         <ui-button :loading="loading" @click="load"><RefreshCw />刷新</ui-button>
         <ui-button v-if="can('menu:ai')" v-permission="'POST /api/v1/ai/rule-draft'" @click="openDraft"
           ><Wand2 />智能生成规则草稿</ui-button

@@ -488,4 +488,17 @@ func TestStartAlarmClipRecordCoalescesConcurrentRequestsAndAvoidsDirectoryDelete
 	if deleteDirCalls.Load() != 0 {
 		t.Fatalf("deleteRecordDirectory must not be called for single clip cleanup, got %d calls", deleteDirCalls.Load())
 	}
+
+	// 验证非国标 RTSP 摄像头本地 MP4 录像回放令牌签发与路径穿越拦截。
+	if _, err := svc.StartLocalRecordingSession(context.Background(), "t1", "operator", cam.ID, "../2027-01-02-09-15-00-0.mp4"); err == nil {
+		t.Fatal("expected path traversal recording name to be rejected")
+	}
+	recSess, err := svc.StartLocalRecordingSession(context.Background(), "t1", "operator", cam.ID, "2027-01-02-09-15-00-0.mp4")
+	if err != nil || recSess.Preferred != "mp4" || recSess.MP4URL == "" {
+		t.Fatalf("StartLocalRecordingSession failed: sess=%+v err=%v", recSess, err)
+	}
+	tk, err := svc.VerifyPlayToken(recSess.Token)
+	if err != nil || tk.RecordFile != "2027-01-02-09-15-00-0.mp4" || tk.CameraID != cam.ID {
+		t.Fatalf("VerifyPlayToken for local recording failed: tk=%+v err=%v", tk, err)
+	}
 }

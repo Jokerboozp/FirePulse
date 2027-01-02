@@ -23,6 +23,7 @@ const (
 	RetentionOnboarding        = "onboarding_record"
 	RetentionReplays           = "replay_task"
 	RetentionHealthInspections = "health_inspection_job"
+	RetentionRuleFlowTraces    = "rule_flow_trace"
 )
 
 // TablePartition 表示覆盖 [From, To) 时间范围的单个月度分区。

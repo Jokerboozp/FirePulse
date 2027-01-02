@@ -199,15 +199,31 @@ func (s *Server) dashboardRoutes() {
 func (s *Server) ruleRoutes() {
 	if s.plugins.Enabled("rule-flow") {
 		for _, path := range []string{"", "/traces"} {
-			s.router.GET("/api/v1/rule-flows"+path, s.authorize("admin"), s.endpoint(s.flowRequest))
+			s.router.GET("/api/v1/rule-flows"+path, s.authorize("viewer"), s.endpoint(s.flowRequest))
 		}
 		for _, path := range []string{"", "/dry-run", "/status", "/ai-draft"} {
 			if path == "/ai-draft" && !s.plugins.Enabled("ai-diagnosis") {
 				continue
 			}
-			s.router.POST("/api/v1/rule-flows"+path, s.authorize("admin"), s.endpoint(s.flowRequest))
+			s.router.POST("/api/v1/rule-flows"+path, s.authorize("operator"), s.endpoint(s.flowRequest))
 		}
-		s.router.DELETE("/api/v1/rule-flows/:id", s.authorize("admin"), s.endpoint(s.flowRequest, "id"))
+		s.router.DELETE("/api/v1/rule-flows/:id", s.authorize("operator"), s.endpoint(s.flowRequest, "id"))
+
+		// Node-RED 原生编辑器（@node-red/editor-client）v2 协议与实时调试通道。
+		for _, pub := range []string{"/theme", "/locales/:ns", "/icons", "/icons/node-red/:icon", "/plugins", "/plugins/messages", "/nodes/messages", "/client-boot.js"} {
+			s.router.GET("/api/v1/rule-flows/nodered"+pub, s.endpoint(s.nodeREDPublicMetadata))
+		}
+		s.router.GET("/api/v1/rule-flows/nodered/comms", s.endpoint(s.nodeREDCommsWS))
+		s.router.GET("/api/v1/rule-flows/nodered/settings", s.authorize("viewer"), s.endpoint(s.nodeREDSettings))
+		s.router.GET("/api/v1/rule-flows/nodered/settings/user", s.authorize("viewer"), s.endpoint(s.nodeREDUserSettings))
+		s.router.POST("/api/v1/rule-flows/nodered/settings/user", s.authorize("viewer"), s.endpoint(s.nodeREDUserSettings))
+		s.router.GET("/api/v1/rule-flows/nodered/nodes", s.authorize("viewer"), s.endpoint(s.nodeREDNodes))
+		s.router.GET("/api/v1/rule-flows/nodered/flows", s.authorize("viewer"), s.endpoint(s.nodeREDFlows))
+		s.router.POST("/api/v1/rule-flows/nodered/flows", s.authorize("operator"), s.endpoint(s.nodeREDFlows))
+		s.router.GET("/api/v1/rule-flows/nodered/flows/state", s.authorize("viewer"), s.endpoint(s.nodeREDFlowsState))
+		s.router.POST("/api/v1/rule-flows/nodered/flows/state", s.authorize("operator"), s.endpoint(s.nodeREDFlowsState))
+		s.router.GET("/api/v1/rule-flows/nodered/templates", s.authorize("viewer"), s.endpoint(s.nodeREDTemplates))
+		s.router.POST("/api/v1/rule-flows/nodered/inject/:id", s.authorize("operator"), s.endpoint(s.nodeREDInject, "id"))
 	}
 	s.router.GET("/api/v1/rules", s.authorize("viewer"), s.endpoint(s.rules))
 	s.router.GET("/api/v1/rules/fields", s.authorize("viewer"), s.endpoint(s.ruleFields))

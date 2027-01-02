@@ -366,6 +366,63 @@ func (s *Service) QueryRecordings(ctx context.Context, tenantID, cameraID string
 	return out, nil
 }
 
+func validZLMRecordFileName(name string) bool {
+	const layout = "2006-01-02-15-04-05"
+	if len(name) <= len(layout)+5 || !strings.HasSuffix(name, ".mp4") {
+		return false
+	}
+	if strings.ContainsAny(name, "/\\..") && strings.Contains(name, "..") || strings.ContainsAny(name, "/\\") {
+		return false
+	}
+	if _, err := time.ParseInLocation(layout, name[:len(layout)], model.ReportZone); err != nil {
+		return false
+	}
+	if name[len(layout)] != '-' {
+		return false
+	}
+	seq := strings.TrimSuffix(name[len(layout)+1:], ".mp4")
+	if seq == "" {
+		return false
+	}
+	for _, r := range seq {
+		if r < '0' || r > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+// StartLocalRecordingSession 为 ZLMediaKit 本地录制的 MP4 片段签发受保护的流式回放会话（支持非国标 RTSP/RTMP/HLS/FLV 与国标本地录像）。
+func (s *Service) StartLocalRecordingSession(ctx context.Context, tenantID, userID, cameraID, filePath string) (PlaySession, error) {
+	cam, err := s.getEnabledCamera(ctx, tenantID, cameraID)
+	if err != nil {
+		return PlaySession{}, err
+	}
+	if !s.MediaConfigured() {
+		return PlaySession{}, ErrMediaUnavailable
+	}
+	cleanName := strings.TrimSpace(filePath)
+	if !validZLMRecordFileName(cleanName) {
+		return PlaySession{}, Invalid("无效的本地录像文件标识")
+	}
+	app, stream := streamKey(cam, "main")
+	token, exp, err := s.tokens.IssueRecord(tenantID, userID, cam.ID, app, stream, cleanName, time.Now())
+	if err != nil {
+		return PlaySession{}, err
+	}
+	return PlaySession{
+		CameraID:   cam.ID,
+		CameraName: cam.Name,
+		Profile:    "playback",
+		App:        app,
+		Stream:     stream,
+		Token:      token,
+		ExpiresAt:  exp,
+		MP4URL:     "/api/v1/cameras/stream/mp4?token=" + url.QueryEscape(token),
+		Preferred:  "mp4",
+	}, nil
+}
+
 // StartPlaybackSession 通过 ZLMediaKit 按需拉起 GB/T 28181 NVR 历史录像回放流并签发播放令牌。
 func (s *Service) StartPlaybackSession(ctx context.Context, tenantID, userID, cameraID string, start, end time.Time) (PlaySession, error) {
 	cam, err := s.getEnabledCamera(ctx, tenantID, cameraID)

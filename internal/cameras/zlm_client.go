@@ -352,6 +352,35 @@ func (c *ZLMClient) DownloadMP4Record(ctx context.Context, app, stream, period, 
 	return data, nil
 }
 
+// OpenMP4RecordStream 向 ZLMediaKit 发起支持 HTTP Range 的本地录像文件读取请求，调用方负责关闭响应体。
+func (c *ZLMClient) OpenMP4RecordStream(ctx context.Context, client *http.Client, app, stream, period, filename, rangeHeader, ifRangeHeader string) (*http.Response, error) {
+	if !c.Configured() {
+		return nil, ErrMediaUnavailable
+	}
+	target := fmt.Sprintf("%s/record/%s/%s/%s/%s",
+		c.BaseURL,
+		url.PathEscape(app),
+		url.PathEscape(stream),
+		url.PathEscape(period),
+		url.PathEscape(filename),
+	)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
+	if err != nil {
+		return nil, err
+	}
+	if rangeHeader != "" {
+		req.Header.Set("Range", rangeHeader)
+	}
+	if ifRangeHeader != "" {
+		req.Header.Set("If-Range", ifRangeHeader)
+	}
+	hc := client
+	if hc == nil {
+		hc = c.HTTPClient
+	}
+	return hc.Do(req)
+}
+
 // InternalFLVURL 构造 ZLMediaKit 内部 HTTP-FLV 地址供流代理使用。
 func (c *ZLMClient) InternalFLVURL(app, stream string) string {
 	return fmt.Sprintf("%s/%s/%s.live.flv", c.BaseURL, url.PathEscape(app), url.PathEscape(stream))

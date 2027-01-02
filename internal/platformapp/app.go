@@ -146,7 +146,7 @@ func Run() {
 	} else {
 		log.Info("knowledge module disabled by IOT_ENABLED_PLUGINS")
 	}
-	if cfg.API() && a.plugins.Enabled("cameras") {
+	if (cfg.API() || cfg.Process()) && a.plugins.Enabled("cameras") {
 		var camStore cameras.Store = cameras.NewMemoryStore()
 		if a.postgresRepo != nil {
 			camStore = a.postgresRepo.CameraStore()
@@ -156,9 +156,11 @@ func Run() {
 		camSvc.SetToolLookups(a.lookupAlarmForCameraTool, a.allowedFloorsForCameraTool)
 		a.cameras = camSvc
 		a.plugins.RegisterModule(camSvc.ModulePlugin())
-		camSvc.Start(a.ctx)
+		if cfg.API() {
+			camSvc.Start(a.ctx)
+		}
 		a.closers = append(a.closers, camSvc.Close)
-		log.Info("cameras module enabled", "mediaConfigured", camSvc.MediaConfigured(), "gb28181Enabled", camSvc.GB28181Configured())
+		log.Info("cameras module enabled", "mediaConfigured", camSvc.MediaConfigured(), "gb28181Enabled", cfg.API() && camSvc.GB28181Configured())
 	}
 	a.startAPI()
 	if cfg.Ingress() {

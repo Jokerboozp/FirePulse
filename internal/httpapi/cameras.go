@@ -32,6 +32,7 @@ func (s *Server) cameraRoutes() {
 	// 媒体代理端点，通过短期签名 PlayToken 鉴权（必须注册在 /:id 之前）
 	s.router.POST("/api/v1/cameras/stream/webrtc", s.endpoint(s.cameraStreamWebRTC))
 	s.router.GET("/api/v1/cameras/stream/flv", s.endpoint(s.cameraStreamFLV))
+	s.router.GET("/api/v1/cameras/stream/mp4", s.endpoint(s.cameraStreamMP4))
 
 	// 摄像头台账与告警联动绑定
 	s.router.GET("/api/v1/cameras", s.authorize("viewer"), s.endpoint(s.listCameras))

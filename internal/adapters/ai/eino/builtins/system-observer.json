@@ -19,6 +19,7 @@
     "mcp__iot__query_system_overview",
     "mcp__iot__query_device_latest",
     "mcp__iot__query_devices",
+    "mcp__iot__query_product_thing_model",
     "mcp__iot__query_site_topology",
     "mcp__iot__query_inspection_summary",
     "mcp__iot__query_alarm_list",

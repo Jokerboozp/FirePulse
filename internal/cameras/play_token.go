@@ -11,15 +11,17 @@ import (
 const (
 	playTokenIssuer = "firepulse-camera-play"
 	playTokenTTL    = 60 * time.Second
+	recordTokenTTL  = 15 * time.Minute
 )
 
 // PlayTokenClaims 将短时效播放令牌绑定到单个用户、租户、摄像头与流标识。
 type PlayTokenClaims struct {
-	TenantID string `json:"tid"`
-	UserID   string `json:"uid"`
-	CameraID string `json:"cid"`
-	App      string `json:"app"`
-	Stream   string `json:"str"`
+	TenantID   string `json:"tid"`
+	UserID     string `json:"uid"`
+	CameraID   string `json:"cid"`
+	App        string `json:"app"`
+	Stream     string `json:"str"`
+	RecordFile string `json:"rec,omitempty"`
 	jwt.RegisteredClaims
 }
 
@@ -33,16 +35,25 @@ func newPlayTokenSigner(secret string) *playTokenSigner {
 }
 
 func (s *playTokenSigner) Issue(tenantID, userID, cameraID, app, stream string, now time.Time) (string, int64, error) {
+	return s.issueWithTTL(tenantID, userID, cameraID, app, stream, "", playTokenTTL, now)
+}
+
+func (s *playTokenSigner) IssueRecord(tenantID, userID, cameraID, app, stream, recordFile string, now time.Time) (string, int64, error) {
+	return s.issueWithTTL(tenantID, userID, cameraID, app, stream, recordFile, recordTokenTTL, now)
+}
+
+func (s *playTokenSigner) issueWithTTL(tenantID, userID, cameraID, app, stream, recordFile string, ttl time.Duration, now time.Time) (string, int64, error) {
 	if now.IsZero() {
 		now = time.Now()
 	}
-	exp := now.Add(playTokenTTL)
+	exp := now.Add(ttl)
 	claims := PlayTokenClaims{
-		TenantID: tenantID,
-		UserID:   userID,
-		CameraID: cameraID,
-		App:      app,
-		Stream:   stream,
+		TenantID:   tenantID,
+		UserID:     userID,
+		CameraID:   cameraID,
+		App:        app,
+		Stream:     stream,
+		RecordFile: recordFile,
 		RegisteredClaims: jwt.RegisteredClaims{
 			Issuer:    playTokenIssuer,
 			IssuedAt:  jwt.NewNumericDate(now),

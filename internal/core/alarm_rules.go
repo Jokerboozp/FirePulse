@@ -665,6 +665,58 @@ func (e *Engine) closeRuleAlarms(ctx context.Context, tenant, ruleID string) err
 	return nil
 }
 
+// CloseFlowAlarms 在联动流停用、删除或移除告警动作节点时自动恢复关联未关闭告警并重算设备状态。
+func (e *Engine) CloseFlowAlarms(ctx context.Context, tenant, flowID string, nodeIDs ...string) error {
+	if e == nil || e.Repo == nil || tenant == "" || flowID == "" {
+		return nil
+	}
+	if len(nodeIDs) > 0 {
+		for _, nodeID := range nodeIDs {
+			if nodeID == "" {
+				continue
+			}
+			if err := e.closeRuleAlarms(ctx, tenant, "flow_"+flowID+"_"+nodeID); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	const batchSize = 1000
+	prefix := "flow_" + flowID + "_"
+	affectedDevices := make(map[string]struct{})
+	defer func() {
+		if len(affectedDevices) > 0 {
+			if e.SubmitRaw != nil {
+				e.wakeOutbox()
+			} else {
+				e.flushOutbox(ctx)
+			}
+		}
+	}()
+	for _, status := range []string{"ACTIVE", "ACKED"} {
+		err := e.recoverMatchingAlarms(ctx, ports.AlarmFilter{
+			TenantID:     tenant,
+			Status:       status,
+			RuleIDPrefix: prefix,
+			Summary:      true,
+			Limit:        batchSize,
+		}, func(listed model.Alarm) bool {
+			return strings.HasPrefix(listed.RuleID, prefix)
+		}, func(alarm model.Alarm) {
+			affectedDevices[alarm.DeviceID] = struct{}{}
+		})
+		if err != nil {
+			return err
+		}
+	}
+	for deviceID := range affectedDevices {
+		if err := e.syncDeviceBusinessStatus(ctx, tenant, "", deviceID); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 type flowHopKey struct{}
 
 // ApplyFlowAlarm shares the ordinary alarm lifecycle, including maintenance
@@ -680,7 +732,11 @@ func (e *Engine) ApplyFlowAlarm(ctx context.Context, hops int, r model.AlarmRule
 	if err != nil {
 		return model.Alarm{}, err
 	}
-	if disabled || d.MaintenanceUntil > e.Clock.Now().UnixMilli() {
+	var nowMs int64
+	if e.Clock != nil {
+		nowMs = e.Clock.Now().UnixMilli()
+	}
+	if disabled || (nowMs > 0 && d.MaintenanceUntil > nowMs) {
 		return model.Alarm{}, nil
 	}
 	a, _, err := e.raiseRuleAlarm(context.WithValue(ctx, flowHopKey{}, hops+1), r, m)

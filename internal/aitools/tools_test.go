@@ -41,6 +41,14 @@ func TestBuildEinoToolsAndScopeEnforcement(t *testing.T) {
 	now := time.Now().UnixMilli()
 	_ = repo.UpsertDeviceState(ctx, model.DeviceState{TenantID: "t1", ProductID: "p1", DeviceID: "dev-1", ConnectionStatus: "ONLINE", BusinessStatus: "ONLINE", LastSeenAt: now})
 	_ = repo.UpsertDeviceState(ctx, model.DeviceState{TenantID: "t1", ProductID: "p1", DeviceID: "dev-2", ConnectionStatus: "OFFLINE", BusinessStatus: "OFFLINE", LastSeenAt: now})
+	_ = repo.SaveProduct(ctx, model.Product{
+		TenantID: "t1", ID: "p1", Name: "无线烟感", Category: "smoke_detector",
+		ThingModel: &model.ThingModel{Properties: []model.ThingField{{Identifier: "smoke_density", Name: "烟雾浓度", Unit: "dB/m"}}},
+	})
+	_ = repo.SaveStandardMessage(ctx, model.StandardMessage{
+		TenantID: "t1", ProductID: "p1", DeviceID: "dev-1", MessageID: "m-latest", Timestamp: now,
+		Properties: map[string]any{"smoke_density": 0.18, "battery": 96.0},
+	})
 
 	tools, err := aitools.BuildEinoTools(engine, []string{
 		"mcp__iot__query_device_latest",
@@ -83,8 +91,12 @@ func TestBuildEinoToolsAndScopeEnforcement(t *testing.T) {
 	if err != nil {
 		t.Fatalf("authorized tool call failed: %v", err)
 	}
-	if out == "" {
-		t.Fatal("expected non-empty JSON output")
+	if out == "" || !strings.Contains(out, `"smoke_density":0.18`) || !strings.Contains(out, `(dB/m)`) {
+		t.Fatalf("expected telemetry snapshot and unit in query_device_latest output, got %s", out)
+	}
+	tmOut, err := aitools.QueryProductThingModel(scopedCtx, engine, aitools.Options{StrictScope: true}, aitools.ProductThingModelInput{ProductID: "p1"})
+	if err != nil || tmOut["total"] != 1 {
+		t.Fatalf("QueryProductThingModel failed: out=%+v err=%v", tmOut, err)
 	}
 
 	// 超出 devicescope 范围的设备必须被拒绝。

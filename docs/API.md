@@ -10,6 +10,7 @@
 | `POST` | `/api/open/v1/ai/chat` | 智能助手 | — |
 | `GET` | `/api/open/v1/ai/workflows` | 智能助手 | — |
 | `POST` | `/api/open/v1/alarms/:id/actions` | 告警中心 | — |
+| `POST` | `/api/open/v1/alarms/:id/disposition` | 告警中心 | — |
 | `GET` | `/api/open/v1/alarms/:id` | 告警中心 | — |
 | `GET` | `/api/open/v1/alarms` | 告警中心 | — |
 | `POST` | `/api/open/v1/device-messages` | — | — |
@@ -136,6 +137,7 @@
 | `GET` | `/api/v1/cameras/gb-devices` | 视频监控 | — |
 | `POST` | `/api/v1/cameras/gb-devices` | 视频监控 | 登记国标设备 |
 | `GET` | `/api/v1/cameras/stream/flv` | 视频监控 | — |
+| `GET` | `/api/v1/cameras/stream/mp4` | 视频监控 | — |
 | `POST` | `/api/v1/cameras/stream/webrtc` | 视频监控 | — |
 | `GET` | `/api/v1/cameras` | 视频监控 | — |
 | `POST` | `/api/v1/cameras` | 视频监控 | 新增摄像头 |
@@ -311,6 +313,25 @@
 | `DELETE` | `/api/v1/rule-flows/:id` | 告警规则 | 删除告警规则 |
 | `POST` | `/api/v1/rule-flows/ai-draft` | 告警规则 | 新增 / 执行告警规则 |
 | `POST` | `/api/v1/rule-flows/dry-run` | 告警规则 | 新增 / 执行告警规则 |
+| `GET` | `/api/v1/rule-flows/nodered/client-boot.js` | 告警规则 | — |
+| `GET` | `/api/v1/rule-flows/nodered/comms` | 告警规则 | — |
+| `GET` | `/api/v1/rule-flows/nodered/flows/state` | 告警规则 | — |
+| `POST` | `/api/v1/rule-flows/nodered/flows/state` | 告警规则 | — |
+| `GET` | `/api/v1/rule-flows/nodered/flows` | 告警规则 | — |
+| `POST` | `/api/v1/rule-flows/nodered/flows` | 告警规则 | — |
+| `GET` | `/api/v1/rule-flows/nodered/icons/node-red/:icon` | 告警规则 | — |
+| `GET` | `/api/v1/rule-flows/nodered/icons` | 告警规则 | — |
+| `POST` | `/api/v1/rule-flows/nodered/inject/:id` | 告警规则 | — |
+| `GET` | `/api/v1/rule-flows/nodered/locales/:ns` | 告警规则 | — |
+| `GET` | `/api/v1/rule-flows/nodered/nodes/messages` | 告警规则 | — |
+| `GET` | `/api/v1/rule-flows/nodered/nodes` | 告警规则 | — |
+| `GET` | `/api/v1/rule-flows/nodered/plugins/messages` | 告警规则 | — |
+| `GET` | `/api/v1/rule-flows/nodered/plugins` | 告警规则 | — |
+| `GET` | `/api/v1/rule-flows/nodered/settings/user` | 告警规则 | — |
+| `POST` | `/api/v1/rule-flows/nodered/settings/user` | 告警规则 | — |
+| `GET` | `/api/v1/rule-flows/nodered/settings` | 告警规则 | — |
+| `GET` | `/api/v1/rule-flows/nodered/templates` | 告警规则 | — |
+| `GET` | `/api/v1/rule-flows/nodered/theme` | 告警规则 | — |
 | `POST` | `/api/v1/rule-flows/status` | 告警规则 | 新增 / 执行告警规则 |
 | `GET` | `/api/v1/rule-flows/traces` | 告警规则 | — |
 | `GET` | `/api/v1/rule-flows` | 告警规则 | — |

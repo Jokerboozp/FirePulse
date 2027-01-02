@@ -2,6 +2,7 @@
 import { takeNavigation } from '../router/paths'
 import ProtocolPackageUpload from '../components/ProtocolPackageUpload.vue'
 import ProtocolPreviewPanel from '../components/ProtocolPreviewPanel.vue'
+import AccessProfilesPanel from '../components/AccessProfilesPanel.vue'
 import { transportLabel, statusLabel } from '../presentation'
 import { computed, onMounted, ref, watch } from 'vue'
 import { categories, label, parsers } from '../labels'
@@ -18,6 +19,7 @@ import StatusDot from '../components/layout/StatusDot.vue'
 import { can } from '../permissions'
 
 const protocols = ref([])
+const activeTab = ref('packages')
 const keyword = ref('')
 const protocolPage = ref(1)
 const protocolPageSize = ref(10)
@@ -115,6 +117,12 @@ const hasReleaseActions = computed(() => canPreviewRelease.value || canPublishRe
 
 const releaseProperties = computed(() =>
   Array.isArray(selectedRelease.value?.artifact?.properties) ? selectedRelease.value.artifact.properties : []
+)
+const releaseEvents = computed(() =>
+  Array.isArray(selectedRelease.value?.artifact?.events) ? selectedRelease.value.artifact.events : []
+)
+const releaseCommands = computed(() =>
+  Array.isArray(selectedRelease.value?.artifact?.commands) ? selectedRelease.value.artifact.commands : []
 )
 const releaseFaultCodes = computed(() => {
   const fc = selectedRelease.value?.artifact?.faultCodes
@@ -243,6 +251,33 @@ onMounted(async () => {
 
 <template>
   <div>
+    <div class="protocol-view-tabs" role="tablist" aria-label="协议与接入点视图切换">
+      <button
+        type="button"
+        role="tab"
+        class="protocol-view-tab"
+        :class="{ 'is-active': activeTab === 'packages' }"
+        :aria-selected="activeTab === 'packages'"
+        @click="activeTab = 'packages'"
+      >
+        协议包管理
+      </button>
+      <button
+        v-if="can('GET /api/v2/device-access-profiles')"
+        type="button"
+        role="tab"
+        class="protocol-view-tab"
+        :class="{ 'is-active': activeTab === 'profiles' }"
+        :aria-selected="activeTab === 'profiles'"
+        @click="activeTab = 'profiles'"
+      >
+        平台接入点配置
+      </button>
+    </div>
+
+    <AccessProfilesPanel v-if="activeTab === 'profiles'" />
+
+    <template v-else>
     <FilterBar>
       <ui-input
         v-model="keyword"
@@ -417,6 +452,41 @@ onMounted(async () => {
           </ui-table>
         </div>
 
+        <div v-if="releaseEvents.length" class="meta-section">
+          <h4>自描述物模型事件（{{ releaseEvents.length }}）</h4>
+          <ui-table :data="releaseEvents" size="small">
+            <ui-table-column label="标识" width="160"
+              ><template #default="{ row }">{{ row.code || row.identifier }}</template></ui-table-column
+            >
+            <ui-table-column label="名称" prop="name" width="150" />
+            <ui-table-column label="级别" prop="level" width="100" />
+            <ui-table-column label="输出字段" min-width="160"
+              ><template #default="{ row }">{{
+                Array.isArray(row.fields) && row.fields.length
+                  ? row.fields.map(f => f.name || f.code || f.identifier).join('、')
+                  : '—'
+              }}</template></ui-table-column
+            >
+          </ui-table>
+        </div>
+
+        <div v-if="releaseCommands.length" class="meta-section">
+          <h4>自描述物模型指令（{{ releaseCommands.length }}）</h4>
+          <ui-table :data="releaseCommands" size="small">
+            <ui-table-column label="标识" width="160"
+              ><template #default="{ row }">{{ row.code || row.identifier }}</template></ui-table-column
+            >
+            <ui-table-column label="名称" prop="name" width="150" />
+            <ui-table-column label="入参列表" min-width="200"
+              ><template #default="{ row }">{{
+                Array.isArray(row.params || row.inputData) && (row.params || row.inputData).length
+                  ? (row.params || row.inputData).map(p => `${p.name || p.code || p.identifier}(${p.type || p.dataType || 'any'})`).join('、')
+                  : '无参数'
+              }}</template></ui-table-column
+            >
+          </ui-table>
+        </div>
+
         <div v-if="releaseFaultCodes.length" class="meta-section">
           <h4>厂家故障码词典（{{ releaseFaultCodes.length }}）</h4>
           <ui-descriptions :column="1" border size="small">
@@ -545,10 +615,35 @@ onMounted(async () => {
         <pre>{{ pretty(result) }}</pre>
       </details>
     </section>
+    </template>
   </div>
 </template>
 
 <style scoped>
+.protocol-view-tabs {
+  display: inline-flex;
+  gap: 4px;
+  padding: 4px;
+  margin-bottom: var(--space-3);
+  border-radius: var(--radius-md);
+  background: var(--surface-muted, #f1f5f9);
+  border: 1px solid var(--border);
+}
+.protocol-view-tab {
+  border: 0;
+  background: transparent;
+  padding: 6px 14px;
+  border-radius: calc(var(--radius-md) - 2px);
+  font-size: var(--font-size-sm);
+  font-weight: 500;
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+.protocol-view-tab.is-active {
+  background: var(--surface, #ffffff);
+  color: var(--text-strong);
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.08);
+}
 .protocols-search.ui-input {
   width: 320px;
   max-width: 100%;

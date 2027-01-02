@@ -50,6 +50,9 @@ const settings = ref(null)
 let clockTimer,
   refreshTimer,
   lastTone = 0
+// 消控室本轮消音状态机：值班员点击消音仅静默当前已存在的待接警集合，一旦出现新告警自动恢复复响。
+const silencedBatch = ref(false)
+const silencedAlarmIds = new Set()
 
 const dashboard = ref(null)
 const dashboardError = ref(false)
@@ -126,18 +129,41 @@ function selectPointAlarm(id) {
 }
 
 async function sound() {
-  if (!prefs.soundEnabled || Date.now() - lastTone < 3000) return
+  if (!prefs.soundEnabled || silencedBatch.value || Date.now() - lastTone < 3000) return
   lastTone = Date.now()
   if (!(await playAlarmTone())) UiMessage.warning('浏览器已拦截提示音，请检查站点声音权限')
 }
 
-function toggleSound() {
-  prefs.soundEnabled = !prefs.soundEnabled
-  if (prefs.soundEnabled) {
+function silenceOrToggleSound() {
+  if (!prefs.soundEnabled) {
+    prefs.soundEnabled = true
+    silencedBatch.value = false
+    silencedAlarmIds.clear()
     unlockAlarmAudio()
     lastTone = 0
     void sound()
+    UiMessage.success('已开启值守告警提示音')
+    return
   }
+  const activeAlarms = alarms.value.filter(a => isActiveStatus(a.status))
+  if (activeAlarms.length > 0 && !silencedBatch.value) {
+    silencedAlarmIds.clear()
+    for (const a of activeAlarms) silencedAlarmIds.add(a.alarmId)
+    silencedBatch.value = true
+    UiMessage.info(`已对当前 ${activeAlarms.length} 条待接警执行本轮消音（有新警报时将自动复响）`)
+    return
+  }
+  if (silencedBatch.value) {
+    silencedBatch.value = false
+    silencedAlarmIds.clear()
+    unlockAlarmAudio()
+    lastTone = 0
+    void sound()
+    UiMessage.success('已解除本轮消音')
+    return
+  }
+  prefs.soundEnabled = false
+  UiMessage.info('已关闭提示音总开关（可在值守设置中重新开启）')
 }
 
 async function loadDashboard(days = trendDays.value) {
@@ -178,7 +204,20 @@ async function loadAlarms(raised = []) {
     const result = reconcileWallboardAlarms(alarms.value, active, acked)
     const firstSync = counts.ACTIVE == null && counts.ACKED == null
     alarms.value = result.alarms
-    if (result.activeOk) counts.ACTIVE = result.activeTotal
+    if (result.activeOk) {
+      counts.ACTIVE = result.activeTotal
+      if (result.activeTotal === 0) {
+        silencedBatch.value = false
+        silencedAlarmIds.clear()
+      } else if (silencedBatch.value) {
+        const hasNewActive = alarms.value.some(a => isActiveStatus(a.status) && isHighLevel(a.alarmLevel) && !silencedAlarmIds.has(a.alarmId))
+        if (hasNewActive) {
+          silencedBatch.value = false
+          silencedAlarmIds.clear()
+          void sound()
+        }
+      }
+    }
     if (result.ackedOk) counts.ACKED = result.ackedTotal
     alarmError.value = !result.activeOk || !result.ackedOk
     if (!alarmError.value) lastSync.value = new Date().toLocaleTimeString('zh-CN', { hour12: false })
@@ -244,7 +283,13 @@ useRealtime(
   events => {
     if (alarmLoader.loading.value) return false
     const raised = events.filter(e => e.topic?.includes('/alarm/raised/') && isHighLevel(e.data?.alarmLevel)).map(e => e.data.alarmId)
-    if (raised.length) void sound()
+    if (raised.length) {
+      if (silencedBatch.value && raised.some(id => !silencedAlarmIds.has(id))) {
+        silencedBatch.value = false
+        silencedAlarmIds.clear()
+      }
+      void sound()
+    }
     refresh(false, raised)
   },
   { debounce: 450 }
@@ -295,16 +340,26 @@ onBeforeUnmount(() => {
       <nav aria-label="大屏操作">
         <button
           class="wb-icon"
-          :title="prefs.soundEnabled ? '关闭告警提示音' : '开启告警提示音'"
-          :aria-pressed="prefs.soundEnabled"
-          @click="toggleSound"
+          :class="{ 'is-silenced': prefs.soundEnabled && silencedBatch }"
+          :title="
+            !prefs.soundEnabled
+              ? '提示音已关闭（点击开启）'
+              : silencedBatch
+                ? '已本轮消音，新警自动复响（点击立即恢复提示音）'
+                : (counts.ACTIVE || 0) > 0
+                  ? '本轮消音（有新告警时自动复响）'
+                  : '关闭告警提示音'
+          "
+          :aria-pressed="prefs.soundEnabled && !silencedBatch"
+          @click="silenceOrToggleSound"
         >
-          <Volume2 v-if="prefs.soundEnabled" /><VolumeX v-else />
+          <Volume2 v-if="prefs.soundEnabled && !silencedBatch" /><VolumeX v-else />
         </button>
         <button class="wb-icon" :disabled="loading" title="刷新数据" @click="refresh()"><RefreshCw /></button>
         <details ref="settings" @keydown.esc="settings.open = false">
           <summary class="wb-icon" title="值守设置" aria-label="值守设置"><Settings2 /></summary>
           <div class="wb-options">
+            <label>告警提示音总开关<input v-model="prefs.soundEnabled" type="checkbox" /></label>
             <label>高等级告警自动定位<input v-model="prefs.autoPopup" type="checkbox" /></label>
             <label v-if="floors.length > 1">每 15 秒轮巡楼层<input v-model="prefs.autoCycle" type="checkbox" /></label>
             <small v-if="floors.length > 1 && prefs.autoCycle">有待接警记录时暂停轮巡</small>

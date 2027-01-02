@@ -36,6 +36,7 @@ var retentionTables = map[string]struct {
 	model.RetentionReplays: {"created_at", false, "status IN ('COMPLETED','FAILED','CANCELLED','INTERRUPTED')"},
 	// 最近一次成功的健康巡检用于支撑 AI 概览展示，予以保留。
 	model.RetentionHealthInspections: {"started_at", true, `(status<>'running' AND NOT (status='succeeded' AND started_at >= (SELECT max(j.started_at) FROM health_inspection_job j WHERE j.tenant_id=health_inspection_job.tenant_id AND j.status='succeeded')))`},
+	model.RetentionRuleFlowTraces:    {"ts", true, ""},
 }
 
 func retentionBound(millis bool, at time.Time) any {

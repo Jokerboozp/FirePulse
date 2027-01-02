@@ -141,6 +141,22 @@ func TestOpenAPIKeyScopesReportsAndAlarms(t *testing.T) {
 		t.Fatal("alarm was not recovered by a clearing report", alarm["status"])
 	}
 	req("POST", "/api/open/v1/alarms/"+alarmID+"/actions", key, map[string]string{"action": "RECOVERED"}, 422)
+	// 紧急火警关闭前须先完成核实；绑定用户缺少核实权限时开放接口同样拒绝，授权后可核实并闭环关单。
+	req("POST", "/api/open/v1/alarms/"+alarmID+"/disposition", key, map[string]any{"result": "FALSE_ALARM", "notes": "施工烟尘误报"}, 403)
+	req("POST", "/api/open/v1/alarms/"+alarmID+"/actions", key, map[string]string{"action": "CLOSED"}, 422)
+	req("PUT", "/api/v1/access/roles/external", admin, map[string]any{
+		"name":        "外部系统",
+		"permissions": []string{"menu:devices", "menu:alarms", "POST /api/v1/alarms/:id/actions", "POST /api/v1/alarms/:id/disposition"},
+		"deviceScope": "selected",
+		"deviceIds":   []string{"dev_a"},
+	}, 200)
+	verified := req("POST", "/api/open/v1/alarms/"+alarmID+"/disposition", key, map[string]any{"result": "FALSE_ALARM", "rootCauseCategory": "DUST_STEAM", "notes": "施工烟尘误报"}, 200)
+	if verified["disposition"].(map[string]any)["result"] != "FALSE_ALARM" {
+		t.Fatal("open api disposition was not saved", verified)
+	}
+	if closed := req("POST", "/api/open/v1/alarms/"+alarmID+"/actions", key, map[string]string{"action": "CLOSED"}, 200); closed["status"] != "CLOSED" {
+		t.Fatal("verified fire alarm was not closed via open api", closed)
+	}
 	// 自定义告警类型没有对应消警属性，需由上报方显式恢复。
 	custom := map[string]any{"triggerId": reportAlarm("dev_a", "a-2", now+2, map[string]any{"alarmType": "GAS_LEAK", "content": "燃气泄漏"}, 202)}
 	var customID string

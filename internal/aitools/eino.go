@@ -114,9 +114,17 @@ func buildOneEinoTool(engine *core.Engine, opts Options, name string) (tool.Base
 	case ToolQueryDeviceLatest:
 		return utils.InferTool(
 			ToolQueryDeviceLatest,
-			"查询当前租户内某设备的最新在线和业务状态",
-			func(ctx context.Context, in DeviceLatestInput) (model.DeviceState, error) {
+			"查询当前租户内某设备的最新在线/业务状态、实时遥测属性值及物模型单位",
+			func(ctx context.Context, in DeviceLatestInput) (DeviceLatestOutput, error) {
 				return QueryDeviceLatest(ctx, engine, opts, in)
+			},
+		)
+	case ToolQueryProductThingModel:
+		return utils.InferTool(
+			ToolQueryProductThingModel,
+			"查询当前租户产品模板的物模型定义（属性、单位、阈值、事件、指令与故障码词典）",
+			func(ctx context.Context, in ProductThingModelInput) (map[string]any, error) {
+				return QueryProductThingModel(ctx, engine, opts, in)
 			},
 		)
 	case ToolQueryDevices:

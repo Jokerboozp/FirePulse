@@ -2,7 +2,7 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { api, apiAll, saveBlob, session } from '../api'
 import { createClientId } from '../clientId'
-import { parseDeviceRows } from '../onboardingPlan'
+import { effectivePublicHost, parseDeviceRows } from '../onboardingPlan'
 import { UiMessage, UiMessageBox } from '../ui/feedback'
 import { copyWithFeedback } from '../clipboard'
 import { useUnsavedGuard } from '../composables/unsavedGuard.js'
@@ -108,7 +108,9 @@ async function chooseProduct() {
     const data = await api(`/api/v1/onboarding/preflight?productId=${encodeURIComponent(productId.value)}`)
     if (current !== version || !currentIdentity()) return
     plan.value = data.plan
-    profiles.value = (data.profiles || []).filter(p => p.enabled && p.publicHost)
+    profiles.value = (data.profiles || [])
+      .map(p => ({ ...p, publicHost: effectivePublicHost(p) }))
+      .filter(p => p.enabled && p.publicHost)
     profileId.value = profiles.value[0]?.id || ''
     mode.value = data.plan?.mode || ''
     transport.value = data.plan?.connector === 'HTTP' ? 'HTTP' : 'MQTT'

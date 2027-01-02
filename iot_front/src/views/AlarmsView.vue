@@ -13,6 +13,7 @@ import {
   alarmStatuses,
   alarmStatusTones,
   alarmType,
+  alarmTypes,
   dispositionResults,
   isCritical,
   label,
@@ -47,7 +48,7 @@ import { useRealtime } from '../composables/useRealtime'
 
 const isMobile = useMediaQuery('(max-width: 767px)')
 
-const filters = reactive({ status: '', level: '', deviceId: '', rootCauseCategory: '' })
+const filters = reactive({ status: '', level: '', alarmType: '', deviceId: '', rootCauseCategory: '', startDate: '', endDate: '' })
 const items = ref([])
 const loading = ref(false)
 const detail = ref(null)
@@ -74,8 +75,11 @@ const dispositionPanel = ref(null)
 usePageState('alarms', {
   status: toRef(filters, 'status'),
   level: toRef(filters, 'level'),
+  alarmType: toRef(filters, 'alarmType'),
   deviceId: toRef(filters, 'deviceId'),
   rootCauseCategory: toRef(filters, 'rootCauseCategory'),
+  startDate: toRef(filters, 'startDate'),
+  endDate: toRef(filters, 'endDate'),
   page,
   pageSize
 })
@@ -122,9 +126,19 @@ const reportMonthOptions = (() => {
 })()
 const reportMonth = ref(reportMonthOptions[1]?.value || reportMonthOptions[0]?.value || '')
 
+function toDateBoundMs(dateStr, isEnd = false) {
+  const s = String(dateStr || '').trim()
+  if (!s) return 0
+  const parsed = Date.parse(s.length === 10 ? `${s}T${isEnd ? '23:59:59.999' : '00:00:00.000'}` : s)
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : 0
+}
 function reportQuery() {
   const q = new URLSearchParams()
-  for (const key of ['status', 'level', 'deviceId', 'rootCauseCategory']) if (filters[key]) q.set(key, filters[key])
+  for (const key of ['status', 'level', 'alarmType', 'deviceId', 'rootCauseCategory']) if (filters[key]) q.set(key, filters[key])
+  const startMs = toDateBoundMs(filters.startDate, false)
+  const endMs = toDateBoundMs(filters.endDate, true)
+  if (startMs) q.set('start', String(startMs))
+  if (endMs) q.set('end', String(endMs))
   return q.toString()
 }
 async function loadStatistics() {
@@ -396,7 +410,13 @@ async function action(id, value) {
     if (row && updated?.status) row.status = updated.status
     if (inDetail && detail.value?.alarmId === id)
       detail.value = { ...detail.value, ...(updated?.alarmId ? updated : { status: updated?.status || value }) }
-    UiMessage.success(value === 'CLOSED' ? '告警已关闭' : '告警已确认')
+    const actionDoneLabels = {
+      CLOSED: '告警已关闭',
+      ACKED: '告警已确认',
+      RECOVERED: '告警已手动恢复',
+      SUPPRESSED: '告警已抑制屏蔽'
+    }
+    UiMessage.success(actionDoneLabels[value] || '告警状态已更新')
     await load()
   } catch (e) {
     notifyError(e)
@@ -438,12 +458,25 @@ onBeforeUnmount(() => {
   releaseVisionThumbs()
 })
 const statusTone = value => tone(alarmStatusTones, value)
-const filtered = computed(() => Boolean(filters.status || filters.level || filters.deviceId || filters.rootCauseCategory))
+const filtered = computed(() =>
+  Boolean(
+    filters.status ||
+      filters.level ||
+      filters.alarmType ||
+      filters.deviceId ||
+      filters.rootCauseCategory ||
+      filters.startDate ||
+      filters.endDate
+  )
+)
 function resetFilters() {
   filters.status = ''
   filters.level = ''
+  filters.alarmType = ''
   filters.deviceId = ''
   filters.rootCauseCategory = ''
+  filters.startDate = ''
+  filters.endDate = ''
   load(true)
 }
 const selectedAlarmIds = ref([])
@@ -527,6 +560,24 @@ function rowActions(row) {
       onClick: () => action(row.alarmId, 'ACKED')
     },
     {
+      key: 'recover',
+      label: '手动恢复',
+      permission: 'POST /api/v1/alarms/:id/actions',
+      hidden: !open,
+      loading: actionPending[row.alarmId] === 'RECOVERED',
+      disabled: Boolean(actionPending[row.alarmId]),
+      onClick: () => action(row.alarmId, 'RECOVERED')
+    },
+    {
+      key: 'suppress',
+      label: '抑制屏蔽',
+      permission: 'POST /api/v1/alarms/:id/actions',
+      hidden: !open,
+      loading: actionPending[row.alarmId] === 'SUPPRESSED',
+      disabled: Boolean(actionPending[row.alarmId]),
+      onClick: () => action(row.alarmId, 'SUPPRESSED')
+    },
+    {
       key: 'close',
       label: '关闭告警',
       type: 'danger',
@@ -586,9 +637,14 @@ const alarmClusters = computed(() => {
       <ui-select v-model="filters.level" clearable placeholder="全部等级" aria-label="告警等级" @change="load(true)"
         ><ui-option v-for="(text, key) in alarmLevels" :key="key" :label="text" :value="key"
       /></ui-select>
+      <ui-select v-model="filters.alarmType" clearable filterable placeholder="全部告警类型" aria-label="告警类型" @change="load(true)"
+        ><ui-option v-for="(text, key) in alarmTypes" :key="key" :label="text" :value="key"
+      /></ui-select>
       <ui-select v-model="filters.rootCauseCategory" clearable placeholder="全部根因" aria-label="真实根因分类" @change="load(true)"
         ><ui-option v-for="(text, key) in rootCauseCategories" :key="key" :label="text" :value="key"
       /></ui-select>
+      <ui-input v-model="filters.startDate" type="date" clearable aria-label="开始日期" placeholder="开始日期" @change="load(true)" />
+      <ui-input v-model="filters.endDate" type="date" clearable aria-label="结束日期" placeholder="结束日期" @change="load(true)" />
     </div>
     <div class="filter-panel__row filter-panel__row--divider">
       <div class="filter-panel__group">
@@ -605,7 +661,13 @@ const alarmClusters = computed(() => {
             ><FileText />{{ monthlyReport.busy && monthlyReport.progress ? `正在下载 ${monthlyReport.progress}` : '下载月报' }}</ui-button
           ></span
         ><ui-button v-permission="'GET /api/v1/alarms/export'" :loading="csvExport.busy" @click="exportAlarms"
-          ><Download />{{ csvExport.busy && csvExport.progress ? `正在导出 ${csvExport.progress}` : '导出近 30 天' }}</ui-button
+          ><Download />{{
+            csvExport.busy && csvExport.progress
+              ? `正在导出 ${csvExport.progress}`
+              : filters.startDate || filters.endDate
+                ? '导出所选时段'
+                : '导出近 30 天'
+          }}</ui-button
         ><ui-button v-if="can('menu:ai')" plain type="primary" @click="qualityVisible = true">AI 研判质量统计</ui-button
         ><ui-button @click="failuresVisible = true">失败通知</ui-button
         ><ui-button :loading="loading" @click="load()"><RefreshCw />刷新</ui-button>
@@ -662,6 +724,7 @@ const alarmClusters = computed(() => {
     </details>
     <div class="alarm-batch-actions">
       <ui-button size="small" :loading="batchBusy" @click="runBatchAction('ACKED')">批量确认</ui-button>
+      <ui-button size="small" plain :loading="batchBusy" @click="runBatchAction('RECOVERED')">批量恢复</ui-button>
       <ui-button size="small" type="primary" :loading="batchBusy" @click="batchDialogVisible = true">批量核实并关闭</ui-button>
       <ui-button size="small" @click="clearSelection">清空选择</ui-button>
     </div>
@@ -883,6 +946,22 @@ const alarmClusters = computed(() => {
         :disabled="Boolean(actionPending[detail.alarmId])"
         @click="action(detail.alarmId, 'ACKED')"
         >确认告警</ui-button
+      ><ui-button
+        v-if="detailOpen"
+        v-permission="'POST /api/v1/alarms/:id/actions'"
+        plain
+        :loading="actionPending[detail.alarmId] === 'RECOVERED'"
+        :disabled="Boolean(actionPending[detail.alarmId])"
+        @click="action(detail.alarmId, 'RECOVERED')"
+        >手动恢复</ui-button
+      ><ui-button
+        v-if="detailOpen"
+        v-permission="'POST /api/v1/alarms/:id/actions'"
+        plain
+        :loading="actionPending[detail.alarmId] === 'SUPPRESSED'"
+        :disabled="Boolean(actionPending[detail.alarmId])"
+        @click="action(detail.alarmId, 'SUPPRESSED')"
+        >抑制屏蔽</ui-button
       ><ui-button
         v-if="detailOpen"
         v-permission="'POST /api/v1/alarms/:id/actions'"

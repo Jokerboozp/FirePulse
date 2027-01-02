@@ -25,6 +25,7 @@ const (
 	ToolQuerySystemOverview    = "query_system_overview"
 	ToolQueryDeviceLatest      = "query_device_latest"
 	ToolQueryDevices           = "query_devices"
+	ToolQueryProductThingModel = "query_product_thing_model"
 	ToolQuerySiteTopology      = "query_site_topology"
 	ToolQueryInspectionSummary = "query_inspection_summary"
 	ToolQueryAlarmList         = "query_alarm_list"
@@ -51,9 +52,26 @@ type Options struct {
 // SystemOverviewInput 为 query_system_overview 的空入参结构。
 type SystemOverviewInput struct{}
 
-// DeviceLatestInput 查询单台设备的最新状态。
+// DeviceLatestInput 查询单台设备的最新状态与实时遥测快照。
 type DeviceLatestInput struct {
 	DeviceID string `json:"deviceId" jsonschema:"required,description=设备 ID"`
+}
+
+// DeviceLatestOutput 合并设备在线/业务状态与最新标准消息遥测属性值及物模型单位映射。
+type DeviceLatestOutput struct {
+	model.DeviceState
+	DeviceName    string            `json:"deviceName,omitempty"`
+	Category      string            `json:"category,omitempty"`
+	MessageAt     int64             `json:"messageAt,omitempty"`
+	Properties    map[string]any    `json:"properties,omitempty"`
+	Event         map[string]any    `json:"event,omitempty"`
+	PropertyUnits map[string]string `json:"propertyUnits,omitempty"`
+}
+
+// ProductThingModelInput 按产品 ID 或消防品类查询产品物模型（属性、事件、指令与故障码词典）。
+type ProductThingModelInput struct {
+	ProductID string `json:"productId,omitempty" jsonschema:"description=产品 ID；留空时返回全部产品（或按 category 过滤）"`
+	Category  string `json:"category,omitempty" jsonschema:"description=消防设备品类，如 smoke_detector/water_pressure/electrical_fire"`
 }
 
 // DevicesQueryInput 按条件筛选当前租户下的已授权设备。
@@ -131,15 +149,103 @@ func QuerySystemOverview(ctx context.Context, engine *core.Engine, opts Options,
 	return v, err
 }
 
-// QueryDeviceLatest 返回单台设备的最新在线与业务状态。
-func QueryDeviceLatest(ctx context.Context, engine *core.Engine, opts Options, in DeviceLatestInput) (model.DeviceState, error) {
+// QueryDeviceLatest 返回单台设备的最新在线与业务状态、最新遥测属性快照及物模型字段单位。
+func QueryDeviceLatest(ctx context.Context, engine *core.Engine, opts Options, in DeviceLatestInput) (DeviceLatestOutput, error) {
 	tenant, err := tenantForTool(ctx, auth.ScopeQueryDeviceLatest, opts.StrictScope)
 	if err != nil {
-		return model.DeviceState{}, err
+		return DeviceLatestOutput{}, err
 	}
-	v, err := engine.Repo.GetDeviceState(ctx, tenant, in.DeviceID)
-	recordAudit(ctx, engine, ToolQueryDeviceLatest, map[string]any{"deviceId": in.DeviceID}, v, err)
-	return v, err
+	st, err := engine.Repo.GetDeviceState(ctx, tenant, in.DeviceID)
+	if err != nil {
+		recordAudit(ctx, engine, ToolQueryDeviceLatest, map[string]any{"deviceId": in.DeviceID}, nil, err)
+		return DeviceLatestOutput{}, err
+	}
+	out := DeviceLatestOutput{DeviceState: st}
+	if dev, devErr := engine.Repo.GetManagedDevice(ctx, tenant, in.DeviceID); devErr == nil {
+		out.DeviceName = dev.Name
+		if out.ProductID == "" {
+			out.ProductID = dev.ProductID
+		}
+	}
+	if msg, msgErr := engine.Repo.GetLatestMessage(ctx, tenant, in.DeviceID); msgErr == nil {
+		out.Properties = msg.Properties
+		out.Event = msg.Event
+		out.MessageAt = msg.Timestamp
+		if out.ProductID == "" {
+			out.ProductID = msg.ProductID
+		}
+	}
+	if out.ProductID != "" {
+		if prod, prodErr := engine.Repo.GetProduct(ctx, tenant, out.ProductID); prodErr == nil {
+			out.Category = prod.Category
+			if prod.ThingModel != nil && len(prod.ThingModel.Properties) > 0 {
+				units := make(map[string]string, len(prod.ThingModel.Properties))
+				for _, prop := range prod.ThingModel.Properties {
+					if prop.Identifier == "" {
+						continue
+					}
+					label := prop.Name
+					if prop.Unit != "" {
+						label = strings.TrimSpace(label + " (" + prop.Unit + ")")
+					}
+					if label != "" {
+						units[prop.Identifier] = label
+					}
+				}
+				if len(units) > 0 {
+					out.PropertyUnits = units
+				}
+			}
+		}
+	}
+	recordAudit(ctx, engine, ToolQueryDeviceLatest, map[string]any{"deviceId": in.DeviceID}, out, nil)
+	return out, nil
+}
+
+// QueryProductThingModel 查询当前租户产品的物模型定义（属性、事件、控制指令及故障码词典）。
+func QueryProductThingModel(ctx context.Context, engine *core.Engine, opts Options, in ProductThingModelInput) (map[string]any, error) {
+	tenant, err := tenantForTool(ctx, auth.ScopeQueryDeviceLatest, opts.StrictScope)
+	if err != nil {
+		return nil, err
+	}
+	productID := strings.TrimSpace(in.ProductID)
+	category := strings.TrimSpace(in.Category)
+	auditIn := map[string]any{"productId": productID, "category": category}
+	products, err := engine.Repo.ListProducts(ctx, tenant)
+	if err != nil {
+		recordAudit(ctx, engine, ToolQueryProductThingModel, auditIn, nil, err)
+		return nil, err
+	}
+	items := make([]map[string]any, 0, len(products))
+	for _, p := range products {
+		if productID != "" && p.ID != productID {
+			continue
+		}
+		if category != "" && !strings.EqualFold(p.Category, category) {
+			continue
+		}
+		entry := map[string]any{
+			"id":          p.ID,
+			"name":        p.Name,
+			"category":    p.Category,
+			"transport":   p.Transport,
+			"status":      p.Status,
+			"description": p.Description,
+		}
+		if p.ThingModel != nil {
+			entry["thingModel"] = p.ThingModel
+		}
+		if fc, ok := p.Metadata["faultCodes"]; ok && fc != nil {
+			entry["faultCodes"] = fc
+		}
+		items = append(items, entry)
+		if len(items) >= 30 {
+			break
+		}
+	}
+	res := map[string]any{"items": items, "total": len(items)}
+	recordAudit(ctx, engine, ToolQueryProductThingModel, auditIn, res, nil)
+	return res, nil
 }
 
 // QueryDevices 在调用方的租户与设备范围内按条件返回已授权设备的精简摘要。

@@ -11,7 +11,9 @@ import (
 	"io"
 	"iot-platform/internal/model"
 	"iot-platform/internal/netguard"
+	"maps"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 )
@@ -122,9 +124,12 @@ func (s *Service) Schedule(ctx context.Context) error {
 	}
 	now := time.Now().In(model.ReportZone).Truncate(time.Minute)
 	for t, plans := range *all {
+		var tenantDevices []model.ManagedDevice
+		loadedDevices := false
+		productCategories := map[string]string{}
 		for _, p := range plans {
 			for _, n := range p.Nodes {
-				if n.Type != "trigger.cron" {
+				if n.Type != "trigger.cron" || n.Disabled {
 					continue
 				}
 				spec, err := cron.ParseStandard(n.Config.Cron)
@@ -134,13 +139,28 @@ func (s *Service) Schedule(ctx context.Context) error {
 				if !spec.Next(now.Add(-time.Minute)).Equal(now) {
 					continue
 				}
-				for _, id := range n.Config.Devices {
-					d, e := s.Engine.Repo.GetManagedDevice(ctx, t, id)
-					if e != nil || d.Status != "ENABLED" {
-						continue
+				targets, err := s.cronTargets(ctx, t, n.Config, &tenantDevices, &loadedDevices, productCategories)
+				if err != nil {
+					return err
+				}
+				for _, d := range targets {
+					props := map[string]any{"messageType": "CRON"}
+					if s.Engine != nil && s.Engine.Repo != nil {
+						if latest, err := s.Engine.Repo.GetLatestMessage(ctx, t, d.ID); err == nil && len(latest.Properties) > 0 {
+							props = maps.Clone(latest.Properties)
+							props["messageType"] = "CRON"
+						}
 					}
-					m := model.StandardMessage{TenantID: t, DeviceID: id, ProductID: d.ProductID, MessageID: fmt.Sprint("cron_", now.Unix()), Timestamp: now.UnixMilli()}
-					if e = s.enqueue(ctx, p, n, s.Frame(ctx, m, n.Type, "")); e != nil {
+					m := model.StandardMessage{
+						TenantID:    t,
+						DeviceID:    d.ID,
+						ProductID:   d.ProductID,
+						MessageType: model.PropertyReport,
+						MessageID:   fmt.Sprint("cron_", n.ID, "_", now.Unix()),
+						Timestamp:   now.UnixMilli(),
+						Properties:  props,
+					}
+					if e := s.enqueue(ctx, p, n, s.Frame(ctx, m, n.Type, "")); e != nil {
 						return e
 					}
 				}
@@ -148,6 +168,86 @@ func (s *Service) Schedule(ctx context.Context) error {
 		}
 	}
 	return nil
+}
+
+func (s *Service) cronTargets(
+	ctx context.Context,
+	tenant string,
+	c Config,
+	cached *[]model.ManagedDevice,
+	loaded *bool,
+	categories map[string]string,
+) ([]model.ManagedDevice, error) {
+	if s.Engine == nil || s.Engine.Repo == nil {
+		return nil, nil
+	}
+	const maxCronDevices = 1000
+	out := make([]model.ManagedDevice, 0, min(max(len(c.Devices), 8), maxCronDevices))
+	if len(c.Devices) > 0 {
+		for _, id := range c.Devices {
+			d, err := s.Engine.Repo.GetManagedDevice(ctx, tenant, id)
+			if err != nil || d.Status != "ENABLED" {
+				continue
+			}
+			if !s.matchesCronScope(ctx, tenant, d, c, categories) {
+				continue
+			}
+			out = append(out, d)
+			if len(out) >= maxCronDevices {
+				break
+			}
+		}
+		return out, nil
+	}
+	if !*loaded {
+		list, err := s.Engine.Repo.ListManagedDevices(ctx, tenant)
+		if err != nil {
+			return nil, err
+		}
+		*cached = list
+		*loaded = true
+	}
+	for _, d := range *cached {
+		if d.Status != "ENABLED" || !s.matchesCronScope(ctx, tenant, d, c, categories) {
+			continue
+		}
+		out = append(out, d)
+		if len(out) >= maxCronDevices {
+			break
+		}
+	}
+	return out, nil
+}
+
+func (s *Service) matchesCronScope(ctx context.Context, tenant string, d model.ManagedDevice, c Config, categories map[string]string) bool {
+	if c.Product != "" && d.ProductID != c.Product {
+		return false
+	}
+	if c.Category != "" {
+		cat, ok := categories[d.ProductID]
+		if !ok && d.ProductID != "" && s.Engine != nil && s.Engine.Repo != nil {
+			if prod, err := s.Engine.Repo.GetProduct(ctx, tenant, d.ProductID); err == nil {
+				cat = prod.Category
+			}
+			categories[d.ProductID] = cat
+		}
+		if cat != c.Category {
+			return false
+		}
+	}
+	if c.Unit != "" || c.Building != "" || c.Floor != "" {
+		if s.Engine == nil || s.Engine.Locator == nil {
+			return false
+		}
+		loc := s.Engine.Locator.AlarmLocation(ctx, tenant, d.ID, "")
+		if loc == nil {
+			return false
+		}
+		if c.Unit != "" && loc.UnitID != c.Unit || c.Building != "" && loc.BuildingID != c.Building || c.Floor != "" && loc.FloorID != c.Floor {
+			return false
+		}
+	}
+	return true
 }
 
 var outbound = &http.Client{
@@ -201,12 +301,16 @@ func (s *Service) act(ctx context.Context, p *Plan, n Node, f *Frame) (string, e
 		if s.Command == nil {
 			return "fail", errors.New("下行服务不可用")
 		}
-		id := fmt.Sprintf("flow_%x", sha256.Sum256([]byte(p.ID+":"+n.ID+":"+m.MessageID)))
-		data := c.Data
-		if data == nil {
-			data = map[string]any{}
+		targetDevice := strings.TrimSpace(c.Device)
+		if targetDevice == "@trigger" {
+			targetDevice = m.DeviceID
 		}
-		cmd, e := s.Command(ctx, p.Tenant, c.Device, model.DeviceCommand{ID: id, Confirmed: true, Type: c.Command, Data: data})
+		if targetDevice == "" {
+			return "fail", errors.New("缺少目标设备")
+		}
+		id := fmt.Sprintf("flow_%x", sha256.Sum256([]byte(p.ID+":"+n.ID+":"+m.MessageID)))
+		data := f.renderMap(c.Data)
+		cmd, e := s.Command(ctx, p.Tenant, targetDevice, model.DeviceCommand{ID: id, Confirmed: true, Type: c.Command, Data: data})
 		if e != nil {
 			return "fail", e
 		}
@@ -230,7 +334,7 @@ func (s *Service) act(ctx context.Context, p *Plan, n Node, f *Frame) (string, e
 			}
 			return "success", nil
 		}
-		b, e := json.Marshal(m.Properties)
+		b, e := json.Marshal(f.OutboundPayload(c.Envelope))
 		if e != nil {
 			return "fail", e
 		}
@@ -238,7 +342,19 @@ func (s *Service) act(ctx context.Context, p *Plan, n Node, f *Frame) (string, e
 		if e != nil {
 			return "fail", e
 		}
+		for hk, hv := range c.Headers {
+			hk = http.CanonicalHeaderKey(strings.TrimSpace(hk))
+			if hk == "" || slices.Contains([]string{"Host", "Content-Length", "Transfer-Encoding", "Connection"}, hk) {
+				continue
+			}
+			req.Header.Set(hk, f.render(hv))
+		}
 		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("X-FirePulse-Flow-Id", p.ID)
+		req.Header.Set("X-FirePulse-Device-Id", m.DeviceID)
+		if f.AlarmID != "" {
+			req.Header.Set("X-FirePulse-Alarm-Id", f.AlarmID)
+		}
 		if f.taskID != "" {
 			req.Header.Set("Idempotency-Key", f.taskID+"-"+n.ID)
 		}

@@ -81,6 +81,7 @@ const ptzZooms = [
 
 const isGB = computed(() => String(props.accessType || '').toLowerCase() === 'gb28181')
 const canPTZ = computed(() => isGB.value && can('POST /api/v1/cameras/:id/ptz'))
+const canQueryRecordings = computed(() => can('GET /api/v1/cameras/:id/recordings'))
 let ptzMoving = false
 
 let pc = null
@@ -271,6 +272,33 @@ async function startWebRTC(session, seq, fallback) {
   }
 }
 
+async function startMP4FilePlayback(session, seq) {
+  stopMedia()
+  status.value = 'loading'
+  protocolLabel.value = 'MP4'
+  const video = videoEl.value
+  if (!video || !session?.mp4Url) {
+    return failPlayback(seq, '本地录像回放地址无效')
+  }
+  video.src = session.mp4Url
+  video.onloadeddata = () => {
+    if (seq === playSeq) status.value = 'playing'
+  }
+  video.onerror = () => {
+    if (seq === playSeq) failPlayback(seq, '本地 MP4 录像加载失败或已清理')
+  }
+  try {
+    await video.play()
+    if (seq === playSeq) status.value = 'playing'
+  } catch (err) {
+    if (seq === playSeq && video.readyState >= 2) {
+      status.value = 'playing'
+    } else {
+      failPlayback(seq, err?.message || '无法播放历史录像文件')
+    }
+  }
+}
+
 async function startSession(url, body, fallbackMsg, isPlayback) {
   const seq = ++playSeq
   stopMedia()
@@ -283,6 +311,10 @@ async function startSession(url, body, fallbackMsg, isPlayback) {
     const session = await requestSession()
     if (seq !== playSeq) return
     sessionInfo.value = session
+    if (session?.preferred === 'mp4' || session?.mp4Url) {
+      await startMP4FilePlayback(session, seq)
+      return
+    }
     await startWebRTC(session, seq, () => {
       if (seq !== playSeq) return
       if (isPlayback && status.value === 'playing') return failPlayback(seq, '历史录像已结束或中断')
@@ -500,7 +532,18 @@ async function queryRecordings() {
 }
 
 async function startPlayback(rec) {
-  if (!props.cameraId || !rec?.startTime || !rec?.endTime) return
+  if (!props.cameraId || !rec) return
+  if (rec.source === 'zlm_mp4' && rec.filePath) {
+    recordingsOpen.value = false
+    await startSession(
+      `/api/v1/cameras/${encodeURIComponent(props.cameraId)}/playback-session`,
+      { filePath: rec.filePath },
+      '本地历史录像回放启动失败',
+      true
+    )
+    return
+  }
+  if (!rec.startTime || !rec.endTime) return
   recordingsOpen.value = false
   await startSession(
     `/api/v1/cameras/${encodeURIComponent(props.cameraId)}/playback-session`,
@@ -537,7 +580,14 @@ onBeforeUnmount(() => {
 <template>
   <div ref="containerEl" class="camera-player" :class="{ 'is-compact': compact }">
     <div class="camera-player__stage">
-      <video ref="videoEl" class="camera-player__video" autoplay playsinline :muted="muted" />
+      <video
+        ref="videoEl"
+        class="camera-player__video"
+        autoplay
+        playsinline
+        :controls="playbackMode && protocolLabel === 'MP4'"
+        :muted="muted"
+      />
 
       <div v-if="status === 'idle'" class="camera-player__overlay">
         <ui-button type="primary" size="small" @click="startPlay"><Play />播放实时画面</ui-button>
@@ -621,7 +671,13 @@ onBeforeUnmount(() => {
         >
           <Compass />
         </button>
-        <button v-if="isGB" type="button" class="camera-player__icon-btn" title="国标录像回放" @click="openRecordings">
+        <button
+          v-if="canQueryRecordings"
+          type="button"
+          class="camera-player__icon-btn"
+          :title="isGB ? '国标/本地历史录像回放' : '本地历史录像回放'"
+          @click="openRecordings"
+        >
           <History />
         </button>
         <ui-button v-if="showSnapshot && alarmId" size="small" plain type="primary" :loading="snapshotting" @click="captureSnapshot">
@@ -655,9 +711,16 @@ onBeforeUnmount(() => {
           <li v-for="rec in recordings" :key="rec.id">
             <div>
               <strong>{{ rec.name }}</strong>
-              <small>{{ rec.startTime }} ~ {{ rec.endTime || '—' }}</small>
+              <small>{{ rec.startTime }}{{ rec.endTime ? ` ~ ${rec.endTime}` : ' · 本地 MP4 录像' }}</small>
             </div>
-            <ui-button v-if="rec.source === 'gb28181'" size="small" type="primary" plain @click="startPlayback(rec)">回放</ui-button>
+            <ui-button
+              v-if="rec.source === 'gb28181' || (rec.source === 'zlm_mp4' && rec.filePath)"
+              size="small"
+              type="primary"
+              plain
+              @click="startPlayback(rec)"
+              >回放</ui-button
+            >
           </li>
         </ul>
       </div>

@@ -46,6 +46,15 @@ export function enrollRequest(draft, plan) {
   return { requestId: draft.requestId, productId: draft.productId, device, connection }
 }
 
+export function effectivePublicHost(profile) {
+  const explicit = String(profile?.publicHost || '').trim()
+  if (explicit) return explicit
+  if (String(profile?.id || '').startsWith('product-listener:') && typeof window !== 'undefined' && window.location?.hostname) {
+    return window.location.hostname
+  }
+  return ''
+}
+
 // 返回按“名称 / 值”排列的设备端配置，供页面展示和“复制全部”共用。
 export function fieldConfiguration(result, accessInfo, credential) {
   const rows = []
@@ -69,7 +78,8 @@ export function fieldConfiguration(result, accessInfo, credential) {
     if (credential?.secret) add('Secret', credential.secret)
   }
   if (mode === 'listener' && profile) {
-    add('服务器地址', profile.publicHost ? `${profile.publicHost}:${profile.port}` : '接入点未配置平台对外地址')
+    const pubHost = effectivePublicHost(profile)
+    add('服务器地址', pubHost ? `${pubHost}:${profile.port}` : '接入点未配置平台对外地址')
     add('网络', String(profile.network || '').toUpperCase())
   }
   if ((mode === 'dial' || mode === 'poll') && profile) {

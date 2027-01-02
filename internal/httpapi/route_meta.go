@@ -307,6 +307,7 @@ func isCatalogActionExcluded(path string) bool {
 		strings.HasPrefix(path, "/api/open/") ||
 		strings.Contains(path, "/device-ingest") ||
 		strings.HasPrefix(path, "/api/v1/onboarding") ||
+		strings.HasPrefix(path, "/api/v1/rule-flows/nodered/") ||
 		strings.HasPrefix(path, "/internal/zlm/") ||
 		strings.HasPrefix(path, "/api/v1/cameras/stream/") ||
 		path == "/api/v1/cameras/:id/play-session"

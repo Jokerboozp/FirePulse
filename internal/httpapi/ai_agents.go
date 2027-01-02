@@ -210,7 +210,7 @@ func (s *Server) recordAIWorkflowChange(ctx context.Context, change ports.Stored
 
 // dynamicAgentTools 为管理员自定义聊天智能体的只读工具白名单；智能体编辑器仅提供这些选项。
 var dynamicAgentTools = []string{
-	"mcp__iot__query_system_overview", "mcp__iot__query_device_latest", "mcp__iot__query_devices",
+	"mcp__iot__query_system_overview", "mcp__iot__query_device_latest", "mcp__iot__query_devices", "mcp__iot__query_product_thing_model",
 	"mcp__iot__query_site_topology", "mcp__iot__query_inspection_summary",
 	"mcp__iot__query_alarm_list", "mcp__iot__query_alarm_detail",
 	"mcp__iot__query_property_history", "mcp__iot__query_similar_alarms", "mcp__iot__query_knowledge_base", "mcp__iot__create_rule_draft",

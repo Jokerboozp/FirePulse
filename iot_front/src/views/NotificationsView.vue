@@ -34,7 +34,7 @@ const channels = ref([]),
   policies = ref([]),
   loading = ref(false),
   loadError = ref('')
-const options = reactive({ users: [], roles: [] })
+const options = reactive({ users: [], roles: [], products: [] })
 const dialog = ref(''),
   saving = ref(false),
   saveError = ref('')
@@ -515,6 +515,14 @@ onMounted(load)
             ><ui-select v-model="policy.alarmTypes" multiple clearable filterable allow-create
               ><ui-option value="INSPECTION_SUMMARY" label="智能巡检摘要" />
               <ui-option v-for="(name, value) in alarmTypes" :key="value" :value="value" :label="name" /></ui-select
+          ></ui-form-item>
+          <ui-form-item label="所属产品模板（不选表示全部）"
+            ><ui-select v-model="policy.productIds" multiple clearable filterable placeholder="全部产品模板"
+              ><ui-option
+                v-for="item in options.products"
+                :key="item.id"
+                :value="item.id"
+                :label="`${item.name}（${item.id}）`" /></ui-select
           ></ui-form-item>
           <div class="notify-switches">
             <div class="notify-switch"><span>启用策略</span><ui-switch v-model="policy.enabled" /></div>

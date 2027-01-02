@@ -265,7 +265,9 @@ const form = reactive({
     enabled: false,
     network: 'tcp',
     host: '0.0.0.0',
+    publicHost: '',
     port: 26875,
+    autoRegister: false,
     idleTimeoutSec: 30
   }
 })
@@ -312,19 +314,49 @@ function onReleaseChange(key) {
   if (rel.artifact?.deviceCategory) {
     form.category = rel.artifact.deviceCategory
   }
+  const nextThingModel = { ...(form.thingModel || { properties: [], events: [], commands: [] }) }
   if (Array.isArray(rel.artifact?.properties) && rel.artifact.properties.length) {
-    form.thingModel = {
-      ...(form.thingModel || {}),
-      properties: rel.artifact.properties.map(p => ({
-        identifier: p.code,
-        name: p.name || p.code,
-        dataType: p.type || 'number',
-        unit: p.unit || '',
-        min: p.min,
-        max: p.max
-      }))
-    }
+    nextThingModel.properties = rel.artifact.properties.map(p => ({
+      identifier: p.code || p.identifier,
+      name: p.name || p.code || p.identifier,
+      dataType: p.type || p.dataType || 'number',
+      unit: p.unit || '',
+      min: p.min,
+      max: p.max
+    }))
   }
+  if (Array.isArray(rel.artifact?.events) && rel.artifact.events.length) {
+    nextThingModel.events = rel.artifact.events.map(ev => ({
+      identifier: ev.code || ev.identifier,
+      name: ev.name || ev.code || ev.identifier,
+      fields: Array.isArray(ev.fields)
+        ? ev.fields.map(f => ({
+            identifier: f.code || f.identifier,
+            name: f.name || f.code || f.identifier,
+            dataType: f.type || f.dataType || 'string',
+            unit: f.unit || ''
+          }))
+        : []
+    }))
+  }
+  if (Array.isArray(rel.artifact?.commands) && rel.artifact.commands.length) {
+    nextThingModel.commands = rel.artifact.commands.map(cmd => {
+      const rawFields = cmd.fields || cmd.params || cmd.inputData || []
+      return {
+        identifier: cmd.code || cmd.identifier,
+        name: cmd.name || cmd.code || cmd.identifier,
+        fields: Array.isArray(rawFields)
+          ? rawFields.map(f => ({
+              identifier: f.code || f.identifier,
+              name: f.name || f.code || f.identifier,
+              dataType: f.type || f.dataType || 'string',
+              unit: f.unit || ''
+            }))
+          : []
+      }
+    })
+  }
+  form.thingModel = nextThingModel
   if (rel.artifact?.faultCodes) {
     form.metadata = { ...(form.metadata || {}), faultCodes: rel.artifact.faultCodes }
   }
@@ -354,7 +386,9 @@ function resetForm(product = null) {
     enabled: Boolean(base.listener?.enabled),
     network: base.listener?.network || (String(form.transport).toUpperCase() === 'UDP' ? 'udp' : 'tcp'),
     host: base.listener?.host || '0.0.0.0',
+    publicHost: base.listener?.publicHost || '',
     port: base.listener?.port || 26875,
+    autoRegister: Boolean(base.listener?.autoRegister),
     idleTimeoutSec: base.listener?.idleTimeoutSec || 30,
     frameMaxBytes: base.listener?.frameMaxBytes ?? 0
   }
@@ -791,11 +825,17 @@ onMounted(async () => {
                 <ui-option value="udp" label="UDP" />
               </ui-select>
             </ui-form-item>
+            <ui-form-item label="对外接入地址">
+              <ui-input v-model="form.listener.publicHost" placeholder="留空默认使用当前站点主机名，如 192.168.1.10" />
+            </ui-form-item>
             <ui-form-item label="监听端口" required>
               <ui-input-number v-model="form.listener.port" :min="1" :max="65535" />
             </ui-form-item>
             <ui-form-item label="空闲超时（秒）">
               <ui-input-number v-model="form.listener.idleTimeoutSec" :min="5" :max="3600" />
+            </ui-form-item>
+            <ui-form-item label="未知设备自动发现">
+              <ui-switch v-model="form.listener.autoRegister" active-text="开启" inactive-text="关闭" />
             </ui-form-item>
           </div>
         </div>

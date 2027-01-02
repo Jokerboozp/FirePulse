@@ -7,6 +7,7 @@ import (
 	"iot-platform/internal/model"
 	"maps"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -246,6 +247,68 @@ func (f Frame) render(t string) string {
 	}
 	return out
 }
+
+var singlePlaceholder = strings.NewReplacer("{{", "", "}}", "")
+
+func (f Frame) renderValue(t string) any {
+	trimmed := strings.TrimSpace(t)
+	if after, ok := strings.CutPrefix(trimmed, "num:"); ok {
+		if n, err := strconv.ParseFloat(strings.TrimSpace(f.render(after)), 64); err == nil {
+			return n
+		}
+	}
+	if after, ok := strings.CutPrefix(trimmed, "bool:"); ok {
+		if b, err := strconv.ParseBool(strings.TrimSpace(f.render(after))); err == nil {
+			return b
+		}
+	}
+	if strings.HasPrefix(trimmed, "{{") && strings.HasSuffix(trimmed, "}}") && strings.Count(trimmed, "{{") == 1 {
+		key := strings.TrimSpace(singlePlaceholder.Replace(trimmed))
+		if v, exists := f.Message.Properties[key]; exists {
+			return v
+		}
+	}
+	return f.render(t)
+}
+
+func (f Frame) renderMap(in map[string]any) map[string]any {
+	if len(in) == 0 {
+		return map[string]any{}
+	}
+	out := make(map[string]any, len(in))
+	for k, v := range in {
+		switch typed := v.(type) {
+		case string:
+			out[k] = f.renderValue(typed)
+		case map[string]any:
+			out[k] = f.renderMap(typed)
+		default:
+			out[k] = v
+		}
+	}
+	return out
+}
+
+// OutboundPayload 生成北向推送载荷：默认兼容直接推送属性表，开启 envelope 时附带完整设备与空间上下文。
+func (f Frame) OutboundPayload(envelope bool) any {
+	if !envelope {
+		return f.Message.Properties
+	}
+	return map[string]any{
+		"tenantId":       f.Message.TenantID,
+		"deviceId":       f.Message.DeviceID,
+		"deviceName":     f.Name,
+		"productId":      f.Message.ProductID,
+		"deviceCategory": f.Category,
+		"messageId":      f.Message.MessageID,
+		"timestamp":      f.Message.Timestamp,
+		"source":         f.Source,
+		"event":          f.Event,
+		"alarmId":        f.AlarmID,
+		"location":       f.Location,
+		"properties":     f.Message.Properties,
+	}
+}
 func (s *Service) DryRun(ctx context.Context, p *Plan, f Frame) ([]Trace, error) {
 	return s.walk(ctx, p, f, "", true)
 }
@@ -270,6 +333,9 @@ func (s *Service) walk(ctx context.Context, p *Plan, initial Frame, resume strin
 			continue
 		}
 		n := p.ByID[id]
+		if n.Disabled {
+			continue
+		}
 		c := n.Config
 		m := f.Message
 		if n.Type == "trigger.alarm_event" && c.Event == "UNACKED_TIMEOUT" {
@@ -336,9 +402,13 @@ func (s *Service) walk(ctx context.Context, p *Plan, initial Frame, resume strin
 			}
 		case "flow.transform":
 			input := f
-			f.Message.Properties = map[string]any{}
+			if c.Replace || f.Message.Properties == nil {
+				f.Message.Properties = map[string]any{}
+			} else {
+				f.Message.Properties = maps.Clone(f.Message.Properties)
+			}
 			for k, v := range c.Fields {
-				f.Message.Properties[k] = input.render(v)
+				f.Message.Properties[k] = input.renderValue(v)
 			}
 		case "flow.delay":
 			if !dry && c.Recheck {
@@ -370,9 +440,16 @@ func (s *Service) walk(ctx context.Context, p *Plan, initial Frame, resume strin
 		if dry {
 			tr.Output = f.Message.Properties
 			traces = append(traces, tr)
-		} else if strings.HasPrefix(n.Type, "action.") || err != nil {
-			if e := s.record(ctx, p.Tenant, tr); e != nil {
-				return traces, e
+		} else {
+			if s.OnTrace != nil && p.Tenant != "" {
+				liveTrace := tr
+				liveTrace.Output = maps.Clone(f.Message.Properties)
+				s.OnTrace(p.Tenant, liveTrace)
+			}
+			if strings.HasPrefix(n.Type, "action.") || err != nil {
+				if e := s.record(ctx, p.Tenant, tr); e != nil {
+					return traces, e
+				}
 			}
 		}
 		if err != nil && port != "fail" {

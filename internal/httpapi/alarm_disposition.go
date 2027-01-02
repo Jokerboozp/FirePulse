@@ -89,7 +89,16 @@ func reportFilter(r *http.Request) ports.AlarmFilter {
 	if v, err := strconv.ParseInt(q.Get("start"), 10, 64); err == nil && v > 0 {
 		start = v
 	}
-	return ports.AlarmFilter{TenantID: claims(r).TenantID, Status: q.Get("status"), Level: q.Get("level"), DeviceID: q.Get("deviceId"), Start: start, End: end}
+	return ports.AlarmFilter{
+		TenantID:          claims(r).TenantID,
+		Status:            q.Get("status"),
+		Level:             q.Get("level"),
+		AlarmType:         strings.TrimSpace(q.Get("alarmType")),
+		RootCauseCategory: strings.TrimSpace(q.Get("rootCauseCategory")),
+		DeviceID:          q.Get("deviceId"),
+		Start:             start,
+		End:               end,
+	}
 }
 
 // alarmStatistics 统计核实结论、误报率、高频误报设备以及确认/核实耗时，

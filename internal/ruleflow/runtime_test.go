@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"iot-platform/internal/adapters/local"
 	"iot-platform/internal/adapters/memory"
 	"iot-platform/internal/core"
 	"iot-platform/internal/model"
@@ -276,5 +277,237 @@ func TestCameraFailureSurvivesTaskRetry(t *testing.T) {
 		if port != "out" || err == nil || err.Error() != "offline" || shots != 1 {
 			t.Fatalf("camera: port=%s err=%v shots=%d", port, err, shots)
 		}
+	}
+}
+
+func TestNodeREDBidirectionalConversionTransformAndDynamicCmd(t *testing.T) {
+	ctx := t.Context()
+	orig := Flow{
+		ID:          "flow_fire_01",
+		Tenant:      "t1",
+		Name:        "烟温复合联动",
+		Description: "同层复合确认并下发排风",
+		Status:      "ENABLED",
+		Revision:    3,
+		Extras:      []map[string]any{{"id": "c1", "type": "comment", "name": "核心火警链路", "x": 120.0, "y": 40.0}},
+		Nodes: []Node{
+			{ID: "n_in", Type: "trigger.telemetry", Name: "烟感上报", Position: map[string]float64{"x": 120, "y": 120}, Config: Config{Category: "smoke_detector"}},
+			{ID: "n_xf", Type: "flow.transform", Name: "类型保持映射", Position: map[string]float64{"x": 340, "y": 120}, Config: Config{Fields: map[string]string{"tempCopy": "{{temperature}}", "targetFan": "num:2"}}},
+			{ID: "n_flt", Type: "logic.filter", Name: "数值二次判断", Position: map[string]float64{"x": 560, "y": 120}, Config: Config{Expression: "tempCopy >= 60 && smoke_density >= 0.3"}},
+			{ID: "n_cmd", Type: "action.device_cmd", Name: "触发设备自检", Position: map[string]float64{"x": 780, "y": 120}, Config: Config{Device: "@trigger", Command: "start_fan", Data: map[string]any{"speed": "{{targetFan}}", "dev": "{{deviceId}}"}}},
+		},
+		Edges: []Edge{
+			{ID: "e1", Source: "n_in", Port: "out", Target: "n_xf"},
+			{ID: "e2", Source: "n_xf", Port: "out", Target: "n_flt"},
+			{ID: "e3", Source: "n_flt", Port: "true", Target: "n_cmd"},
+		},
+	}
+	oldGone := Flow{ID: "flow_deleted", Tenant: "t1", Name: "待删流", Status: "DISABLED", Revision: 1}
+	rev, nrItems := ToNodeRED([]Flow{orig, oldGone})
+	if rev == "" || len(nrItems) != 7 {
+		t.Fatalf("unexpected Node-RED export: rev=%s len=%d", rev, len(nrItems))
+	}
+	// Simulate deleting oldGone tab in Node-RED editor while deploying orig tab.
+	filtered := make([]map[string]any, 0, len(nrItems))
+	for _, it := range nrItems {
+		if it["id"] == "flow_deleted" || it["z"] == "flow_deleted" {
+			continue
+		}
+		filtered = append(filtered, it)
+	}
+	toSave, toDelete, err := FromNodeRED("t1", filtered, []Flow{orig, oldGone})
+	if err != nil || len(toSave) != 1 || len(toDelete) != 1 || toDelete[0].ID != "flow_deleted" {
+		t.Fatalf("FromNodeRED mismatch: save=%d del=%d err=%v", len(toSave), len(toDelete), err)
+	}
+	round := toSave[0]
+	if round.Status != "ENABLED" || round.Revision != 3 || len(round.Extras) != 1 || len(round.Edges) != 3 {
+		t.Fatalf("round-trip lost metadata: %+v", round)
+	}
+	plan, err := Compile(round)
+	if err != nil {
+		t.Fatalf("compile round-trip flow: %v", err)
+	}
+
+	var gotTarget string
+	var gotCmd model.DeviceCommand
+	svc := &Service{
+		Command: func(_ context.Context, _ string, deviceID string, cmd model.DeviceCommand) (model.DeviceCommand, error) {
+			gotTarget = deviceID
+			gotCmd = cmd
+			cmd.Status = "SENT"
+			return cmd, nil
+		},
+	}
+	frame := Frame{
+		Source:   "trigger.telemetry",
+		Category: "smoke_detector",
+		Name:     "1层烟感",
+		At:       1000,
+		Message: model.StandardMessage{
+			TenantID:  "t1",
+			DeviceID:  "dev_smoke_01",
+			MessageID: "m1",
+			Properties: map[string]any{
+				"temperature":   65.5,
+				"smoke_density": 0.42,
+			},
+		},
+	}
+	traces, err := svc.DryRun(ctx, plan, frame)
+	if err != nil || len(traces) != 4 || traces[2].Port != "true" {
+		t.Fatalf("non-destructive typed transform failed downstream filter: %+v err=%v", traces, err)
+	}
+	port, err := svc.act(ctx, plan, plan.ByID["n_cmd"], &Frame{
+		Message: model.StandardMessage{
+			TenantID:   "t1",
+			DeviceID:   "dev_smoke_01",
+			MessageID:  "m1",
+			Properties: traces[1].Output,
+		},
+	})
+	if err != nil || port != "success" || gotTarget != "dev_smoke_01" || gotCmd.Data["speed"] != 2.0 || gotCmd.Data["dev"] != "dev_smoke_01" {
+		t.Fatalf("dynamic @trigger command failed: port=%s target=%s data=%#v err=%v", port, gotTarget, gotCmd.Data, err)
+	}
+}
+
+func TestCronScopeSnapshotAndCloseFlowAlarms(t *testing.T) {
+	ctx := t.Context()
+	repo := memory.NewRepository()
+	if err := repo.SaveProduct(ctx, model.Product{TenantID: "t1", ID: "p_smoke", Category: "smoke_detector", Status: "ENABLED"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.SaveManagedDevice(ctx, model.ManagedDevice{TenantID: "t1", ID: "d1", Name: "烟感1", ProductID: "p_smoke", Status: "ENABLED"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.SaveStandardMessage(ctx, model.StandardMessage{
+		TenantID:    "t1",
+		ProductID:   "p_smoke",
+		DeviceID:    "d1",
+		MessageID:   "msg_1",
+		MessageType: model.PropertyReport,
+		Timestamp:   1000,
+		Properties:  map[string]any{"battery": 15.0},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	eng := core.New(repo, nil, local.NewBus(), local.NewDiscardRealtime(), nil, nil)
+	svc := &Service{Engine: eng}
+
+	// Verify dynamic Cron compiles without hardcoded deviceIds and selects matching category devices.
+	cronFlow := Flow{
+		ID:     "flow_cron_bat",
+		Tenant: "t1",
+		Name:   "低电量定时巡查",
+		Nodes: []Node{
+			{ID: "c1", Type: "trigger.cron", Config: Config{Cron: "0 8 * * *", Category: "smoke_detector"}},
+			{ID: "f1", Type: "logic.filter", Config: Config{Expression: "battery < 20"}},
+			{ID: "a1", Type: "action.alarm", Config: Config{Level: "LOW", AlarmType: "FAULT", Title: "{{deviceName}} 低电量"}},
+		},
+		Edges: []Edge{
+			{ID: "e1", Source: "c1", Port: "out", Target: "f1"},
+			{ID: "e2", Source: "f1", Port: "true", Target: "a1"},
+		},
+	}
+	if _, err := Compile(cronFlow); err != nil {
+		t.Fatalf("dynamic cron should compile: %v", err)
+	}
+	var cached []model.ManagedDevice
+	loaded := false
+	targets, err := svc.cronTargets(ctx, "t1", cronFlow.Nodes[0].Config, &cached, &loaded, map[string]string{})
+	if err != nil || len(targets) != 1 || targets[0].ID != "d1" {
+		t.Fatalf("unexpected cron targets: %+v err=%v", targets, err)
+	}
+
+	// Raise a flow alarm, then verify CloseFlowAlarms recovers it and resets device status.
+	alarmRule := model.AlarmRule{TenantID: "t1", ID: "flow_flow_cron_bat_a1", Name: "低电量", Level: "LOW", AlarmType: "FAULT"}
+	alarm, err := eng.ApplyFlowAlarm(ctx, 0, alarmRule, model.StandardMessage{
+		TenantID:  "t1",
+		ProductID: "p_smoke",
+		DeviceID:  "d1",
+		MessageID: "msg_alarm",
+		Timestamp: 2000,
+	}, false)
+	if err != nil || alarm.ID == "" {
+		t.Fatalf("raise flow alarm: %+v err=%v", alarm, err)
+	}
+	if err := eng.CloseFlowAlarms(ctx, "t1", "flow_cron_bat"); err != nil {
+		t.Fatalf("CloseFlowAlarms: %v", err)
+	}
+	updated, err := repo.GetAlarm(ctx, "t1", alarm.ID)
+	if err != nil || updated.Status != "RECOVERED" {
+		t.Fatalf("expected flow alarm RECOVERED, got %+v err=%v", updated, err)
+	}
+}
+
+func TestNodeREDRoundTripMultiTabAndExtras(t *testing.T) {
+	existing := []Flow{
+		{
+			ID:          "flow_a",
+			Tenant:      "t1",
+			Name:        "烟温复合火警",
+			Description: "主楼复合火警规则",
+			Status:      "ENABLED",
+			Origin:      "MANUAL",
+			Revision:    3,
+			Extras: []map[string]any{
+				{"id": "grp_1", "type": "group", "name": "火警判断区", "x": 100.0, "y": 80.0, "w": 420.0, "h": 180.0},
+				{"id": "cmt_1", "type": "comment", "name": "防误报说明", "info": "60秒内双探测器确认", "x": 160.0, "y": 40.0},
+			},
+			Nodes: []Node{
+				{ID: "n_in", Type: "trigger.telemetry", Name: "烟感输入", Group: "grp_1", Position: map[string]float64{"x": 140, "y": 140}, Config: Config{Category: "smoke_detector"}},
+				{ID: "n_sw", Type: "logic.switch", Name: "分级路由", Group: "grp_1", Position: map[string]float64{"x": 360, "y": 140}, Config: Config{Cases: []string{"smoke_density >= 0.5", "smoke_density >= 0.25"}}},
+				{ID: "n_alm1", Type: "action.alarm", Name: "高危火警", Position: map[string]float64{"x": 620, "y": 100}, Config: Config{Level: "CRITICAL", AlarmType: "FIRE", Title: "{{deviceName}} 紧急火警"}},
+				{ID: "n_alm2", Type: "action.alarm", Name: "预警", Position: map[string]float64{"x": 620, "y": 200}, Config: Config{Level: "MEDIUM", AlarmType: "FIRE", Title: "{{deviceName}} 烟雾预警"}},
+			},
+			Edges: []Edge{
+				{ID: "e1", Source: "n_in", Port: "out", Target: "n_sw"},
+				{ID: "e2", Source: "n_sw", Port: "case_1", Target: "n_alm1"},
+				{ID: "e3", Source: "n_sw", Port: "case_2", Target: "n_alm2"},
+			},
+		},
+		{
+			ID:       "flow_old",
+			Tenant:   "t1",
+			Name:     "待删除旧流",
+			Status:   "DISABLED",
+			Revision: 1,
+			Nodes: []Node{
+				{ID: "n1", Type: "trigger.telemetry"},
+				{ID: "n2", Type: "action.alarm", Config: Config{Level: "LOW", AlarmType: "FAULT", Title: "t"}},
+			},
+			Edges: []Edge{{ID: "e1", Source: "n1", Port: "out", Target: "n2"}},
+		},
+	}
+
+	rev, nrItems := ToNodeRED(existing[:1])
+	if rev == "" || len(nrItems) != 1+2+4 {
+		t.Fatalf("unexpected ToNodeRED output: rev=%s len=%d", rev, len(nrItems))
+	}
+	// Simulate user adding a new Node-RED dotted-ID tab + keeping an empty scratch tab (which should not error).
+	nrItems = append(nrItems,
+		map[string]any{"id": "ab12.cd34", "type": "tab", "label": "新建水压流", "disabled": true, "info": ""},
+		map[string]any{"id": "n1.1", "type": "trigger.telemetry", "z": "ab12.cd34", "name": "水压", "x": 120.0, "y": 100.0, "wires": []any{[]any{"n2.2"}}},
+		map[string]any{"id": "n2.2", "type": "action.device_cmd", "z": "ab12.cd34", "deviceId": "@trigger", "command": "open_valve", "dataJson": `{"open":true}`, "x": 360.0, "y": 100.0, "wires": []any{}},
+		map[string]any{"id": "empty.tab", "type": "tab", "label": "空白草稿页", "disabled": false},
+	)
+
+	toSave, toDelete, err := FromNodeRED("t1", nrItems, existing)
+	if err != nil {
+		t.Fatalf("FromNodeRED failed: %v", err)
+	}
+	if len(toSave) != 2 || len(toDelete) != 1 || toDelete[0].ID != "flow_old" {
+		t.Fatalf("unexpected save/delete split: save=%d delete=%+v", len(toSave), toDelete)
+	}
+	if toSave[0].Status != "ENABLED" || toSave[0].Revision != 3 || len(toSave[0].Extras) != 2 {
+		t.Fatalf("first flow metadata/extras lost: %+v", toSave[0])
+	}
+	if _, err := Compile(toSave[0]); err != nil {
+		t.Fatalf("round-tripped flow 0 failed compile: %v", err)
+	}
+	if toSave[1].ID != "ab12_cd34" || toSave[1].Status != "DISABLED" {
+		t.Fatalf("dotted tab ID or status mismatch: %+v", toSave[1])
+	}
+	if _, err := Compile(toSave[1]); err != nil {
+		t.Fatalf("round-tripped flow 1 failed compile: %v", err)
 	}
 }

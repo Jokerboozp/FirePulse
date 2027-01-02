@@ -41,9 +41,19 @@ func newServer(engine *core.Engine, strictScope bool, endpoint string) http.Hand
 		},
 	)
 	s.AddTool(
-		mcp.NewTool(aitools.ToolQueryDeviceLatest, mcp.WithDescription("查询当前租户内某设备的最新在线和业务状态"), mcp.WithString("deviceId", mcp.Required(), mcp.Description("设备 ID"))),
+		mcp.NewTool(aitools.ToolQueryDeviceLatest, mcp.WithDescription("查询当前租户内某设备的最新在线/业务状态、实时遥测属性值及物模型单位"), mcp.WithString("deviceId", mcp.Required(), mcp.Description("设备 ID"))),
 		func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 			v, err := aitools.QueryDeviceLatest(ctx, engine, opts, aitools.DeviceLatestInput{DeviceID: req.GetString("deviceId", "")})
+			return result(v, err)
+		},
+	)
+	s.AddTool(
+		mcp.NewTool(aitools.ToolQueryProductThingModel, mcp.WithDescription("查询当前租户产品模板的物模型定义（属性、单位、事件、指令与故障码词典）"), mcp.WithString("productId", mcp.Description("产品 ID，留空查询全部")), mcp.WithString("category", mcp.Description("消防设备品类过滤"))),
+		func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+			v, err := aitools.QueryProductThingModel(ctx, engine, opts, aitools.ProductThingModelInput{
+				ProductID: req.GetString("productId", ""),
+				Category:  req.GetString("category", ""),
+			})
 			return result(v, err)
 		},
 	)

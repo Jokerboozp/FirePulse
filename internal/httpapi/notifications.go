@@ -336,7 +336,17 @@ func (s *Server) notificationOptions(w http.ResponseWriter, r *http.Request) {
 	for _, role := range state.Roles {
 		roles = append(roles, option{ID: role.ID, Name: role.Name})
 	}
-	write(w, 200, map[string]any{"users": users, "roles": roles})
+	products := []option{}
+	if list, err := s.engine.Repo.ListProducts(r.Context(), claims(r).TenantID); err == nil {
+		for _, p := range list {
+			name := p.Name
+			if name == "" {
+				name = p.ID
+			}
+			products = append(products, option{ID: p.ID, Name: name})
+		}
+	}
+	write(w, 200, map[string]any{"users": users, "roles": roles, "products": products})
 }
 
 // 渠道名称为可选信息。若渠道已被删除或当前名称无法加载，

@@ -133,7 +133,8 @@ type PlaySession struct {
 	ExpiresAt    int64  `json:"expiresAt"`
 	WebRTCURL    string `json:"webrtcUrl"`
 	FLVURL       string `json:"flvUrl"`
-	Preferred    string `json:"preferred"` // 首选播放协议：webrtc
+	MP4URL       string `json:"mp4Url,omitempty"`
+	Preferred    string `json:"preferred"` // 首选播放协议：webrtc | mp4
 	HasSubStream bool   `json:"hasSubStream"`
 }
 

@@ -13,6 +13,7 @@ import OnboardingDiagnosis from './OnboardingDiagnosis.vue'
 import { useRealtime } from '../composables/useRealtime'
 import {
   configurationText,
+  effectivePublicHost,
   enrollRequest,
   fieldConfiguration,
   isSensitiveKey,
@@ -156,10 +157,11 @@ const visibleConfiguration = computed(() =>
 )
 
 function usableListener(profile) {
-  return profile.enabled && Boolean(profile.publicHost) && (plan.value?.networks || []).includes(profile.network)
+  return profile.enabled && Boolean(effectivePublicHost(profile)) && (plan.value?.networks || []).includes(profile.network)
 }
 function listenerLabel(profile) {
-  return `${profile.publicHost || '未配置对外地址'}:${profile.port}`
+  const host = effectivePublicHost(profile)
+  return `${host || '未配置对外地址'}:${profile.port}`
 }
 
 function persist() {

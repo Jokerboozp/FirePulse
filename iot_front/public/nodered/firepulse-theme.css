@@ -1,0 +1,166 @@
+/* JetLinks / FirePulse 风格 Node-RED 视觉精修主题 */
+html, body, #red-ui-editor {
+  font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Segoe UI", sans-serif;
+}
+
+#red-ui-header {
+  background: #0f172a;
+  border-bottom: 1px solid #1e293b;
+  height: 40px;
+}
+
+#red-ui-header span.red-ui-header-logo span {
+  font-size: 13px;
+  font-weight: 600;
+  color: #f1f5f9;
+  letter-spacing: 0.01em;
+}
+
+#red-ui-header-button-deploy {
+  background: #2563eb !important;
+  color: #ffffff !important;
+  border-radius: 6px !important;
+  font-weight: 600;
+  padding: 0 14px !important;
+  height: 28px !important;
+  line-height: 28px !important;
+  margin-top: 6px !important;
+  transition: background 0.15s ease;
+}
+
+#red-ui-header-button-deploy:hover:not(.disabled) {
+  background: #1d4ed8 !important;
+}
+
+#red-ui-header-button-deploy.disabled {
+  background: #334155 !important;
+  color: #94a3b8 !important;
+}
+
+#red-ui-main-container {
+  top: 40px;
+}
+
+#red-ui-palette {
+  background: #f8fafc;
+  border-right: 1px solid #e2e8f0;
+  width: 196px;
+}
+
+.red-ui-palette-header {
+  background: #f1f5f9;
+  color: #334155;
+  font-weight: 600;
+  font-size: 12px;
+  border-bottom: 1px solid #e2e8f0;
+}
+
+.red-ui-palette-node {
+  border-radius: 6px;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.08);
+  border-color: rgba(15, 23, 42, 0.14);
+}
+
+.red-ui-palette-label {
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.red-ui-flow-node {
+  rx: 6px;
+  ry: 6px;
+}
+
+/* 节点编辑抽屉内的现代分组表单样式 */
+.fp-form-section {
+  background: #f8fafc;
+  border: 1px solid #e2e8f0;
+  border-radius: 8px;
+  padding: 12px 14px 6px;
+  margin-bottom: 12px;
+}
+
+.fp-form-section-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: #475569;
+  margin: 0 0 10px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.fp-form-hint {
+  font-size: 12px;
+  color: #64748b;
+  line-height: 1.5;
+  margin: 4px 0 8px;
+}
+
+.fp-editor-dialog .form-row label {
+  width: 118px !important;
+  font-size: 12.5px;
+  color: #334155;
+  font-weight: 500;
+}
+
+.fp-editor-dialog .form-row input[type="text"],
+.fp-editor-dialog .form-row input[type="number"],
+.fp-editor-dialog .form-row select,
+.fp-editor-dialog .form-row textarea {
+  width: calc(100% - 126px) !important;
+  border-radius: 6px;
+  border: 1px solid #cbd5e1;
+  font-size: 12.5px;
+}
+
+.fp-editor-dialog .form-row input[type="checkbox"] {
+  width: auto !important;
+  margin-top: 0;
+}
+
+.fp-chip-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 6px 0 8px 122px;
+}
+
+.fp-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: #eff6ff;
+  border: 1px solid #bfdbfe;
+  color: #1d4ed8;
+  font-size: 11.5px;
+  cursor: pointer;
+  user-select: none;
+  transition: all 0.12s ease;
+}
+
+.fp-chip:hover {
+  background: #dbeafe;
+  border-color: #93c5fd;
+}
+
+.fp-badge-stage1,
+.fp-badge-stage2 {
+  display: inline-block;
+  font-size: 11px;
+  padding: 1px 7px;
+  border-radius: 4px;
+  font-weight: 500;
+}
+
+.fp-badge-stage1 {
+  background: #dcfce7;
+  color: #15803d;
+}
+
+.fp-badge-stage2 {
+  background: #fef3c7;
+  color: #b45309;
+}

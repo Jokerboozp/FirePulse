@@ -13,18 +13,24 @@ import (
 )
 
 type Flow struct {
-	ID       string `json:"id"`
-	Tenant   string `json:"tenantId"`
-	Name     string `json:"name"`
-	Status   string `json:"status"`
-	Origin   string `json:"origin"`
-	Revision int    `json:"revision"`
-	Nodes    []Node `json:"nodes"`
-	Edges    []Edge `json:"edges"`
+	ID          string           `json:"id"`
+	Tenant      string           `json:"tenantId"`
+	Name        string           `json:"name"`
+	Description string           `json:"description,omitempty"`
+	Status      string           `json:"status"`
+	Origin      string           `json:"origin"`
+	Revision    int              `json:"revision"`
+	Nodes       []Node           `json:"nodes"`
+	Edges       []Edge           `json:"edges"`
+	Extras      []map[string]any `json:"extras,omitempty"`
 }
 type Node struct {
 	ID       string             `json:"id"`
 	Type     string             `json:"type"`
+	Name     string             `json:"name,omitempty"`
+	Info     string             `json:"info,omitempty"`
+	Group    string             `json:"group,omitempty"`
+	Disabled bool               `json:"disabled,omitempty"`
 	Position map[string]float64 `json:"position"`
 	Config   Config             `json:"config"`
 }
@@ -55,6 +61,7 @@ type Config struct {
 	Count       int               `json:"count,omitempty"`
 	Recheck     bool              `json:"recheck,omitempty"`
 	Fields      map[string]string `json:"fields,omitempty"`
+	Replace     bool              `json:"replace,omitempty"`
 	Level       string            `json:"level,omitempty"`
 	AlarmType   string            `json:"alarmType,omitempty"`
 	Title       string            `json:"titleTemplate,omitempty"`
@@ -63,6 +70,8 @@ type Config struct {
 	Command     string            `json:"command,omitempty"`
 	Data        map[string]any    `json:"data,omitempty"`
 	URL         string            `json:"url,omitempty"`
+	Headers     map[string]string `json:"headers,omitempty"`
+	Envelope    bool              `json:"envelope,omitempty"`
 }
 type Edge struct {
 	ID     string `json:"id"`
@@ -84,6 +93,9 @@ var ident = regexp.MustCompile("^[a-zA-Z0-9_-]{1,80}$")
 var tokens = regexp.MustCompile(`"([^"\\]|\\.)*"|'([^'\\]|\\.)*'|[a-zA-Z_][a-zA-Z0-9_]*`)
 
 func expression(s string) string {
+	if strings.Contains(s, "Properties[") {
+		return s
+	}
 	return tokens.ReplaceAllStringFunc(s, func(t string) string {
 		switch t {
 		case "Properties", "Tags", "Event", "true", "false", "Contains", "Exists":
@@ -94,6 +106,28 @@ func expression(s string) string {
 		}
 		return "Properties[\"" + t + "\"]"
 	})
+}
+
+// OutputPorts 返回指定节点类型与配置下的有序输出端口列表（与 Node-RED wires 索引一一对应）。
+func OutputPorts(nodeType string, c Config) []string {
+	switch nodeType {
+	case "logic.filter":
+		return []string{"true", "false"}
+	case "logic.switch":
+		ports := make([]string, 0, len(c.Cases)+1)
+		for i := range c.Cases {
+			ports = append(ports, fmt.Sprintf("case_%d", i+1))
+		}
+		return append(ports, "default")
+	case "logic.window":
+		return []string{"pass"}
+	case "logic.spatial_check":
+		return []string{"matched", "unmatched"}
+	case "action.device_cmd", "action.northbound":
+		return []string{"success", "fail"}
+	default:
+		return []string{"out"}
+	}
 }
 func (s *Service) Compile(f Flow) (*Plan, error) {
 	if s.MaxNodes > 0 && len(f.Nodes) > s.MaxNodes {
@@ -121,8 +155,9 @@ func Compile(f Flow) (*Plan, error) {
 		case "trigger.alarm_event":
 			p.Async[n.ID] = true
 		case "trigger.cron":
-			if _, err := cron.ParseStandard(c.Cron); err != nil || len(c.Devices) == 0 {
-				return nil, fmt.Errorf("定时触发需要有效 Cron 和指定设备")
+			hasTarget := len(c.Devices) > 0 || c.Product != "" || c.Category != "" || c.Unit != "" || c.Building != "" || c.Floor != ""
+			if _, err := cron.ParseStandard(c.Cron); err != nil || !hasTarget {
+				return nil, fmt.Errorf("定时触发需要有效 Cron 以及目标范围（指定设备、产品、品类或建筑楼层）")
 			}
 			p.Async[n.ID] = true
 		case "logic.filter":

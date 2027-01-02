@@ -1,15 +1,18 @@
 <script setup>
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { Trash2 } from '@lucide/vue'
 import { UiMessage } from '../ui/feedback.js'
 import { api, download, formatTime, isAbort, notifyError, session } from '../api'
 import { confirmDelete } from '../deleteAction'
 import { useListLoader } from '../composables/useListLoader'
-import { categories } from '../labels'
+import { businessStatuses, categories, label } from '../labels'
 import MarkdownContent from '../components/MarkdownContent.vue'
-import { permissionState } from '../permissions'
+import RowActions from '../components/layout/RowActions.vue'
+import { can, permissionState } from '../permissions'
 import { useSessionStore } from '../stores/session'
 import { clearHealthInspection, loadHealthInspection, saveHealthInspection } from '../healthInspectionState'
+
+const emit = defineEmits(['navigate'])
 
 const sessionStore = useSessionStore()
 const inspectionSchedule = computed(() => sessionStore.capabilities?.inspectionSchedule || null)
@@ -66,7 +69,57 @@ async function loadHistory() {
   }
 }
 const pageLoader = useListLoader()
+const itemsLoader = useListLoader()
 const error = ref('')
+const itemsLoading = ref(false)
+const itemPage = ref(1)
+const itemPageSize = ref(20)
+const severityFilter = ref('')
+const reportItems = ref(Array.isArray(report.value?.items) ? report.value.items : [])
+const reportTotalItems = ref(Number(report.value?.totalItems ?? reportItems.value.length))
+
+const filteredReportItems = computed(() => {
+  if (!severityFilter.value) return reportItems.value
+  return reportItems.value.filter(item => String(item.severity || '').toUpperCase() === severityFilter.value)
+})
+
+function severityLabel(sev) {
+  const code = String(sev || '').toUpperCase()
+  if (code === 'CRITICAL') return '高风险'
+  if (code === 'ATTENTION' || code === 'WARNING') return '需关注'
+  if (code === 'OFFLINE') return '离线'
+  return '正常'
+}
+function severityTagType(sev) {
+  const code = String(sev || '').toUpperCase()
+  if (code === 'CRITICAL') return 'danger'
+  if (code === 'ATTENTION' || code === 'WARNING') return 'warning'
+  if (code === 'OFFLINE') return 'info'
+  return 'success'
+}
+
+async function fetchReportItemsPage(id, page = itemPage.value) {
+  if (!id) return
+  const view = viewToken
+  itemsLoading.value = true
+  try {
+    const offset = Math.max(0, (page - 1) * itemPageSize.value)
+    const value = await itemsLoader.run(signal =>
+      api(`/api/v1/ai/health-inspection/reports/${encodeURIComponent(id)}?limit=${itemPageSize.value}&offset=${offset}`, { signal })
+    )
+    if (view !== viewToken) return
+    reportItems.value = Array.isArray(value?.items) ? value.items : []
+    reportTotalItems.value = Number(value?.totalItems ?? reportItems.value.length)
+  } catch (exception) {
+    if (!isAbort(exception) && view === viewToken) notifyError(exception)
+  } finally {
+    if (view === viewToken) itemsLoading.value = false
+  }
+}
+
+watch([itemPage, itemPageSize], () => {
+  if (report.value?.reportId) void fetchReportItemsPage(report.value.reportId, itemPage.value)
+})
 const trendHistory = computed(() =>
   history.value
     .slice(0, 10)
@@ -129,7 +182,14 @@ function handleProgress(value, token, announce = false) {
   if (value.status === 'succeeded' && value.report) {
     pageLoader.cancel()
     report.value = value.report
-    saveHealthInspection(inspectionStorage, inspectionIdentity(), value.report)
+    itemPage.value = 1
+    if (Array.isArray(value.report.items) && value.report.items.length) {
+      reportItems.value = value.report.items.slice(0, itemPageSize.value)
+      reportTotalItems.value = Number(value.report.totalItems ?? value.report.items.length)
+    } else if (value.report.reportId) {
+      void fetchReportItemsPage(value.report.reportId, 1)
+    }
+    saveHealthInspection(inspectionStorage, inspectionIdentity(), { ...value.report, items: [] })
     if (announce && previous?.status === 'running') {
       void loadHistory()
       UiMessage.success('设备健康巡检已完成')
@@ -199,15 +259,21 @@ async function run() {
 async function loadReportSummary(id) {
   if (!id) return
   const view = viewToken
+  itemPage.value = 1
+  itemsLoading.value = true
   try {
     const value = await pageLoader.run(signal =>
-      api(`/api/v1/ai/health-inspection/reports/${encodeURIComponent(id)}?limit=1&offset=0`, { signal })
+      api(`/api/v1/ai/health-inspection/reports/${encodeURIComponent(id)}?limit=${itemPageSize.value}&offset=0`, { signal })
     )
     if (view !== viewToken) return
     report.value = value
+    reportItems.value = Array.isArray(value?.items) ? value.items : []
+    reportTotalItems.value = Number(value?.totalItems ?? reportItems.value.length)
     saveHealthInspection(inspectionStorage, inspectionIdentity(), { ...value, items: [] })
   } catch (exception) {
     if (!isAbort(exception) && view === viewToken) error.value = exception.message || '巡检报告读取失败'
+  } finally {
+    if (view === viewToken) itemsLoading.value = false
   }
 }
 
@@ -261,6 +327,9 @@ onMounted(async () => {
     )
   }
   await Promise.all(tasks)
+  if (!inspectionRunning.value && report.value?.reportId && !reportItems.value.length) {
+    void fetchReportItemsPage(report.value.reportId, 1)
+  }
 })
 onBeforeUnmount(() => {
   viewToken += 1
@@ -414,6 +483,92 @@ onBeforeUnmount(() => {
           ><template #header><strong>智能巡检建议</strong></template
           ><MarkdownContent class="report-text" :source="report.aiAdvice"
         /></ui-card>
+
+        <ui-card class="inner-card top-gap">
+          <template #header>
+            <div class="findings-table-head">
+              <strong>设备隐患明细（共 {{ reportTotalItems }} 台异常设备）</strong>
+              <ui-select v-model="severityFilter" clearable size="small" style="width: 150px" placeholder="全部风险等级">
+                <ui-option value="CRITICAL" label="高风险" />
+                <ui-option value="ATTENTION" label="需关注" />
+                <ui-option value="OFFLINE" label="离线/疑似离线" />
+              </ui-select>
+            </div>
+          </template>
+          <ui-table v-loading="itemsLoading" :data="filteredReportItems" empty-text="本次巡检未发现异常设备，运行状态良好">
+            <ui-table-column label="设备" min-width="180">
+              <template #default="{ row }">
+                <b>{{ row.deviceName || row.deviceId }}</b>
+                <small class="subline">{{ row.deviceId }} · {{ label(categories, row.deviceCategory, row.productId) }}</small>
+              </template>
+            </ui-table-column>
+            <ui-table-column label="风险等级" width="108" align="center">
+              <template #default="{ row }">
+                <ui-tag :type="severityTagType(row.severity)" round>{{ severityLabel(row.severity) }}</ui-tag>
+              </template>
+            </ui-table-column>
+            <ui-table-column label="在线与活动告警" width="160">
+              <template #default="{ row }">
+                <span>{{ label(businessStatuses, row.businessStatus, row.businessStatus || '未知') }}</span>
+                <small class="subline">
+                  {{ row.activeAlarmCount > 0 ? `活动告警 ${row.activeAlarmCount} 条` : row.lastSeenAt ? `上报 ${formatTime(row.lastSeenAt)}` : '无上报记录' }}
+                </small>
+              </template>
+            </ui-table-column>
+            <ui-table-column label="确定性巡检隐患项" min-width="280">
+              <template #default="{ row }">
+                <ul class="finding-bullets">
+                  <li v-for="(f, idx) in row.findings || []" :key="idx">
+                    <ui-tag
+                      v-if="(row.repeatedFindings || []).includes(f)"
+                      type="danger"
+                      size="small"
+                      class="repeat-badge"
+                      >连续复发</ui-tag
+                    >
+                    <span>{{ f }}</span>
+                  </li>
+                </ul>
+              </template>
+            </ui-table-column>
+            <ui-table-column label="联动排查" width="160" align="right">
+              <template #default="{ row }">
+                <RowActions
+                  :actions="[
+                    {
+                      key: 'device',
+                      label: '设备详情',
+                      hidden: !can('menu:devices'),
+                      onClick: () => emit('navigate', 'devices', { deviceId: row.deviceId })
+                    },
+                    {
+                      key: 'alarms',
+                      label: '关联告警',
+                      hidden: !can('menu:alarms'),
+                      onClick: () => emit('navigate', 'alarms', { deviceId: row.deviceId })
+                    }
+                  ]"
+                />
+              </template>
+            </ui-table-column>
+          </ui-table>
+          <div v-if="reportTotalItems > itemPageSize" class="findings-pagination">
+            <ui-pagination
+              :current-page="itemPage"
+              :page-size="itemPageSize"
+              :total="reportTotalItems"
+              :page-sizes="[20, 50, 100]"
+              layout="total, sizes, prev, pager, next"
+              @update:current-page="val => (itemPage = val)"
+              @update:page-size="
+                val => {
+                  itemPageSize = val
+                  itemPage = 1
+                }
+              "
+            />
+          </div>
+        </ui-card>
         <ui-alert
           v-for="warning in report.warnings || []"
           :key="warning"
@@ -438,6 +593,32 @@ onBeforeUnmount(() => {
   justify-content: space-between;
   flex-wrap: wrap;
   gap: 10px 14px;
+}
+.findings-table-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.finding-bullets {
+  margin: 0;
+  padding-left: 16px;
+  font-size: var(--font-size-xs);
+  line-height: 1.6;
+}
+.repeat-badge {
+  margin-right: 6px;
+}
+.findings-pagination {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: var(--space-3);
+}
+.subline {
+  display: block;
+  color: var(--text-muted);
+  font-size: var(--font-size-xs);
 }
 .inspection-filters {
   flex: 1 1 560px;

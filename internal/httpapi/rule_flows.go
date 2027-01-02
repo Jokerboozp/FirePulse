@@ -168,7 +168,11 @@ func (s *Server) flowRequest(w http.ResponseWriter, r *http.Request) {
 		if decode(w, r, &f) != nil {
 			return
 		}
-		f.Status = "DISABLED"
+		if r.URL.Query().Get("keepStatus") == "true" && f.Status == "ENABLED" {
+			f.Status = "ENABLED"
+		} else {
+			f.Status = "DISABLED"
+		}
 		f.Origin = "MANUAL"
 	}
 	f.Tenant = t
@@ -183,9 +187,11 @@ func (s *Server) flowRequest(w http.ResponseWriter, r *http.Request) {
 				problem(w, 403, "缺少设备控制授权")
 				return
 			}
-			if _, e := s.engine.Repo.GetManagedDevice(ctx, t, n.Config.Device); e != nil {
-				s.fail(w, r, e, "")
-				return
+			if n.Config.Device != "@trigger" {
+				if _, e := s.engine.Repo.GetManagedDevice(ctx, t, n.Config.Device); e != nil {
+					s.fail(w, r, e, "")
+					return
+				}
 			}
 		}
 		if n.Type == "action.northbound" && path == "/ai-draft" {

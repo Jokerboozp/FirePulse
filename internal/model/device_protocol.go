@@ -39,7 +39,9 @@ type ProductListenerConfig struct {
 	Enabled        bool   `json:"enabled"`
 	Network        string `json:"network,omitempty"` // "tcp" 或 "udp"
 	Host           string `json:"host,omitempty"`
+	PublicHost     string `json:"publicHost,omitempty"`
 	Port           int    `json:"port,omitempty"`
+	AutoRegister   bool   `json:"autoRegister,omitempty"`
 	IdleTimeoutSec int    `json:"idleTimeoutSec,omitempty"`
 	FrameMaxBytes  int    `json:"frameMaxBytes,omitempty"`
 }
@@ -345,7 +347,9 @@ func (p Product) ListenerProfile() (DeviceAccessProfile, bool) {
 		Mode:           "listener",
 		Network:        network,
 		Host:           host,
+		PublicHost:     strings.TrimSpace(l.PublicHost),
 		Port:           l.Port,
+		AutoRegister:   l.AutoRegister,
 		TimeoutMs:      5000,
 		IdleTimeoutSec: l.IdleTimeoutSec,
 		FrameMaxBytes:  l.FrameMaxBytes,

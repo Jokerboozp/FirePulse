@@ -93,8 +93,9 @@ export default defineConfig(({ mode }) => {
     },
     server: {
       proxy: {
-        // WS-FLV 校验浏览器 Origin 与 Host，升级连接时保留开发站点的 Host。
+        // WS-FLV 与 Node-RED 调试通道校验浏览器 Origin 与 Host，升级连接时保留开发站点的 Host。
         '/api/v1/cameras/stream/flv': { target: apiTarget, ws: true },
+        '/api/v1/rule-flows/nodered/comms': { target: apiTarget, ws: true },
         '/api': apiProxy,
         '/health': apiProxy,
         '/mcp': apiProxy

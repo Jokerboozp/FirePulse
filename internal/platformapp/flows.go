@@ -36,7 +36,7 @@ func (a *app) startFlows() {
 		if c.Mode != "MQTT" && c.Mode != "KAFKA" {
 			return a.api.SendFlowOutput(ctx, c, f)
 		}
-		b, e := json.Marshal(f.Message.Properties)
+		b, e := json.Marshal(f.OutboundPayload(c.Envelope))
 		if e != nil {
 			return e
 		}
@@ -48,6 +48,11 @@ func (a *app) startFlows() {
 			return a.plane.stream.Send(ctx, "fp.northbound."+tenant+"."+c.URL, model.DeviceKey(tenant, f.Message.DeviceID), b)
 		}
 		return errors.New("桥接服务未启用")
+	}
+	s.OnTrace = func(tenant string, tr ruleflow.Trace) {
+		if a.api != nil {
+			a.api.PublishNodeREDTrace(tenant, tr)
+		}
 	}
 	a.api.Flows = s
 	a.plugins.RegisterModule(s)
@@ -64,34 +69,47 @@ func (a *app) startFlows() {
 	a.engine.OnState = func(ctx context.Context, v model.DeviceState) error {
 		return s.Dispatch(ctx, model.StandardMessage{TenantID: v.TenantID, ProductID: v.ProductID, DeviceID: v.DeviceID, MessageID: v.LastMessageID + "_" + v.BusinessStatus + "_" + strconv.FormatInt(v.Version, 10), Timestamp: v.LastSeenAt, Properties: map[string]any{"businessStatus": v.BusinessStatus, "connectionStatus": v.ConnectionStatus}}, "trigger.device_state", v.BusinessStatus, "", 0)
 	}
-	if !a.cfg.API() {
-		return
+	if a.cfg.Process() {
+		for _, topic := range []string{model.TopicAlarmRaised, model.TopicAlarmConfirmed, model.TopicAlarmVerified, model.TopicAlarmRecovered} {
+			fatal(a.log, "subscribe flow events", a.bus.Subscribe(a.ctx, topic, "flow-"+topic, func(ctx context.Context, b []byte) error {
+				var alarm model.Alarm
+				if err := json.Unmarshal(b, &alarm); err != nil {
+					return model.Permanent(err)
+				}
+				event := alarm.Status
+				if topic == model.TopicAlarmVerified {
+					event = "VERIFIED"
+				}
+				hops, _ := alarm.Details["flowHopCount"].(float64)
+				props := map[string]any{
+					"alarmStatus":  alarm.Status,
+					"alarmType":    alarm.AlarmType,
+					"alarmLevel":   alarm.AlarmLevel,
+					"alarmContent": alarm.Content,
+					"triggerCount": float64(alarm.TriggerCount),
+					"ruleId":       alarm.RuleID,
+				}
+				return s.Dispatch(ctx, model.StandardMessage{TenantID: alarm.TenantID, DeviceID: alarm.DeviceID, MessageID: alarm.ID + "_" + event, Timestamp: alarm.LastTriggeredAt, Properties: props}, "trigger.alarm_event", event, alarm.ID, int(hops))
+			}))
+		}
 	}
-	fatal(a.log, "subscribe flow jobs", a.bus.Subscribe(a.ctx, "fp.flow.jobs", "flow-jobs", s.Accept))
-	for _, topic := range []string{model.TopicAlarmRaised, model.TopicAlarmConfirmed, model.TopicAlarmVerified, model.TopicAlarmRecovered} {
-		fatal(a.log, "subscribe flow events", a.bus.Subscribe(a.ctx, topic, "flow-"+topic, func(ctx context.Context, b []byte) error {
-			var alarm model.Alarm
-			if err := json.Unmarshal(b, &alarm); err != nil {
-				return model.Permanent(err)
-			}
-			event := alarm.Status
-			if topic == model.TopicAlarmVerified {
-				event = "VERIFIED"
-			}
-			hops, _ := alarm.Details["flowHopCount"].(float64)
-			return s.Dispatch(ctx, model.StandardMessage{TenantID: alarm.TenantID, DeviceID: alarm.DeviceID, MessageID: alarm.ID + "_" + event, Timestamp: alarm.LastTriggeredAt, Properties: map[string]any{"alarmStatus": alarm.Status, "alarmType": alarm.AlarmType}}, "trigger.alarm_event", event, alarm.ID, int(hops))
-		}))
+	if a.cfg.API() {
+		fatal(a.log, "subscribe flow jobs", a.bus.Subscribe(a.ctx, "fp.flow.jobs", "flow-jobs", s.Accept))
 	}
 }
 func (a *app) startFlowWorkers() {
 	s := a.api.Flows
-	if s == nil || !a.cfg.API() {
+	if s == nil {
 		return
 	}
-	for range max(1, a.cfg.FlowWorkers) {
-		a.runBg(func() { s.Run(a.ctx) })
+	if a.cfg.API() {
+		for range max(1, a.cfg.FlowWorkers) {
+			a.runBg(func() { s.Run(a.ctx) })
+		}
 	}
-	a.engine.RunSingleton(a.ctx, "flow-cron", time.Minute, s.Schedule)
+	if a.cfg.Process() {
+		a.engine.RunSingleton(a.ctx, "flow-cron", time.Minute, s.Schedule)
+	}
 }
 func (a *app) listenConfig(s *ruleflow.Service) {
 	for a.ctx.Err() == nil {

@@ -80,6 +80,7 @@ func (s *Service) tables() []Table {
 		{model.RetentionOnboarding, c.TaskDays},
 		{model.RetentionReplays, c.TaskDays},
 		{model.RetentionHealthInspections, c.TaskDays},
+		{model.RetentionRuleFlowTraces, c.TaskDays},
 	}
 }
 
