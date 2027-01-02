@@ -2,6 +2,7 @@ package httpapi
 
 import (
 	"context"
+	"embed"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -17,6 +18,9 @@ import (
 	"iot-platform/internal/model"
 	"iot-platform/internal/ruleflow"
 )
+
+//go:embed nodered_locales/*/*.json
+var nodeREDLocalesFS embed.FS
 
 type nodeREDCommsHub struct {
 	mu      sync.RWMutex
@@ -152,7 +156,25 @@ func (s *Server) nodeREDPublicMetadata(w http.ResponseWriter, r *http.Request) {
 			"header": map[string]any{"title": "FirePulse 数据流编排 · ETL 与北向转发"},
 		})
 	case strings.HasPrefix(path, "/locales/"):
-		write(w, http.StatusOK, map[string]any{})
+		ns := strings.Trim(strings.TrimPrefix(path, "/locales/"), "/")
+		if ns == "" || strings.ContainsAny(ns, "/\\.") {
+			write(w, http.StatusOK, map[string]any{})
+			return
+		}
+		lng := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("lng")))
+		langDir := "zh-CN"
+		if strings.HasPrefix(lng, "en") {
+			langDir = "en-US"
+		}
+		data, err := nodeREDLocalesFS.ReadFile("nodered_locales/" + langDir + "/" + ns + ".json")
+		if err != nil {
+			write(w, http.StatusOK, map[string]any{})
+			return
+		}
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		w.Header().Set("Cache-Control", "no-cache")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(data)
 	case path == "/icons":
 		write(w, http.StatusOK, map[string]any{"node-red": nodeREDIcons})
 	case strings.HasPrefix(path, "/icons/node-red/"):
@@ -243,6 +265,7 @@ func (s *Server) nodeREDUserSettings(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defaults := map[string]any{
+		"editor-language":  "zh-CN",
 		"view-show-grid":   true,
 		"view-snap-grid":   true,
 		"view-grid-size":   "20",

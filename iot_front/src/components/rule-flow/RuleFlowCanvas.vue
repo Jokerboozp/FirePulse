@@ -244,7 +244,7 @@ onBeforeUnmount(() => {
       <iframe
         ref="frameRef"
         class="nodered-studio__frame"
-        src="/nodered/index.html"
+        src="/nodered/index.html?v=20270102c"
         title="FirePulse Node-RED 数据流编排器"
       />
     </div>

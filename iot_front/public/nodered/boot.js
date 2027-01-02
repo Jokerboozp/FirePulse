@@ -9,6 +9,38 @@
     }
   }
 
+  function rewriteLocaleUrl(url) {
+    if (typeof url !== "string") return url;
+    var localeMatch = /\/api\/v1\/rule-flows\/nodered\/locales\/([a-zA-Z0-9_-]+)(?:\?lng=([a-zA-Z0-9_-]+))?/.exec(url);
+    if (!localeMatch) return url;
+    var ns = localeMatch[1];
+    var rawLng = (localeMatch[2] || "zh-CN").toLowerCase();
+    var lng = rawLng.indexOf("en") === 0 ? "en-US" : "zh-CN";
+    if (ns === "editor" || ns === "infotips" || ns === "jsonata" || ns === "node-red") {
+      return "/nodered/locales/" + lng + "/" + ns + ".json?v=20270102c";
+    }
+    return url;
+  }
+
+  // i18nextHttpBackend 直接使用 XMLHttpRequest / fetch 而非 jQuery $.ajax，统一拦截确保简体中文包 100% 命中。
+  if (typeof window.XMLHttpRequest !== "undefined") {
+    var origOpen = window.XMLHttpRequest.prototype.open;
+    window.XMLHttpRequest.prototype.open = function (method, url) {
+      var args = Array.prototype.slice.call(arguments);
+      args[1] = rewriteLocaleUrl(url);
+      return origOpen.apply(this, args);
+    };
+  }
+  if (typeof window.fetch === "function") {
+    var origFetch = window.fetch;
+    window.fetch = function (input, init) {
+      if (typeof input === "string") {
+        input = rewriteLocaleUrl(input);
+      }
+      return origFetch.call(this, input, init);
+    };
+  }
+
   function syncRedAuthToken() {
     var token = readLiveToken();
     var path = window.location.pathname.slice(0, -1);
@@ -19,24 +51,23 @@
       } else {
         window.localStorage.removeItem("auth-tokens" + suffix);
       }
-      if (!window.localStorage.getItem("editor-language")) {
+      // 默认强制采用简体中文界面（修复此前浏览器曾缓存 en-US 或 zh 导致界面残留英文的问题）。
+      if (window.localStorage.getItem("fp_editor_lang_init") !== "zh-CN") {
         window.localStorage.setItem("editor-language", "zh-CN");
+        window.localStorage.setItem("fp_editor_lang_init", "zh-CN");
       }
+      // 清除可能被鼠标中键误隐藏的标签页记录，避免标签页隐藏后无法直观找回。
+      window.localStorage.removeItem("hiddenTabs");
     } catch (_) {}
     return token;
   }
 
   $.ajaxPrefilter(function (options, originalOptions, jqXHR) {
     var url = options.url || "";
-    // 将 Node-RED 核心国际化 JSON 请求直接映射到本地静态语言包（零服务端开销、完整简体中文支持）。
-    var localeMatch = /\/api\/v1\/rule-flows\/nodered\/locales\/([a-zA-Z0-9_-]+)(?:\?lng=([a-zA-Z0-9_-]+))?/.exec(url);
-    if (localeMatch) {
-      var ns = localeMatch[1];
-      var lng = (localeMatch[2] || "zh-CN").toLowerCase().indexOf("zh") === 0 ? "zh-CN" : "en-US";
-      if (ns === "editor" || ns === "infotips" || ns === "jsonata") {
-        options.url = "/nodered/locales/" + lng + "/" + ns + ".json";
-        return;
-      }
+    var rewritten = rewriteLocaleUrl(url);
+    if (rewritten !== url) {
+      options.url = rewritten;
+      return;
     }
     // 为同源 /api/ 请求统一注入最新平台 JWT，支持令牌无感刷新。
     if (/^(https?:\/\/[^/]+)?\/api\//.test(url) || !/^\s*(https?:|\/|\.)/.test(url)) {
@@ -47,21 +78,165 @@
     }
   });
 
+  function createBlankWorkspace() {
+    var id = RED.nodes.id();
+    var ws = {
+      id: id,
+      type: "tab",
+      label: "新建数据清洗流转",
+      disabled: false,
+      info: ""
+    };
+    RED.nodes.addWorkspace(ws);
+    RED.workspaces.add(ws);
+    RED.workspaces.show(id);
+    return ws;
+  }
+
   function ensureInitialWorkspace() {
     if (typeof RED === "undefined" || !RED.workspaces) return;
     if (RED.workspaces.count() === 0) {
-      var id = RED.nodes.id();
-      var ws = {
-        id: id,
-        type: "tab",
-        label: "新建数据清洗流转",
-        disabled: false,
-        info: ""
-      };
-      RED.nodes.addWorkspace(ws);
-      RED.workspaces.show(id);
+      createBlankWorkspace();
       RED.nodes.dirty(false);
       RED.view.redraw(true);
+    }
+  }
+
+  function performDeleteWorkspace(ws) {
+    if (!ws || ws.locked) {
+      if (ws && ws.locked) {
+        RED.notify("该数据流标签页已锁定，请先右键解锁后再关闭删除", { type: "warning", timeout: 3000 });
+      }
+      return;
+    }
+    var prevDirty = RED.nodes.dirty();
+    // Node-RED 原生限制最后一个标签页不允许删除；先补一个空白工作区再移除目标标签页，支持关闭任意标签页。
+    if (RED.workspaces.count() <= 1) {
+      createBlankWorkspace();
+    }
+    var wsOrder = RED.nodes.getWorkspaceOrder();
+    ws._index = wsOrder.indexOf(ws.id);
+    RED.workspaces.remove(ws);
+    var historyEvent = RED.nodes.removeWorkspace(ws.id);
+    historyEvent.t = "delete";
+    historyEvent.dirty = prevDirty;
+    historyEvent.workspaces = [ws];
+    RED.history.push(historyEvent);
+    RED.nodes.dirty(true);
+    if (RED.sidebar && RED.sidebar.config) {
+      RED.sidebar.config.refresh();
+    }
+    RED.view.redraw(true);
+    RED.notify("已关闭标签页「" + (ws.label || ws.id) + "」，点击右上角「部署生效」即可同步保存（Ctrl+Z 可撤销）", {
+      type: "success",
+      timeout: 3600
+    });
+  }
+
+  function requestCloseWorkspaceTab(tabId) {
+    if (!tabId || typeof RED === "undefined" || !RED.nodes) return;
+    var subflow = RED.nodes.subflow && RED.nodes.subflow(tabId);
+    if (subflow) {
+      RED.workspaces.remove(subflow);
+      return;
+    }
+    var ws = RED.nodes.workspace(tabId);
+    if (!ws) return;
+    if (ws.locked) {
+      RED.notify("该数据流标签页已锁定，请先右键解锁后再关闭删除", { type: "warning", timeout: 3000 });
+      return;
+    }
+    var childNodes = RED.nodes.filterNodes({ z: ws.id }) || [];
+    // 新建且尚未拖入任何节点的空白草稿页支持直接一键关闭。
+    if (ws.added && childNodes.length === 0 && RED.workspaces.count() > 1) {
+      performDeleteWorkspace(ws);
+      return;
+    }
+    var dialog = RED.notify(
+      "<p>确定要关闭并删除数据流标签页 <b>" +
+        $("<div>").text(ws.label || ws.id).html() +
+        "</b> 吗？</p><p style='margin-top:6px;font-size:12px;color:#64748b;'>删除后点击右上角「部署生效」即会从服务端移除（部署前可按 Ctrl+Z 撤销）。</p>",
+      {
+        modal: true,
+        fixed: true,
+        type: "warning",
+        buttons: [
+          {
+            text: "取消",
+            click: function () {
+              dialog.close();
+            }
+          },
+          {
+            text: "关闭并删除",
+            class: "primary",
+            click: function () {
+              dialog.close();
+              performDeleteWorkspace(ws);
+            }
+          }
+        ]
+      }
+    );
+  }
+
+  function mountWorkspaceTabCloseButtons() {
+    var ul = document.getElementById("red-ui-workspace-tabs");
+    if (!ul) return;
+
+    function decorateTabs() {
+      var items = ul.querySelectorAll("li.red-ui-tab");
+      for (var i = 0; i < items.length; i++) {
+        var li = items[i];
+        if (li.querySelector(".fp-tab-close-btn")) continue;
+        var link = li.querySelector("a.red-ui-tab-label");
+        if (!link) continue;
+        var href = link.getAttribute("href") || "";
+        var tabId = href.charAt(0) === "#" ? href.slice(1) : "";
+        if (!tabId) continue;
+
+        var btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "fp-tab-close-btn";
+        btn.title = "关闭并删除此数据流";
+        btn.setAttribute("aria-label", "关闭并删除此数据流");
+        btn.textContent = "×";
+        (function (targetId) {
+          btn.addEventListener("mousedown", function (e) {
+            e.stopPropagation();
+          });
+          btn.addEventListener("dblclick", function (e) {
+            e.preventDefault();
+            e.stopPropagation();
+          });
+          btn.addEventListener("click", function (e) {
+            e.preventDefault();
+            e.stopPropagation();
+            requestCloseWorkspaceTab(targetId);
+          });
+        })(tabId);
+        li.appendChild(btn);
+      }
+    }
+
+    decorateTabs();
+    var observer = new MutationObserver(function () {
+      decorateTabs();
+    });
+    observer.observe(ul, { childList: true, subtree: false });
+
+    // 同时增强双击抽屉内的原生「删除」按钮，使其在仅剩 1 个标签页时也能正常删除。
+    if (RED.workspaces && typeof RED.workspaces.delete === "function" && !RED.workspaces._fpPatchedDelete) {
+      var origDelete = RED.workspaces.delete;
+      RED.workspaces.delete = function (ws) {
+        var target = ws || RED.nodes.workspace(RED.workspaces.active());
+        if (target && RED.workspaces.count() <= 1) {
+          performDeleteWorkspace(target);
+          return;
+        }
+        return origDelete.apply(this, arguments);
+      };
+      RED.workspaces._fpPatchedDelete = true;
     }
   }
 
@@ -134,7 +309,11 @@
           var hasAnyNode = false;
           RED.nodes.eachNode(function (n) { if (n.z === onlyWsId) hasAnyNode = true; });
           if (!hasAnyNode && onlyWsId) {
-            RED.workspaces.remove(RED.nodes.workspace(onlyWsId));
+            var emptyWs = RED.nodes.workspace(onlyWsId);
+            if (emptyWs) {
+              RED.workspaces.remove(emptyWs);
+              RED.nodes.removeWorkspace(onlyWsId);
+            }
           }
         }
         var fresh = remapTemplateNodes(msg.nodes);
@@ -209,7 +388,7 @@
       apiRootUrl: apiBase
     });
 
-    // 监听工作区加载完成与脏状态变化，通知外层 Vue 工作台保护未部署改动。
+    // 监听工作区加载完成与脏状态变化，挂载标签页关闭按钮并通知外层 Vue 工作台保护未部署改动。
     var booted = false;
     var checkTimer = setInterval(function () {
       if (RED.workspaces && RED.events && !booted) {
@@ -217,6 +396,7 @@
           booted = true;
           clearInterval(checkTimer);
           ensureInitialWorkspace();
+          mountWorkspaceTabCloseButtons();
           RED.events.on("nodes:change", function (state) {
             notifyParent({ type: "firepulse:dirty", dirty: !!(state && state.dirty) });
           });

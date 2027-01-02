@@ -1,0 +1,14 @@
+{
+  "debug": {
+    "sidebar": {
+      "copyPath": "复制路径",
+      "copyPayload": "复制内容",
+      "pinPath": "固定路径",
+      "label": "调试",
+      "name": "调试输出",
+      "clearLog": "清空日志",
+      "filterAll": "全部节点",
+      "filterCurrent": "当前流程"
+    }
+  }
+}

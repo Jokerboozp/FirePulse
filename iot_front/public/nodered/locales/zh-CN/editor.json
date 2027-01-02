@@ -27,7 +27,8 @@
       "lock": "锁定",
       "unlock": "解锁",
       "locked": "锁定",
-      "unlocked": "解锁"
+      "unlocked": "解锁",
+      "format": "格式化"
     },
     "type": {
       "string": "字符串",
@@ -78,7 +79,9 @@
     "lockFlow": "锁定流程",
     "unlockFlow": "解除锁定",
     "moveToStart": "移动到起始",
-    "moveToEnd": "移动到末尾"
+    "moveToEnd": "移动到末尾",
+    "dropImageHere": "将文件拖放到此处",
+    "closeFlow": "关闭流程"
   },
   "menu": {
     "label": {
@@ -153,11 +156,11 @@
       "moveToFront": "置于顶层",
       "moveBackwards": "向后移动",
       "moveForwards": "向前移动",
-      "showNodeHelp":"显示节点帮助",
-      "enableSelectedNodes":"启用当前选中节点",
-      "disableSelectedNodes":"禁用当前选中节点",
-      "showSelectedNodeLabels":"显示选中的节点标签",
-      "hideSelectedNodeLabels":"隐藏选中的节点标签"
+      "showNodeHelp": "显示节点帮助",
+      "enableSelectedNodes": "启用当前选中节点",
+      "disableSelectedNodes": "禁用当前选中节点",
+      "showSelectedNodeLabels": "显示选中的节点标签",
+      "hideSelectedNodeLabels": "隐藏选中的节点标签"
     }
   },
   "actions": {
@@ -301,7 +304,8 @@
         "missingType": "输入的流程无效-项 __index__ 缺少'类型'属性"
       },
       "conflictNotification1": "您要导入的某些节点已经存在于工作空间中。",
-      "conflictNotification2": "选择要导入的节点，并确认要替换现有的节点还是导入它们的副本"
+      "conflictNotification2": "选择要导入的节点，并确认要替换现有的节点还是导入它们的副本",
+      "alreadyExists": "该节点已存在"
     },
     "copyMessagePath": "已复制路径",
     "copyMessageValue": "已复制数值",
@@ -370,7 +374,11 @@
       "flowDeleted": "已删除流程",
       "flowAdded": "已添加流程",
       "movedTo": "移动至__id__",
-      "movedFrom": "从__id__移动"
+      "movedFrom": "从__id__移动",
+      "moved": "已移动",
+      "none": "无",
+      "position": "位置",
+      "wires": "连线"
     },
     "nodeCount": "__count__个节点",
     "nodeCount_plural": "__count__个节点",
@@ -384,7 +392,12 @@
     "conflictHeader": "已解决<span>__unresolved__</span>中的<span>__resolved__</span>个冲突",
     "commonVersionError": "通用版本不包含有效的JSON：",
     "oldVersionError": "旧版本不包含有效的JSON：",
-    "newVersionError": "新版本不包含有效的JSON："
+    "newVersionError": "新版本不包含有效的JSON：",
+    "commit": "提交",
+    "localChanges": "本地修改",
+    "remoteChanges": "远端修改",
+    "useLocalChanges": "采用本地修改",
+    "useRemoteChanges": "采用远端修改"
   },
   "subflow": {
     "editSubflowInstance": "编辑子流实例： __name__",
@@ -549,7 +562,9 @@
     "types": {
       "local": "本地存储",
       "examples": "示例"
-    }
+    },
+    "type": "类型",
+    "name": "名称"
   },
   "palette": {
     "noInfo": "无可用信息",
@@ -641,7 +656,8 @@
         "removeFailed": "无法删除: __module__<br>__message__<br>查看日志了解更多信息",
         "updateFailed": "无法更新: __module__<br>__message__<br>查看日志了解更多信息",
         "enableFailed": "无法启用: __module__<br>__message__<br>查看日志了解更多信息",
-        "disableFailed": "无法禁用: __module__<br>__message__<br>查看日志了解更多信息"
+        "disableFailed": "无法禁用: __module__<br>__message__<br>查看日志了解更多信息",
+        "installTimeout": "<p>正在后台继续安装，完成后将出现在面板中。</p>"
       },
       "confirm": {
         "install": {
@@ -663,9 +679,15 @@
           "review": "打开节点信息",
           "install": "安装",
           "remove": "删除",
-          "update": "更新"
+          "update": "更新",
+          "understood": "知道了"
+        },
+        "removePlugin": {
+          "body": "<p>已移除插件 __module__，请刷新编辑器。</p>"
         }
-      }
+      },
+      "pluginCount": "__count__ 个插件",
+      "pluginCount_plural": "__count__ 个插件"
     }
   },
   "sidebar": {
@@ -705,7 +727,7 @@
       "triggerAction": "触发动作",
       "find": "在工作区中查找",
       "copyItemUrl": "复制地址",
-	    "copyURL2Clipboard": "复制地址到剪贴板",
+      "copyURL2Clipboard": "复制地址到剪贴板",
       "showFlow": "显示流程",
       "hideFlow": "隐藏流程"
     },
@@ -718,7 +740,8 @@
       "showInOutline": "在大纲中显示",
       "showTopics": "显示主题",
       "noHelp": "未选择帮助主题",
-      "changeLog": "更新日志"
+      "changeLog": "更新日志",
+      "hideTopics": "隐藏主题"
     },
     "config": {
       "name": "配置节点",
@@ -802,7 +825,8 @@
         "urlRule2": "网址中不能包含用户名/密码",
         "noRemotes": "没有远程仓库",
         "deleteRemoteConfrim": "您确定要删除远程仓库'__name__'吗？",
-        "deleteRemote": "删除远程仓库"
+        "deleteRemote": "删除远程仓库",
+        "deleteBranch": "删除分支"
       },
       "userSettings": {
         "committerDetail": "提交者详细信息",
@@ -921,7 +945,16 @@
       "date": "时间戳",
       "jsonata": "表达式",
       "env": "环境变量",
-      "cred": "证书"
+      "cred": "证书",
+      "conf-types": "配置节点"
+    },
+    "selected": "已选 __count__ 项",
+    "selected_plural": "已选 __count__ 项",
+    "date": {
+      "format": {
+        "timestamp": "毫秒时间戳",
+        "object": "日期对象"
+      }
     }
   },
   "editableList": {
@@ -1219,7 +1252,7 @@
     }
   },
   "contextMenu": {
-    "showActionList":"显示动作列表",
+    "showActionList": "显示动作列表",
     "insert": "插入",
     "node": "节点",
     "junction": "连接点",
@@ -1229,5 +1262,10 @@
     "environment": "环境配置",
     "header": "全局环境变量",
     "revert": "重置"
+  },
+  "languages": {
+    "zh-CN": "简体中文",
+    "en-US": "English",
+    "zh-TW": "繁體中文"
   }
 }

@@ -164,3 +164,47 @@ html, body, #red-ui-editor {
   background: #fef3c7;
   color: #b45309;
 }
+
+/* 工作区标签页一键关闭/删除按钮 */
+#red-ui-workspace-tabs li.red-ui-tab {
+  position: relative;
+}
+
+#red-ui-workspace-tabs li.red-ui-tab a.red-ui-tab-label {
+  padding-right: 28px !important;
+}
+
+#red-ui-workspace-tabs li.red-ui-tab svg.red-ui-flow-tab-changed {
+  right: 22px !important;
+}
+
+#red-ui-workspace-tabs .fp-tab-close-btn {
+  position: absolute;
+  top: 50%;
+  right: 5px;
+  transform: translateY(-50%);
+  width: 17px;
+  height: 17px;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: #64748b;
+  font-size: 14px;
+  line-height: 15px;
+  text-align: center;
+  padding: 0;
+  cursor: pointer;
+  z-index: 6;
+  opacity: 0.72;
+  transition: background-color 0.12s ease, color 0.12s ease, opacity 0.12s ease;
+}
+
+#red-ui-workspace-tabs li.red-ui-tab:hover .fp-tab-close-btn,
+#red-ui-workspace-tabs li.red-ui-tab.active .fp-tab-close-btn {
+  opacity: 1;
+}
+
+#red-ui-workspace-tabs .fp-tab-close-btn:hover {
+  background: #fee2e2;
+  color: #dc2626;
+}
